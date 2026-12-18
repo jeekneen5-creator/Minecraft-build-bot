@@ -91,10 +91,7 @@ public final class BrandChannelFilter {
                 return FilterOutcome.DROP;
             }
             if ("minecraft".equals(id.getNamespace()) && ("register".equals(id.getPath()) || "unregister".equals(id.getPath()))) {
-                Packet<?> stripped = stripNamespaceFromRegistration(payload, "sleek");
-                if (stripped != null) {
-                    return new FilterOutcome(false, stripped);
-                }
+                return stripNamespaceFromRegistration(payload, "sleek", vp.traceMode);
             }
             return FilterOutcome.ALLOW;
         }
@@ -130,11 +127,11 @@ public final class BrandChannelFilter {
         return FilterOutcome.ALLOW;
     }
 
-    private static Packet<?> stripNamespaceFromRegistration(CustomPacketPayload payload, String blockedNamespace) {
+    private static FilterOutcome stripNamespaceFromRegistration(CustomPacketPayload payload, String blockedNamespace, boolean traceMode) {
         try {
             Method channelsAccessor = payload.getClass().getMethod("channels");
             Object raw = channelsAccessor.invoke(payload);
-            if (!(raw instanceof List<?> rawList)) return null;
+            if (!(raw instanceof List<?> rawList)) return FilterOutcome.ALLOW;
             List<Identifier> kept = new ArrayList<>();
             boolean removedAny = false;
             for (Object item : rawList) {
@@ -146,14 +143,19 @@ public final class BrandChannelFilter {
                     }
                 }
             }
-            if (!removedAny) return null;
-            if (kept.isEmpty()) return null;
+            if (!removedAny) return FilterOutcome.ALLOW;
+            if (kept.isEmpty()) {
+                if (traceMode) {
+                    SleekClient.LOGGER.info("[ChannelFilter] Dropped {} (only {} channels)", payload.type().id(), blockedNamespace);
+                }
+                return FilterOutcome.DROP;
+            }
             Constructor<?> ctor = payload.getClass().getDeclaredConstructor(CustomPacketPayload.Type.class, List.class);
             ctor.setAccessible(true);
             CustomPacketPayload rebuilt = (CustomPacketPayload) ctor.newInstance(payload.type(), kept);
-            return new ServerboundCustomPayloadPacket(rebuilt);
+            return new FilterOutcome(false, new ServerboundCustomPayloadPacket(rebuilt));
         } catch (Throwable t) {
-            return null;
+            return FilterOutcome.ALLOW;
         }
     }
 

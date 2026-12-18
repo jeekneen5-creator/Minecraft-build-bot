@@ -62,6 +62,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArraySet;
 
 public final class SurvivalSupplyManager {
     private static final Random RNG = new Random();
@@ -93,7 +95,7 @@ public final class SurvivalSupplyManager {
 
     private enum ToolKind { PICKAXE, AXE, SHOVEL }
 
-    private static final Map<ResourceKey<Level>, Set<BlockPos>> taggedChestsByDim = new HashMap<>();
+    private static final Map<ResourceKey<Level>, Set<BlockPos>> taggedChestsByDim = new ConcurrentHashMap<>();
     private static final Map<ResourceKey<Level>, Map<BlockPos, Map<Item, Integer>>> chestMemoryByDim = new HashMap<>();
     private static final Map<ResourceKey<Level>, Set<BlockPos>> taggedWaterSourcesByDim = new HashMap<>();
     private static final Set<BlockPos> checkedThisTrip = new HashSet<>();
@@ -177,7 +179,7 @@ public final class SurvivalSupplyManager {
     private static Set<BlockPos> currentTaggedChests() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return Collections.emptySet();
-        return taggedChestsByDim.computeIfAbsent(mc.level.dimension(), k -> new LinkedHashSet<>());
+        return taggedChestsByDim.computeIfAbsent(mc.level.dimension(), k -> new CopyOnWriteArraySet<>());
     }
 
     private static Map<BlockPos, Map<Item, Integer>> currentChestMemory() {
@@ -457,7 +459,7 @@ public final class SurvivalSupplyManager {
                                        Map<ResourceKey<Level>, Set<BlockPos>> savedWater) {
         if (savedChests != null) {
             for (var e : savedChests.entrySet()) {
-                taggedChestsByDim.computeIfAbsent(e.getKey(), k -> new LinkedHashSet<>()).addAll(e.getValue());
+                taggedChestsByDim.computeIfAbsent(e.getKey(), k -> new CopyOnWriteArraySet<>()).addAll(e.getValue());
             }
         }
         if (savedWater != null) {
@@ -489,6 +491,7 @@ public final class SurvivalSupplyManager {
         tookAnythingFromCurrentChest = false;
         cachedTagRefreshMs = 0L;
         cachedChestTags.clear();
+        bagSwapCooldownUntil.clear();
         stop(Minecraft.getInstance());
     }
 
@@ -1601,7 +1604,7 @@ public final class SurvivalSupplyManager {
                 BlockPos refined = findStandingSpotForChest(mc.level, player, targetChest);
                 if (refined != null && !refined.equals(standSpot)) {
                     standSpot = refined;
-                    HumanNavigator.navigateTo(mc.level, player, standSpot);
+                    HumanNavigator.navigateToPrecise(mc.level, player, standSpot);
                 }
             }
             if (!HumanNavigator.tick(mc)) return;
@@ -1623,7 +1626,11 @@ public final class SurvivalSupplyManager {
         if (!hasLos || dSq > (chestReach + 0.15) * (chestReach + 0.15)) {
             if (!HumanNavigator.didLastWalkFail() && mc.level.isLoaded(targetChest)) {
                 BlockPos refined = findStandingSpotForChest(mc.level, player, targetChest);
-                if (refined != null && !refined.equals(standSpot) && HumanNavigator.navigateTo(mc.level, player, refined)) {
+                double offCenter = Math.hypot((standSpot.getX() + 0.5) - player.getX(),
+                        (standSpot.getZ() + 0.5) - player.getZ());
+                boolean shouldRecenterSame = refined != null && refined.equals(standSpot) && offCenter > 0.22 && phaseTicks < 24;
+                if (refined != null && (!refined.equals(standSpot) || shouldRecenterSame)
+                        && HumanNavigator.navigateToPrecise(mc.level, player, refined)) {
                     standSpot = refined;
                     return;
                 }
@@ -1720,7 +1727,7 @@ public final class SurvivalSupplyManager {
                     && ReachCheck.isLiveHitWithinReach(player, level, bhr, false)) {
                 int neededSettle = player.isInWater() ? 1 : 2;
                 boolean stationaryReady = player.isInWater() || StationaryGate.isPlacementReady(player, false);
-                if (stationaryReady && ++settleTicks >= neededSettle) {
+                if (stationaryReady && !player.isShiftKeyDown() && ++settleTicks >= neededSettle) {
                     HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false, ClickArbiter.Source.SURVIVAL_SUPPLY);
                     actionCooldown = 8;
                     settleTicks = 0;
@@ -3051,7 +3058,7 @@ public final class SurvivalSupplyManager {
             if (spot == null) continue;
 
             if (!spot.equals(feetNow)) {
-                if (!HumanNavigator.navigateTo(level, player, spot)) continue;
+                if (!HumanNavigator.navigateToPrecise(level, player, spot)) continue;
             }
 
             targetChest = chestPos;

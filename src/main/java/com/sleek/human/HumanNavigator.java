@@ -127,6 +127,19 @@ public final class HumanNavigator {
     private HumanNavigator() {}
 
     public static boolean navigateTo(ClientLevel level, LocalPlayer player, BlockPos goalFeet) {
+        return navigateToInternal(level, player, goalFeet, false);
+    }
+
+    /**
+     * Walks cleanly to the center of {@code goalFeet} with a tight arrival radius (0.14–0.20 blocks)
+     * so directional blocks (chests, stairs, pistons, repeaters) and near-max-reach vantages
+     * don't stop half a block short and miss LOS/facing checks.
+     */
+    public static boolean navigateToPrecise(ClientLevel level, LocalPlayer player, BlockPos goalFeet) {
+        return navigateToInternal(level, player, goalFeet, true);
+    }
+
+    private static boolean navigateToInternal(ClientLevel level, LocalPlayer player, BlockPos goalFeet, boolean precise) {
         if (goalFeet == null || level == null || player == null) return false;
 
         BlockPos start = getPlayerFeetPos(player);
@@ -173,7 +186,9 @@ public final class HumanNavigator {
         sprintJumpSkipStrides = 0;
         sprintJumpBurstLeft = HumanRhythmEngine.exGaussianTicks(2.8, 0.9, 1.2, 1, 7);
         sprintJumpLandDelay = RNG.nextInt(3);
-        arrivalStopRadius = 0.34 + RNG.nextDouble() * 0.22;
+        arrivalStopRadius = precise
+                ? (0.14 + RNG.nextDouble() * 0.06)
+                : (0.34 + RNG.nextDouble() * 0.22);
         sprintStopDist = 3.3 + RNG.nextDouble() * 1.9;
         int baseBudget = computeWalkBudgetTicks(level, start, path, activeHorizonPath);
         resetWatchdogs(player.position(), goalFeet, baseBudget);
@@ -220,6 +235,7 @@ public final class HumanNavigator {
 
     public static void clearFailedGoalMemory() {
         failedGoals.clear();
+        tempAvoidNodes.clear();
     }
 
     public static boolean isMoving() {
@@ -504,7 +520,7 @@ public final class HumanNavigator {
             BlockPos nxt = hasNext ? path.get(pathIndex + 1) : null;
             boolean nextGap = hasNext && (pathIndex + 1) < wpGapLanding.length && wpGapLanding[pathIndex + 1];
 
-            double advRadius = (hasNext && nextGap) ? 0.35 : (hasNext ? 0.58 : 0.36);
+            double advRadius = (hasNext && nextGap) ? 0.35 : (hasNext ? 0.58 : Math.min(0.36, arrivalStopRadius));
             if (hasNext) {
                 boolean isCorner = false;
                 if (pathIndex > 0) {
@@ -765,7 +781,9 @@ public final class HumanNavigator {
         walkYawDrift = Mth.clamp(walkYawDrift * 0.85f + (float) (RNG.nextGaussian() * 0.16) + gaitWave * 0.08f, -1.15f, 1.15f);
         walkPitchDrift = Mth.clamp(walkPitchDrift * 0.88f + (float) (RNG.nextGaussian() * 0.20) + gaitWave * 0.22f, -2.6f, 2.6f);
         float yawDiff = 0.0f;
-        if (horizToWp > 0.14 || Math.hypot(lookDx, lookDz) > 0.14) {
+        double stopDeadzone = Math.min(0.18, arrivalStopRadius * 0.70);
+        double lookDeadzone = Math.min(0.14, stopDeadzone);
+        if (horizToWp > lookDeadzone || Math.hypot(lookDx, lookDz) > lookDeadzone) {
             float lookYaw = (float) (Math.toDegrees(Math.atan2(lookDz, lookDx)) - 90.0) + walkYawDrift;
             yawDiff = Mth.wrapDegrees(lookYaw - player.getYRot());
             if (RNG.nextFloat() < 0.032f) {
@@ -823,7 +841,7 @@ public final class HumanNavigator {
         boolean pressW = false, pressS = false, pressA = false, pressD = false;
         float relAngle = 0.0f;
         double moveDist = Math.hypot(moveDx, moveDz);
-        if (moveDist > 0.18 || horizToWp > 0.18) {
+        if (moveDist > stopDeadzone || horizToWp > stopDeadzone) {
             float moveYaw = (float) (Math.toDegrees(Math.atan2(moveDz, moveDx)) - 90.0);
             relAngle = Mth.wrapDegrees(moveYaw - player.getYRot());
             if (inWater) {
@@ -939,8 +957,9 @@ public final class HumanNavigator {
         } else {
             boolean needsStepUp = wpSurfaceY > player.getY() + 0.58;
             double stepJumpRange = nearLavaNow ? 0.88 : (nearLedgeOrLavaNow ? 0.96 : (player.isSprinting() ? 1.30 : 1.18));
-            boolean lipRecoveryHop = (player.horizontalCollision && ticksWithoutProgress >= 4)
-                    || (!nearLedgeOrLavaNow && ticksWithoutProgress >= 10 && ticksWithoutProgress % 8 == 2);
+            boolean hasJumpHeadroom = isTraversableBlock(level, getPlayerFeetPos(player).above(2));
+            boolean lipRecoveryHop = hasJumpHeadroom && ((player.horizontalCollision && ticksWithoutProgress >= 4)
+                    || (!nearLedgeOrLavaNow && ticksWithoutProgress >= 10 && ticksWithoutProgress % 8 == 2));
             boolean gapTakeoff = isGapJump && Math.abs(relAngle) < 22.0f
                     && ((horizToWp <= 1.72 && horizToWp >= 0.85)
                     || (horizToWp <= 2.78 && horizToWp >= 1.82));
@@ -1308,6 +1327,7 @@ public final class HumanNavigator {
     private static void beginSoftRestart(Minecraft mc, BlockPos snagWp) {
         replanCount++;
         releaseAllKeys(mc);
+        tempAvoidNodes.entrySet().removeIf(e -> navTickClock >= e.getValue());
         if (snagWp != null && !snagWp.equals(finalGoal)) {
             tempAvoidNodes.put(snagWp.immutable(), navTickClock + 200);
         }

@@ -76,7 +76,7 @@ public final class HumanPlacer {
     private static final double CROUCH_EYE_DROP = 0.35;
     private static final double SCAFFOLD_SNEAK_EYE_DROP = CROUCH_EYE_DROP + 0.18;
     private static final double JUMP_EYE_BOOST = 0.86;
-    private static final long WALK_PLANNER_BUDGET_NANOS = 5_500_000L;
+    private static final long WALK_PLANNER_BUDGET_NANOS = 7_500_000L;
     private static final long FALLBACK_TICK_BUDGET_NANOS = 9_000_000L;
     private static final int REACHABLE_FLOOD_LIMIT = 1200;
     private static int fallbackCursor = 0;
@@ -121,6 +121,8 @@ public final class HumanPlacer {
 
     private record SupportHit(BlockPos clickedPos, Direction face, Vec3 hitVec, boolean needsJump, boolean needsSneak) {}
 
+    private record VantageTargetKey(BlockPos vantage, BlockPos target) {}
+
     private static boolean running = false;
     private static String statusText = "IDLE";
     private static ActionCandidate activeAction = null;
@@ -138,6 +140,9 @@ public final class HumanPlacer {
     private static BlockPos justArrivedForTarget = null;
     private static BlockPos justArrivedSpot = null;
     private static long justArrivedSpotUntilTick = -100;
+    private static boolean precisionCenteredCurrentArrival = false;
+    private static BlockPos pendingSelfOverhangStepSpot = null;
+    private static int activeActionRetryCount = 0;
     private static Vec3 activeWaterAnchor = null;
 
     private static int cooldownTicks = 0;
@@ -220,6 +225,8 @@ public final class HumanPlacer {
 
     private static final Map<BlockPos, Long> skippedUntilTick = new HashMap<>();
     private static final Map<BlockPos, Long> badVantageUntilTick = new HashMap<>();
+    private static final Map<VantageTargetKey, Long> badVantageForTargetUntilTick = new HashMap<>();
+    private static final Map<BlockPos, Integer> badVantageFailCount = new HashMap<>();
     private static final Map<BlockPos, Long> unwalkableUntilTick = new HashMap<>();
     private static final Map<BlockPos, Integer> breakCountByPos = new HashMap<>();
     private static final Map<BlockPos, Integer> configureClicksByPos = new HashMap<>();
@@ -252,6 +259,9 @@ public final class HumanPlacer {
         justArrivedForTarget = null;
         justArrivedSpot = null;
         justArrivedSpotUntilTick = -100;
+        precisionCenteredCurrentArrival = false;
+        pendingSelfOverhangStepSpot = null;
+        activeActionRetryCount = 0;
         activeWaterAnchor = null;
         cachedActiveLayerY = Integer.MAX_VALUE;
         cachedLowestAnyItemLayerY = Integer.MAX_VALUE;
@@ -272,6 +282,8 @@ public final class HumanPlacer {
         nextAllowedOrientMistakeTick = localTick + 450 + RNG.nextInt(350);
         skippedUntilTick.clear();
         badVantageUntilTick.clear();
+        badVantageForTargetUntilTick.clear();
+        badVantageFailCount.clear();
         unwalkableUntilTick.clear();
         breakCountByPos.clear();
         configureClicksByPos.clear();
@@ -680,7 +692,6 @@ public final class HumanPlacer {
         sessionBuildTicks++;
         ScaffoldController.tickClock();
         WaterClutchController.tickClock();
-        EnderPearlEscapeController.tickClock();
 
         // Always halt cleanly on death/dying regardless of pauseOnDamage config
         if (!player.isAlive() || player.getHealth() <= 0.0f) {
@@ -1133,6 +1144,9 @@ public final class HumanPlacer {
                 consecutiveWalkFailures = 0;
                 justArrivedForTarget = walkingForTarget;
                 if (walkingToSpot != null) {
+                    if (!walkingToSpot.equals(justArrivedSpot)) {
+                        precisionCenteredCurrentArrival = false;
+                    }
                     justArrivedSpot = walkingToSpot;
                     justArrivedSpotUntilTick = localTick + 45;
                 }
@@ -1342,6 +1356,7 @@ public final class HumanPlacer {
                 if (activeAction.needsSneak() && !onScaffold) {
                     mc.options.keyShift.setDown(true);
                 } else if (!onScaffold) {
+                    postSneakHoldTicks = 0;
                     mc.options.keyShift.setDown(false);
                 }
 
@@ -1424,6 +1439,22 @@ public final class HumanPlacer {
                             mc.options.keyShift.setDown(true);
                         }
                         if (activeAction.needsSneak() && sneakHeldTicks < requiredSneakPreTicks) return;
+                        if (!activeAction.needsSneak()
+                                && activeAction.kind() == ActionKind.PLACE
+                                && activeAction.desiredState().getBlock() instanceof ChestBlock
+                                && player.isShiftKeyDown()) {
+                            postSneakHoldTicks = 0;
+                            mc.options.keyShift.setDown(false);
+                            if (aimTicks < 10) return;
+                            badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 240);
+                            skippedUntilTick.put(activeAction.targetPos(), localTick + 50);
+                            clearActiveAim(mc);
+                            if (!ScaffoldController.isOnTower()) {
+                                Set<BlockPos> reach = getOrComputeReachable(level, HumanNavigator.getPlayerFeetPos(player));
+                                tryWalkToBestBlueprintSpot(player, level, cfg, reach, cachedReachableComplete);
+                            }
+                            return;
+                        }
                     }
 
                     boolean isPartnerChestMerge = activeAction.kind() == ActionKind.PLACE
@@ -1452,8 +1483,11 @@ public final class HumanPlacer {
                             || !RedstonePlacementRules.willLivePlayerPlaceCorrectly(player, activeAction.desiredState(), liveCrosshair.getDirection()))) {
                         if (aimTicks < 14 && activeAction.needsSneak() && !onScaffold && !player.isCrouching()) return;
                         if (activeAction.needsJump() && !player.onGround()) return;
-                        badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 320);
-                        skippedUntilTick.put(activeAction.targetPos(), localTick + 55);
+                        if (tryInPlaceReAimAction(mc, player, level, activeAction, true)) {
+                            return;
+                        }
+                        markBadVantageForTarget(HumanNavigator.getPlayerFeetPos(player), activeAction.targetPos(), 180);
+                        skippedUntilTick.put(activeAction.targetPos(), localTick + 45);
                         clearActiveAim(mc);
                         if (!ScaffoldController.isOnTower()) {
                             Set<BlockPos> reach = getOrComputeReachable(level, HumanNavigator.getPlayerFeetPos(player));
@@ -1479,8 +1513,11 @@ public final class HumanPlacer {
                         if (!executeLegitClick(mc, player, activeAction, liveCrosshair)) {
                             if (hotbarSwapDelay > 0 || ClickArbiter.wasDeferredLastAttempt()) return;
                             if (++clickNoOpCount >= 3) {
-                                badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 240);
-                                skippedUntilTick.put(activeAction.targetPos(), localTick + 65);
+                                if (tryInPlaceReAimAction(mc, player, level, activeAction, true)) {
+                                    return;
+                                }
+                                markBadVantageForTarget(HumanNavigator.getPlayerFeetPos(player), activeAction.targetPos(), 160);
+                                skippedUntilTick.put(activeAction.targetPos(), localTick + 50);
                                 clearActiveAim(mc);
                             } else {
                                 cooldownTicks = 4;
@@ -1649,8 +1686,11 @@ public final class HumanPlacer {
                                 }
                             }
                         }
-                        badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 260);
-                        skippedUntilTick.put(activeAction.targetPos(), localTick + 45);
+                        if (tryInPlaceReAimAction(mc, player, level, activeAction, true)) {
+                            return;
+                        }
+                        markBadVantageForTarget(HumanNavigator.getPlayerFeetPos(player), activeAction.targetPos(), 160);
+                        skippedUntilTick.put(activeAction.targetPos(), localTick + 40);
                         clearActiveAim(mc);
                         if (!ScaffoldController.isOnTower()) {
                             Set<BlockPos> reach = getOrComputeReachable(level, HumanNavigator.getPlayerFeetPos(player));
@@ -1673,8 +1713,11 @@ public final class HumanPlacer {
                     clearActiveAim(mc);
                     return;
                 }
-                badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 220);
-                skippedUntilTick.put(activeAction.targetPos(), localTick + 65);
+                if (tryInPlaceReAimAction(mc, player, level, activeAction, false)) {
+                    return;
+                }
+                markBadVantageForTarget(HumanNavigator.getPlayerFeetPos(player), activeAction.targetPos(), 160);
+                skippedUntilTick.put(activeAction.targetPos(), localTick + 50);
                 clearActiveAim(mc);
                 if (!ScaffoldController.isOnTower()) {
                     Set<BlockPos> reach = getOrComputeReachable(level, HumanNavigator.getPlayerFeetPos(player));
@@ -1910,6 +1953,7 @@ public final class HumanPlacer {
             }
 
             activeAction = nextAction;
+            activeActionRetryCount = 0;
             activeWaterAnchor = player.isInWater() ? player.position() : null;
             aimTicks = 0;
             blockedAimTicks = 0;
@@ -1952,8 +1996,42 @@ public final class HumanPlacer {
         }
 
         if (justArrivedForTarget != null) {
-            skippedUntilTick.put(justArrivedForTarget, localTick + 85);
+            if (!precisionCenteredCurrentArrival && justArrivedSpot != null
+                    && !ScaffoldController.isOnTower() && !player.isInWater()) {
+                double offCenter = Math.hypot(
+                        player.getX() - (justArrivedSpot.getX() + 0.5),
+                        player.getZ() - (justArrivedSpot.getZ() + 0.5));
+                double dySurf = Math.abs(player.getY() - HumanNavigator.getSurfaceY(level, justArrivedSpot));
+                if (offCenter > 0.17 && offCenter < 1.35 && dySurf < 0.85
+                        && HumanNavigator.isWalkableSpot(level, justArrivedSpot)
+                        && HumanNavigator.navigateToPrecise(level, player, justArrivedSpot)) {
+                    precisionCenteredCurrentArrival = true;
+                    walkingForTarget = justArrivedForTarget;
+                    walkingToSpot = justArrivedSpot;
+                    justArrivedForTarget = null;
+                    statusText = "WALKING";
+                    return;
+                }
+            }
+            markBadVantageForTarget(justArrivedSpot, justArrivedForTarget, 150);
+            skippedUntilTick.put(justArrivedForTarget, localTick + 65);
             justArrivedForTarget = null;
+        }
+
+        if (pendingSelfOverhangStepSpot != null && !ScaffoldController.isOnTower() && !player.isInWater()) {
+            BlockPos stepSpot = pendingSelfOverhangStepSpot;
+            pendingSelfOverhangStepSpot = null;
+            double offCenter = Math.hypot(
+                    player.getX() - (stepSpot.getX() + 0.5),
+                    player.getZ() - (stepSpot.getZ() + 0.5));
+            if (offCenter > 0.16 && HumanNavigator.isWalkableSpot(level, stepSpot)
+                    && HumanNavigator.navigateToPrecise(level, player, stepSpot)) {
+                walkingForTarget = null;
+                walkingToSpot = stepSpot;
+                precisionCenteredCurrentArrival = true;
+                statusText = "WALKING";
+                return;
+            }
         }
 
         BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
@@ -2347,15 +2425,18 @@ public final class HumanPlacer {
 
         skippedUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
         badVantageUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badVantageForTargetUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
 
-        if ((!skippedUntilTick.isEmpty() || !badVantageUntilTick.isEmpty())
-                && localTick - lastBlacklistClearTick >= 140) {
+        if ((!skippedUntilTick.isEmpty() || !badVantageUntilTick.isEmpty() || !badVantageForTargetUntilTick.isEmpty())
+                && localTick - lastBlacklistClearTick >= 110) {
             lastBlacklistClearTick = localTick;
             skippedUntilTick.clear();
             badVantageUntilTick.clear();
+            badVantageForTargetUntilTick.clear();
+            badVantageFailCount.clear();
             invalidateReachableCache();
             HumanNavigator.softReset(mc);
-            cooldownTicks = 12;
+            cooldownTicks = 10;
         } else if (localTick - lastProgressTick >= 120 && localTick - lastSoftRestartTick >= 200) {
             softRestartBuilder(mc, "planner/pathfinding stall");
         } else {
@@ -2383,8 +2464,12 @@ public final class HumanPlacer {
         justArrivedForTarget = null;
         justArrivedSpot = null;
         justArrivedSpotUntilTick = -100;
+        precisionCenteredCurrentArrival = false;
+        pendingSelfOverhangStepSpot = null;
         skippedUntilTick.clear();
         badVantageUntilTick.clear();
+        badVantageForTargetUntilTick.clear();
+        badVantageFailCount.clear();
         unwalkableUntilTick.clear();
         breakCountByPos.clear();
         configureClicksByPos.clear();
@@ -2723,7 +2808,13 @@ public final class HumanPlacer {
         if (BlueprintManager.isDisplacedBlockRestingAt(level, pos)) return false;
         // Breaking a Piston Head destroys the attached Piston behind it!
         if (actual.is(Blocks.PISTON_HEAD) || actual.is(Blocks.MOVING_PISTON)) return false;
-        if (SurvivalSupplyManager.isTaggedChestBlock(level, pos) || SurvivalSupplyManager.isSupplyContainer(actual)) return false;
+        if (SurvivalSupplyManager.isTaggedChestBlock(level, pos)) return false;
+        if (SurvivalSupplyManager.isSupplyContainer(actual)) {
+            BlockState expectedAtPos = BlueprintManager.getExpectedState(pos);
+            if (expectedAtPos == null || expectedAtPos.getBlock() != actual.getBlock()) {
+                return false;
+            }
+        }
         return actual.getDestroySpeed(level, pos) >= 0.0f;
     }
 
@@ -3144,6 +3235,8 @@ public final class HumanPlacer {
 
         if (!BlueprintManager.hasPlacement()) return null;
 
+        pendingSelfOverhangStepSpot = null;
+        BlockPos feetNowForOverhang = HumanNavigator.getPlayerFeetPos(player);
         boolean onScaffold = isStandingOnScaffolding(level, player);
         boolean applySneakDrop = !player.isCrouching() && !onScaffold;
         boolean checkScaffoldSneak = onScaffold && !player.isCrouching();
@@ -3294,9 +3387,21 @@ public final class HumanPlacer {
                     || isBlockedByOrderingGuard(level, worldPos, inv))) return;
             if (!secondSlab && !RedstonePlacementRules.canBlockSurviveAt(level, worldPos, expected)) return;
             if (!secondSlab && !stackAdd && !expected.getCollisionShape(level, worldPos).isEmpty()) {
-                AABB blockBox = new AABB(worldPos);
-                if (player.getBoundingBox().intersects(blockBox)
-                        || !level.getEntities(player, blockBox, e -> !e.isSpectator() && e.isPickable()).isEmpty()) {
+                boolean playerIntersects = intersectsExpectedCollision(level, worldPos, expected, player.getBoundingBox());
+                if (playerIntersects) {
+                    // If our feet aren't actually in worldPos (just overhanging the block edge slightly),
+                    // record a quick sub-block center step so we clear the overhang cleanly instead of stalling!
+                    if (pendingSelfOverhangStepSpot == null
+                            && !feetNowForOverhang.equals(worldPos)
+                            && !feetNowForOverhang.above().equals(worldPos)) {
+                        Item overhangItem = RedstonePlacementRules.getRequiredItem(expected);
+                        if (overhangItem != Items.AIR && SurvivalSupplyManager.hasItemInInventory(inv, overhangItem)) {
+                            pendingSelfOverhangStepSpot = feetNowForOverhang.immutable();
+                        }
+                    }
+                    return;
+                }
+                if (hasBlockingEntityInCollision(level, player, worldPos, expected)) {
                     return;
                 }
                 if (expected.hasProperty(BlockStateProperties.BED_PART)
@@ -3554,21 +3659,22 @@ public final class HumanPlacer {
         BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
         unwalkableUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
 
-        record WalkChoice(BlockPos spot, BlockPos targetPos, double comboScore, boolean far) {}
+        record WalkChoice(BlockPos spot, BlockPos targetPos, BlockState expected, double targetDist, double comboScore, boolean far) {}
         List<WalkChoice> rankedChoices = new ArrayList<>();
         Set<BlockPos> seenSpots = new HashSet<>();
-        int checks = Math.min(20, targets.size());
-        int clusterSample = Math.min(18, targets.size());
+        int checks = Math.min(80, targets.size());
+        int clusterSample = Math.min(20, targets.size());
 
         for (int i = 0; i < checks; i++) {
             if (System.nanoTime() > deadline) break;
+            if (rankedChoices.size() >= 6 && i >= 12) break;
             TargetEntry t = targets.get(i);
             List<BlockPos> vantages = findStandingVantages(level, player, t.pos(), t.expected(), t.actual(), t.kind(),
                     playerReachable, reachableComplete, 4);
             for (int v = 0; v < vantages.size(); v++) {
                 if (System.nanoTime() > deadline) break;
                 BlockPos spot = vantages.get(v);
-                if (spot.equals(feetNow) || isBadVantage(spot) || isUnwalkableSpot(spot) || !seenSpots.add(spot)) continue;
+                if (spot.equals(feetNow) || isBadVantageForTarget(spot, t.pos()) || isUnwalkableSpot(spot) || !seenSpots.add(spot)) continue;
                 if (spot.equals(justArrivedSpot) && localTick < justArrivedSpotUntilTick) continue;
                 if (playerReachable != null && !playerReachable.contains(spot) && reachableComplete) continue;
 
@@ -3587,10 +3693,14 @@ public final class HumanPlacer {
                         coveredCount++;
                     }
                 }
+                double targetDist = Math.sqrt(
+                        Math.pow((t.pos().getX() + 0.5) - sx, 2)
+                        + Math.pow((t.pos().getY() + 0.5) - sy, 2)
+                        + Math.pow((t.pos().getZ() + 0.5) - sz, 2));
                 double walkDist = Math.sqrt(feetNow.distSqr(spot));
                 double comboScore = t.score() + walkDist * 0.45 - Math.min(6, coveredCount) * 2.15 + v * 0.45;
                 boolean far = feetNow.distSqr(spot) > HumanNavigator.MAX_ASTAR_RANGE * HumanNavigator.MAX_ASTAR_RANGE;
-                rankedChoices.add(new WalkChoice(spot, t.pos(), comboScore, far));
+                rankedChoices.add(new WalkChoice(spot, t.pos(), t.expected(), targetDist, comboScore, far));
             }
         }
 
@@ -3602,9 +3712,15 @@ public final class HumanPlacer {
             if (System.nanoTime() > deadline) break;
             WalkChoice choice = rankedChoices.get(i);
             BlockPos spot = choice.spot();
+            boolean preciseWalk = (choice.expected() != null && (choice.expected().getBlock() instanceof ChestBlock
+                    || RedstonePlacementRules.usesDirectionalPlacement(choice.expected())))
+                    || choice.targetDist() > BUILD_REACH - 0.65;
 
             if (playerReachable != null && playerReachable.contains(spot)) {
-                if (HumanNavigator.navigateTo(level, player, spot)) {
+                boolean started = preciseWalk
+                        ? HumanNavigator.navigateToPrecise(level, player, spot)
+                        : HumanNavigator.navigateTo(level, player, spot);
+                if (started) {
                     walkingForTarget = choice.targetPos();
                     walkingToSpot = spot;
                     statusText = "WALKING";
@@ -3622,7 +3738,10 @@ public final class HumanPlacer {
                 aStarBudget--;
             }
 
-            if (HumanNavigator.navigateTo(level, player, spot)) {
+            boolean started = preciseWalk
+                    ? HumanNavigator.navigateToPrecise(level, player, spot)
+                    : HumanNavigator.navigateTo(level, player, spot);
+            if (started) {
                 walkingForTarget = choice.targetPos();
                 walkingToSpot = spot;
                 statusText = "WALKING";
@@ -3655,6 +3774,9 @@ public final class HumanPlacer {
                 : ReachCheck.getPlaceReach(BUILD_REACH);
         double maxGeomReachSq = (plannedReach + 0.9) * (plannedReach + 0.9);
         Vec3 targetCenter = Vec3.atCenterOf(targetPos);
+        Direction prefStandDir = (kind == ActionKind.PLACE && !selfTarget && !secondSlab)
+                ? RedstonePlacementRules.getPreferredStandingDirection(level, targetPos, expected)
+                : null;
 
         for (int dy = -5; dy <= 3; dy++) {
             double approxEyeDy = dy + EYE_HEIGHT - 0.5;
@@ -3663,12 +3785,13 @@ public final class HumanPlacer {
             for (int dx = -4; dx <= 4; dx++) {
                 for (int dz = -4; dz <= 4; dz++) {
                     int horizSq = dx * dx + dz * dz;
-                    if (horizSq > 18 || (horizSq == 0 && dy > -2)) continue;
+                    if (horizSq > 18) continue;
+                    if (horizSq == 0 && dy > -2 && !(dy == 1 && (selfTarget || secondSlab))) continue;
 
                     BlockPos candidateFeet = targetPos.offset(dx, dy, dz);
                     if (filterOnlyReachable && playerReachable != null && !playerReachable.contains(candidateFeet)) continue;
                     if (WaterClutchController.wasJustStrandedPocket(candidateFeet)) continue;
-                    if (isBadVantage(candidateFeet) || isUnwalkableSpot(candidateFeet)) continue;
+                    if (isBadVantageForTarget(candidateFeet, targetPos) || isUnwalkableSpot(candidateFeet)) continue;
                     if (candidateFeet.equals(justArrivedSpot) && localTick < justArrivedSpotUntilTick) continue;
                     if (!selfTarget && !secondSlab && (candidateFeet.equals(targetPos) || candidateFeet.above().equals(targetPos))) {
                         continue;
@@ -3690,6 +3813,20 @@ public final class HumanPlacer {
                     double distToPlayer = Math.sqrt(player.position().distanceToSqr(
                             candidateFeet.getX() + 0.5, surfY, candidateFeet.getZ() + 0.5));
                     double reachBias = (playerReachable != null && !playerReachable.contains(candidateFeet)) ? 45.0 : 0.0;
+                    double facingBias = 0.0;
+                    if (prefStandDir != null) {
+                        int along = dx * prefStandDir.getStepX() + dz * prefStandDir.getStepZ();
+                        int perp = Math.abs(dx * prefStandDir.getStepZ() + dz * prefStandDir.getStepX());
+                        if (along > 0 && along >= perp) {
+                            facingBias = -12.0;
+                        } else if (along > 0) {
+                            facingBias = -4.0;
+                        } else if (along == 0) {
+                            facingBias = 6.0;
+                        } else {
+                            facingBias = 24.0;
+                        }
+                    }
                     double comfortPenalty = Math.abs(Math.sqrt(horizSq) - preferredVantageDist) * 0.55;
                     if (HumanNavigator.isAdjacentToLava(level, candidateFeet)) {
                         comfortPenalty += 32.0;
@@ -3703,7 +3840,7 @@ public final class HumanPlacer {
                         comfortPenalty += 14.0;
                     }
                     int heightAboveBase = bpOrigin != null ? (candidateFeet.getY() - bpOrigin.getY()) : 0;
-                    raw.add(new RawSpot(candidateFeet, distToPlayer + comfortPenalty + reachBias, surfY - candidateFeet.getY() + eyeBoost, heightAboveBase));
+                    raw.add(new RawSpot(candidateFeet, distToPlayer + comfortPenalty + reachBias + facingBias, surfY - candidateFeet.getY() + eyeBoost, heightAboveBase));
                 }
             }
         }
@@ -3712,7 +3849,7 @@ public final class HumanPlacer {
 
         record Spot(BlockPos pos, double score) {}
         List<Spot> verified = new ArrayList<>(maxNeeded);
-        int raycastCap = Math.min(72, raw.size());
+        int raycastCap = Math.min(96, raw.size());
 
         for (int i = 0; i < raycastCap && verified.size() < maxNeeded; i++) {
             RawSpot rs = raw.get(i);
@@ -3959,6 +4096,19 @@ public final class HumanPlacer {
                                                      BlockPos targetPos, BlockState expected,
                                                      float jitterAmount, boolean allowJumpCheck, boolean applySneakDrop,
                                                      boolean checkScaffoldSneak) {
+        return findVisibleSupportFace(level, player, eye, targetPos, expected,
+                jitterAmount, allowJumpCheck, applySneakDrop, checkScaffoldSneak, null, null);
+    }
+
+    private static SupportHit findVisibleSupportFace(ClientLevel level, LocalPlayer player, Vec3 eye,
+                                                     BlockPos targetPos, BlockState expected,
+                                                     float jitterAmount, boolean allowJumpCheck, boolean applySneakDrop,
+                                                     boolean checkScaffoldSneak,
+                                                     BlockPos excludeSupportPos, Direction excludeFace) {
+        // Keep inset ChestBlock faces away from fragile outer edges on live jittered clicks
+        if (expected.getBlock() instanceof ChestBlock && jitterAmount > 0.35f) {
+            jitterAmount = 0.35f;
+        }
         boolean wantsTopHalf = RedstonePlacementRules.wantsTopHalf(expected);
         boolean wantsBottomHalf = RedstonePlacementRules.wantsBottomHalf(expected);
         boolean prefersCeiling = wantsTopHalf || RedstonePlacementRules.requiresUpwardLook6Way(expected);
@@ -3997,15 +4147,23 @@ public final class HumanPlacer {
                 if (supportState.canBeReplaced()) continue;
 
                 Direction clickedFace = neighborDir.getOpposite();
+                if (excludeSupportPos != null && excludeSupportPos.equals(supportPos)
+                        && (excludeFace == null || excludeFace == clickedFace)) {
+                    continue;
+                }
                 if (jumping && clickedFace != Direction.UP) continue;
                 if (!RedstonePlacementRules.isMissingMultifaceFace(level.getBlockState(targetPos), expected, clickedFace)) {
                     continue;
                 }
 
-                boolean baseSneak = RedstonePlacementRules.needsSneakToPlace(supportState, expected);
+                boolean baseSneak = RedstonePlacementRules.needsSneakToPlace(
+                        level, targetPos, supportPos, supportState, clickedFace, expected);
                 if (angleCrouch && baseSneak) continue;
                 boolean sneak = angleCrouch || baseSneak;
-                if (!RedstonePlacementRules.isValidChestPlacement(level, targetPos, expected, supportPos, clickedFace, sneak)) {
+                boolean forcedChestCrouch = !sneak && expected.getBlock() instanceof ChestBlock
+                        && player != null && player.isCrouching() && !player.isShiftKeyDown();
+                if (!RedstonePlacementRules.isValidChestPlacement(
+                        level, targetPos, expected, supportPos, clickedFace, sneak || forcedChestCrouch)) {
                     continue;
                 }
                 boolean partnerChestMerge = RedstonePlacementRules.isPartnerChestSideMerge(
@@ -4125,10 +4283,15 @@ public final class HumanPlacer {
     private static double safeFaceCoord(double min, double max, double frac, double jitterAmt) {
         double span = max - min;
         if (span <= 0.0) return min;
+        // Deterministic zero-jitter path for vantage planning, tower validators, and fallback retries
+        if (jitterAmt <= 0.001) {
+            double safeMargin = (span <= 0.26) ? Math.min(0.015, span * 0.20) : Math.min(0.06, span * 0.18);
+            return Mth.clamp(Mth.lerp(frac, min, max), min + safeMargin, max - safeMargin);
+        }
         if (span <= 0.26) return Mth.clamp((min + max) * 0.5 + (RNG.nextDouble() * 2.0 - 1.0) * span * 0.12, min + 0.01, max - 0.01);
-        double margin = Math.min(0.035, span * 0.16);
-        double j = Math.clamp(jitterAmt, 0.15f, 1.0f);
-        double spread = Math.min((0.30 * j + 0.05) * HumanRhythmEngine.getJitterScale(), span * 0.38);
+        double margin = Math.min(0.045, span * 0.16);
+        double j = Math.clamp(jitterAmt, 0.12f, 1.0f);
+        double spread = Math.min((0.28 * j + 0.04) * HumanRhythmEngine.getJitterScale(), span * 0.36);
         double triNoise = ((RNG.nextDouble() + RNG.nextDouble()) - 1.0) * spread;
         return Mth.clamp(Mth.lerp(frac, min, max) + triNoise, min + margin, max - margin);
     }
@@ -4273,6 +4436,130 @@ public final class HumanPlacer {
         return until != null && localTick < until;
     }
 
+    private static void markBadVantageForTarget(BlockPos vantage, BlockPos target, long durationTicks) {
+        if (vantage == null) return;
+        BlockPos v = vantage.immutable();
+        if (target != null) {
+            badVantageForTargetUntilTick.put(new VantageTargetKey(v, target.immutable()), localTick + durationTicks);
+            int fails = badVantageFailCount.merge(v, 1, Integer::sum);
+            if (fails >= 3) {
+                badVantageUntilTick.put(v, localTick + Math.min(durationTicks, 180));
+                badVantageFailCount.remove(v);
+            }
+        } else {
+            badVantageUntilTick.put(v, localTick + durationTicks);
+        }
+    }
+
+    private static boolean isBadVantageForTarget(BlockPos vantage, BlockPos target) {
+        if (isBadVantage(vantage)) return true;
+        if (target == null) return false;
+        Long until = badVantageForTargetUntilTick.get(new VantageTargetKey(vantage, target));
+        return until != null && localTick < until;
+    }
+
+    private static boolean intersectsExpectedCollision(ClientLevel level, BlockPos worldPos, BlockState expected, AABB box) {
+        VoxelShape shape = expected.getCollisionShape(level, worldPos);
+        if (shape.isEmpty()) return false;
+        List<AABB> aabbs = shape.toAabbs();
+        for (int i = 0, n = aabbs.size(); i < n; i++) {
+            if (box.intersects(aabbs.get(i).move(worldPos))) return true;
+        }
+        return false;
+    }
+
+    private static boolean hasBlockingEntityInCollision(ClientLevel level, LocalPlayer player, BlockPos worldPos, BlockState expected) {
+        VoxelShape shape = expected.getCollisionShape(level, worldPos);
+        if (shape.isEmpty()) return false;
+        List<AABB> aabbs = shape.toAabbs();
+        for (int i = 0, n = aabbs.size(); i < n; i++) {
+            AABB moved = aabbs.get(i).move(worldPos);
+            if (!level.getEntities(player, moved, e -> !e.isSpectator() && e.isPickable()).isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Before abandoning an active placement and walking away, tries up to 2 deterministic zero-jitter
+     * re-aims from the player's live exact eye position — first preferring an alternate visible support
+     * face (e.g., partner chest side instead of floor), then falling back to a clean face-center aim.
+     */
+    private static boolean tryInPlaceReAimAction(Minecraft mc, LocalPlayer player, ClientLevel level,
+                                                 ActionCandidate failed, boolean excludeFailedFaceFirst) {
+        if (failed == null || activeActionRetryCount >= 2 || activeActionIsMistake || activeActionIsOrientMistake) {
+            return false;
+        }
+        BlockPos targetPos = failed.targetPos();
+        BlockState expected = failed.desiredState();
+        BlockState actual = level.getBlockState(targetPos);
+        Vec3 eye = player.getEyePosition();
+        boolean onScaffold = isStandingOnScaffolding(level, player);
+        boolean applySneakDrop = !player.isCrouching() && !onScaffold;
+        boolean checkScaffoldSneak = onScaffold && !player.isCrouching();
+        boolean hasHeadroom = HumanNavigator.isTraversableBlock(level, HumanNavigator.getPlayerFeetPos(player).above(2));
+        boolean allowJump = player.onGround() && !onScaffold && !player.isInWater() && hasHeadroom;
+
+        SupportHit retryHit = null;
+        if (failed.kind() == ActionKind.PLACE) {
+            boolean secondSlab = RedstonePlacementRules.needsSecondSlab(actual, expected);
+            boolean stackAdd = !secondSlab && RedstonePlacementRules.needsStackAdd(actual, expected);
+            if (stackAdd) {
+                retryHit = findVisibleSelfFace(level, player, eye, targetPos);
+            } else if (secondSlab) {
+                retryHit = findDoubleSlabFace(level, player, eye, targetPos, actual, 0f);
+            } else {
+                boolean crouchedFor6Way = player.isCrouching() && !onScaffold && RedstonePlacementRules.uses6WayLook(expected);
+                Vec3 supportEye = crouchedFor6Way ? eye.add(0, CROUCH_EYE_DROP, 0) : eye;
+                boolean supportSneakDrop = applySneakDrop || crouchedFor6Way;
+                if (excludeFailedFaceFirst && activeActionRetryCount == 0) {
+                    retryHit = findVisibleSupportFace(level, player, supportEye, targetPos, expected,
+                            0f, allowJump, supportSneakDrop, checkScaffoldSneak,
+                            failed.clickedBlockPos(), failed.clickedFace());
+                }
+                if (retryHit == null) {
+                    retryHit = findVisibleSupportFace(level, player, supportEye, targetPos, expected,
+                            0f, allowJump, supportSneakDrop, checkScaffoldSneak);
+                }
+            }
+        } else if (failed.kind() == ActionKind.PLACE_WATER || failed.kind() == ActionKind.PLACE_LAVA) {
+            retryHit = findVisibleFluidPourFace(level, player, eye, targetPos, 0f,
+                    applySneakDrop, checkScaffoldSneak, failed.kind() == ActionKind.PLACE_LAVA);
+        } else if (failed.kind() == ActionKind.WATERLOG) {
+            retryHit = RedstonePlacementRules.isInteractiveBlock(actual)
+                    ? findVisibleFluidPourFace(level, player, eye, targetPos, 0f, applySneakDrop, checkScaffoldSneak, false)
+                    : findVisibleSelfFace(level, player, eye, targetPos);
+        } else if (failed.kind() == ActionKind.CONFIGURE) {
+            retryHit = findVisibleSelfFace(level, player, eye, targetPos);
+        }
+
+        if (retryHit == null) return false;
+
+        activeActionRetryCount++;
+        activeAction = new ActionCandidate(
+                failed.kind(), targetPos, expected,
+                retryHit.clickedPos(), retryHit.face(), retryHit.hitVec(),
+                failed.neededItem(), retryHit.needsJump(), retryHit.needsSneak(), failed.score());
+        aimTicks = 0;
+        blockedAimTicks = 0;
+        lostLosGraceTicks = 0;
+        clickNoOpCount = 0;
+        settleTicks = 0;
+        requiredSettleTicks = 1;
+        scaffoldSneakCommitted = false;
+        jumpTriggered = false;
+        jumpAirTicks = 0;
+        jumpAttempts = 0;
+        double aimRadius = RedstonePlacementRules.estimateAimTargetRadius(level, retryHit.clickedPos(), retryHit.face());
+        if (retryHit.needsJump()) {
+            HumanLookController.aimAtForJump(retryHit.hitVec(), JUMP_EYE_BOOST, aimRadius);
+        } else {
+            HumanLookController.aimAt(retryHit.hitVec(), aimRadius);
+        }
+        return true;
+    }
+
     private static boolean isUnwalkableSpot(BlockPos pos) {
         Long until = unwalkableUntilTick.get(pos);
         return until != null && localTick < until;
@@ -4281,6 +4568,7 @@ public final class HumanPlacer {
     private static void clearActiveAim(Minecraft mc) {
         boolean hadWaterAnchor = activeWaterAnchor != null;
         activeAction = null;
+        activeActionRetryCount = 0;
         activeWaterAnchor = null;
         activeActionIsMistake = false;
         activeActionIsMissSwing = false;

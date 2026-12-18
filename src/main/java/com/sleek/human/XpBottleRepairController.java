@@ -276,6 +276,11 @@ public final class XpBottleRepairController {
             return;
         }
 
+        if (lookingAtInteractive && !player.isShiftKeyDown()) {
+            HumanLookController.tick(player);
+            return;
+        }
+
         if (!StationaryGate.isPlacementReady(player, false) || HumanLookController.hasPendingCounts()) {
             HumanLookController.tick(player);
             return;

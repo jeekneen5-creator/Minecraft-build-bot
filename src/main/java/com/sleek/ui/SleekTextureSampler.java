@@ -49,6 +49,7 @@ public final class SleekTextureSampler {
         }
     }
 
+    private static final int[] MISSING_TILE = new int[0];
     private static final Map<Identifier, int[]> rawPng16Cache = new ConcurrentHashMap<>();
     private static final Map<String, int[]> sheetCropCache = new ConcurrentHashMap<>();
     private static final Map<BlockState, BlockTexPack> stateTexCache = new ConcurrentHashMap<>();
@@ -67,7 +68,11 @@ public final class SleekTextureSampler {
 
     public static int[] getItemTexture(String itemIdStr) {
         if (itemIdStr == null || itemIdStr.isBlank()) return null;
-        return itemTexCache.computeIfAbsent(itemIdStr, SleekTextureSampler::resolveItemTexture);
+        int[] cached = itemTexCache.get(itemIdStr);
+        if (cached != null) return cached == MISSING_TILE ? null : cached;
+        int[] resolved = resolveItemTexture(itemIdStr);
+        itemTexCache.put(itemIdStr, resolved != null ? resolved : MISSING_TILE);
+        return resolved;
     }
 
     public static int[] getTextureByPath(String pathWithOrWithoutNs) {
@@ -514,16 +519,22 @@ public final class SleekTextureSampler {
     private static int[] loadTile16(Identifier id) {
         if (id == null) return null;
         int[] cached = rawPng16Cache.get(id);
-        if (cached != null) return cached;
+        if (cached != null) return cached == MISSING_TILE ? null : cached;
 
         try {
             Optional<Resource> opt = Minecraft.getInstance().getResourceManager().getResource(id);
-            if (opt.isEmpty()) return null;
+            if (opt.isEmpty()) {
+                rawPng16Cache.put(id, MISSING_TILE);
+                return null;
+            }
             try (InputStream is = opt.get().open();
                  NativeImage img = NativeImage.read(is)) {
                 int w = img.getWidth();
                 int h = img.getHeight();
-                if (w <= 0 || h <= 0) return null;
+                if (w <= 0 || h <= 0) {
+                    rawPng16Cache.put(id, MISSING_TILE);
+                    return null;
+                }
                 // Crop frame 0 if vertical animated strip (e.g. water_still, lava_still, magma)
                 int sampleH = (h > w && (h % w == 0)) ? w : h;
                 int[] out = new int[256];
@@ -538,6 +549,7 @@ public final class SleekTextureSampler {
                 return out;
             }
         } catch (Exception ignored) {
+            rawPng16Cache.put(id, MISSING_TILE);
             return null;
         }
     }
@@ -545,12 +557,15 @@ public final class SleekTextureSampler {
     private static int[] cropSheetTile(String sheetPath, int u, int v, int rw, int rh) {
         String key = sheetPath + ":" + u + "," + v + "," + rw + "," + rh;
         int[] cached = sheetCropCache.get(key);
-        if (cached != null) return cached;
+        if (cached != null) return cached == MISSING_TILE ? null : cached;
 
         Identifier id = Identifier.withDefaultNamespace(sheetPath);
         try {
             Optional<Resource> opt = Minecraft.getInstance().getResourceManager().getResource(id);
-            if (opt.isEmpty()) return null;
+            if (opt.isEmpty()) {
+                sheetCropCache.put(key, MISSING_TILE);
+                return null;
+            }
             try (InputStream is = opt.get().open();
                  NativeImage img = NativeImage.read(is)) {
                 int w = img.getWidth();
@@ -570,6 +585,7 @@ public final class SleekTextureSampler {
                 return out;
             }
         } catch (Exception ignored) {
+            sheetCropCache.put(key, MISSING_TILE);
             return null;
         }
     }

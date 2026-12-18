@@ -481,6 +481,18 @@ public final class RedstonePlacementRules {
                     && supportState.getValue(BlockStateProperties.HORIZONTAL_FACING).getAxis() != clickedFace.getAxis()) {
                 return false;
             }
+            if (!sneak) {
+                for (Direction side : new Direction[]{wantFacing.getClockWise(), wantFacing.getCounterClockWise()}) {
+                    BlockState nb = level.getBlockState(targetPos.relative(side));
+                    if (nb.getBlock() == expected.getBlock()
+                            && nb.hasProperty(BlockStateProperties.HORIZONTAL_FACING)
+                            && nb.getValue(BlockStateProperties.HORIZONTAL_FACING) == wantFacing
+                            && nb.hasProperty(BlockStateProperties.CHEST_TYPE)
+                            && nb.getValue(BlockStateProperties.CHEST_TYPE) == ChestType.SINGLE) {
+                        return false;
+                    }
+                }
+            }
             return true;
         }
 
@@ -826,15 +838,67 @@ public final class RedstonePlacementRules {
     }
 
     /**
+     * World-aware sneak requirement check:
+     * - Avoids forcing unnecessary crouch on standalone SINGLE chests with no adjacent SINGLE chest.
+     * - Automatically enables sneak on non-interactive supports when placing the 1st half of a DOUBLE
+     *   chest next to an already-placed SINGLE chest on the wrong side (preventing an accidental wrong merge).
+     */
+    public static boolean needsSneakToPlace(ClientLevel level, BlockPos targetPos, BlockPos supportPos,
+                                            BlockState supportState, Direction clickedFace, BlockState expectedToPlace) {
+        if (isInteractiveBlock(supportState)) {
+            return true;
+        }
+        if (expectedToPlace.getBlock() instanceof CeilingHangingSignBlock
+                && expectedToPlace.hasProperty(BlockStateProperties.ATTACHED)
+                && expectedToPlace.getValue(BlockStateProperties.ATTACHED)) {
+            return true;
+        }
+        if (level != null && targetPos != null
+                && expectedToPlace.getBlock() instanceof ChestBlock
+                && expectedToPlace.hasProperty(BlockStateProperties.CHEST_TYPE)
+                && expectedToPlace.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            ChestType wantType = expectedToPlace.getValue(BlockStateProperties.CHEST_TYPE);
+            Direction wantFacing = expectedToPlace.getValue(BlockStateProperties.HORIZONTAL_FACING);
+            if (wantType == ChestType.SINGLE) {
+                for (Direction d : Direction.Plane.HORIZONTAL) {
+                    BlockState nb = level.getBlockState(targetPos.relative(d));
+                    if (nb.getBlock() == expectedToPlace.getBlock()
+                            && nb.hasProperty(BlockStateProperties.CHEST_TYPE)
+                            && nb.getValue(BlockStateProperties.CHEST_TYPE) == ChestType.SINGLE) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            // Double chest (LEFT / RIGHT): if partner isn't ready yet and wrong-side has a same-facing SINGLE chest,
+            // sneak-clicking a non-interactive support places our 1st half cleanly as SINGLE without wrong-merging!
+            Direction partnerDir = ChestBlock.getConnectedDirection(expectedToPlace);
+            BlockState partnerState = level.getBlockState(targetPos.relative(partnerDir));
+            boolean partnerReady = partnerState.getBlock() == expectedToPlace.getBlock()
+                    && partnerState.hasProperty(BlockStateProperties.HORIZONTAL_FACING)
+                    && partnerState.getValue(BlockStateProperties.HORIZONTAL_FACING) == wantFacing
+                    && partnerState.hasProperty(BlockStateProperties.CHEST_TYPE)
+                    && partnerState.getValue(BlockStateProperties.CHEST_TYPE) == ChestType.SINGLE;
+            if (!partnerReady) {
+                BlockState wrongSide = level.getBlockState(targetPos.relative(partnerDir.getOpposite()));
+                if (wrongSide.getBlock() == expectedToPlace.getBlock()
+                        && wrongSide.hasProperty(BlockStateProperties.HORIZONTAL_FACING)
+                        && wrongSide.getValue(BlockStateProperties.HORIZONTAL_FACING) == wantFacing
+                        && wrongSide.hasProperty(BlockStateProperties.CHEST_TYPE)
+                        && wrongSide.getValue(BlockStateProperties.CHEST_TYPE) == ChestType.SINGLE) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * True when placing / waterlogging {@code expected} at {@code targetPos} is likely to require
-     * holding Shift (e.g. clicking an interactive Dropper/Chest/Hopper support face or placing a single chest).
+     * holding Shift (e.g. clicking an interactive Dropper/Chest/Hopper support face or placing a chest next to another).
      */
     public static boolean mayNeedSneakAt(ClientLevel level, BlockPos targetPos, BlockState expected) {
         if (level == null || targetPos == null || expected == null) return false;
-        if (expected.hasProperty(BlockStateProperties.CHEST_TYPE)
-                && expected.getValue(BlockStateProperties.CHEST_TYPE) == ChestType.SINGLE) {
-            return true;
-        }
         BlockState actual = level.getBlockState(targetPos);
         if (needsWaterlogging(level, targetPos, actual, expected)) {
             if (!isInteractiveBlock(actual)) return false;
@@ -862,8 +926,9 @@ public final class RedstonePlacementRules {
             }
         }
         for (Direction d : Direction.values()) {
-            BlockState nb = level.getBlockState(targetPos.relative(d));
-            if (!nb.canBeReplaced() && needsSneakToPlace(nb, expected)) {
+            BlockPos nbPos = targetPos.relative(d);
+            BlockState nb = level.getBlockState(nbPos);
+            if (!nb.canBeReplaced() && needsSneakToPlace(level, targetPos, nbPos, nb, d.getOpposite(), expected)) {
                 return true;
             }
         }
@@ -1011,6 +1076,19 @@ public final class RedstonePlacementRules {
         if (look6 == null) look6 = nearestLook6Way(eye, aimPoint);
 
         Direction lookHoriz = horizontalLook(eye, aimPoint);
+        if (expected.hasProperty(BlockStateProperties.HORIZONTAL_FACING)
+                && getRequiredSideSupportDirection(expected) == null
+                && !(expected.getBlock() instanceof TrapDoorBlock && clickedFace.getAxis().isHorizontal())) {
+            double ax = Math.abs(aimPoint.x - eye.x);
+            double az = Math.abs(aimPoint.z - eye.z);
+            double hi = Math.max(ax, az);
+            double lo = Math.min(ax, az);
+            // Avoid razor-thin 45° diagonal aims where tiny micro-drift flips player.getDirection()
+            double margin = (expected.getBlock() instanceof ChestBlock) ? 1.06 : 1.04;
+            if (hi < 0.06 || hi <= lo * margin) {
+                return false;
+            }
+        }
         if (expected.getBlock() instanceof EndRodBlock
                 && supportState != null && supportState.is(expected.getBlock())
                 && supportState.hasProperty(BlockStateProperties.FACING)
@@ -1239,6 +1317,105 @@ public final class RedstonePlacementRules {
                 || expected.hasProperty(BlockStateProperties.AXIS)
                 || expected.hasProperty(BlockStateProperties.FACING)
                 || expected.hasProperty(BlockStateProperties.HORIZONTAL_FACING);
+    }
+
+    /**
+     * Returns the preferred horizontal side (from {@code targetPos} toward the player) where standing
+     * satisfies this block's facing/attachment rule, or {@code null} when omnidirectional / vertical-only.
+     * Used by vantage planners to prioritize the valid hemisphere BEFORE raycast caps!
+     */
+    public static Direction getPreferredStandingDirection(ClientLevel level, BlockPos targetPos, BlockState expected) {
+        if (expected == null) return null;
+        Block b = expected.getBlock();
+
+        if (b instanceof ChestBlock
+                && expected.hasProperty(BlockStateProperties.CHEST_TYPE)
+                && expected.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            ChestType wantType = expected.getValue(BlockStateProperties.CHEST_TYPE);
+            Direction wantFacing = expected.getValue(BlockStateProperties.HORIZONTAL_FACING);
+            if (wantType != ChestType.SINGLE && level != null && targetPos != null) {
+                Direction partnerDir = ChestBlock.getConnectedDirection(expected);
+                BlockState partnerState = level.getBlockState(targetPos.relative(partnerDir));
+                boolean partnerReady = partnerState.getBlock() == b
+                        && partnerState.hasProperty(BlockStateProperties.HORIZONTAL_FACING)
+                        && partnerState.getValue(BlockStateProperties.HORIZONTAL_FACING) == wantFacing
+                        && partnerState.hasProperty(BlockStateProperties.CHEST_TYPE)
+                        && partnerState.getValue(BlockStateProperties.CHEST_TYPE) == ChestType.SINGLE;
+                if (partnerReady) {
+                    return partnerDir.getOpposite();
+                }
+            }
+            return wantFacing;
+        }
+
+        if (b instanceof HopperBlock && expected.hasProperty(BlockStateProperties.FACING_HOPPER)) {
+            Direction want = expected.getValue(BlockStateProperties.FACING_HOPPER);
+            return want.getAxis().isHorizontal() ? want.getOpposite() : null;
+        }
+
+        if (b instanceof CrafterBlock && expected.hasProperty(BlockStateProperties.ORIENTATION)) {
+            Direction front = expected.getValue(BlockStateProperties.ORIENTATION).front();
+            return front.getAxis().isHorizontal() ? front : null;
+        }
+
+        if (b instanceof ObserverBlock && expected.hasProperty(BlockStateProperties.FACING)) {
+            Direction want = expected.getValue(BlockStateProperties.FACING);
+            return want.getAxis().isHorizontal() ? want.getOpposite() : null;
+        }
+
+        if ((b instanceof PistonBaseBlock || b instanceof DispenserBlock
+                || b instanceof DropperBlock || b instanceof BarrelBlock)
+                && expected.hasProperty(BlockStateProperties.FACING)) {
+            Direction want = expected.getValue(BlockStateProperties.FACING);
+            return want.getAxis().isHorizontal() ? want : null;
+        }
+
+        if ((b instanceof EndRodBlock || b instanceof LightningRodBlock
+                || b instanceof ShulkerBoxBlock || b instanceof AmethystClusterBlock)
+                && expected.hasProperty(BlockStateProperties.FACING)) {
+            Direction want = expected.getValue(BlockStateProperties.FACING);
+            return want.getAxis().isHorizontal() ? want : null;
+        }
+
+        if (b instanceof CocoaBlock && expected.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            return expected.getValue(BlockStateProperties.HORIZONTAL_FACING).getOpposite();
+        }
+
+        if (b instanceof FaceAttachedHorizontalDirectionalBlock
+                && expected.hasProperty(BlockStateProperties.ATTACH_FACE)
+                && expected.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            AttachFace attach = expected.getValue(BlockStateProperties.ATTACH_FACE);
+            Direction want = expected.getValue(BlockStateProperties.HORIZONTAL_FACING);
+            if (attach == AttachFace.WALL) return want;
+            if (b instanceof LeverBlock || b instanceof ButtonBlock) return null;
+            if (b instanceof GrindstoneBlock) return want.getOpposite();
+            return want;
+        }
+
+        if (b instanceof BellBlock && expected.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            return expected.getValue(BlockStateProperties.HORIZONTAL_FACING).getOpposite();
+        }
+
+        if (expected.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            Direction want = expected.getValue(BlockStateProperties.HORIZONTAL_FACING);
+            if (b instanceof StairBlock || b instanceof DoorBlock || b instanceof FenceGateBlock
+                    || b instanceof CampfireBlock || b instanceof DecoratedPotBlock
+                    || b instanceof CalibratedSculkSensorBlock
+                    || expected.hasProperty(BlockStateProperties.BED_PART)) {
+                return want.getOpposite();
+            }
+            if (b instanceof AnvilBlock) {
+                return want.getClockWise();
+            }
+            return want;
+        }
+
+        if (expected.hasProperty(BlockStateProperties.FACING)) {
+            Direction want = expected.getValue(BlockStateProperties.FACING);
+            return want.getAxis().isHorizontal() ? want : null;
+        }
+
+        return null;
     }
 
     private static boolean matchesDirections(BlockState expected, Direction clickedFace, Direction look6, Direction lookHoriz) {

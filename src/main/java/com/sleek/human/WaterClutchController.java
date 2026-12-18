@@ -122,6 +122,10 @@ public final class WaterClutchController {
         waterPlaced = false;
         isPlannedDescent = false;
         needsWaterClutch = true;
+        scoopAimStarted = false;
+        skippedCurrentFall = false;
+        emergReactDelayTicks = 0;
+        clearClutchWasd(mc);
         HumanNavigator.stop(mc);
         HumanLookController.clear();
     }
@@ -747,8 +751,10 @@ public final class WaterClutchController {
         int x = Mth.floor(player.getX());
         int z = Mth.floor(player.getZ());
         int startY = Mth.floor(player.getY() - 0.1);
-        for (int y = startY; y >= startY - 64; y--) {
+        int minY = Math.max(level.getMinY(), startY - 64);
+        for (int y = startY; y >= minY; y--) {
             BlockPos p = new BlockPos(x, y, z);
+            if (!level.isLoaded(p)) return null;
             if (!level.getFluidState(p).isEmpty()) return null; // Already falling into water/lava
             VoxelShape shape = level.getBlockState(p).getCollisionShape(level, p);
             if (!shape.isEmpty()) {

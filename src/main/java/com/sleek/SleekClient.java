@@ -7,6 +7,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.sleek.blueprint.BlueprintLibrary;
 import com.sleek.blueprint.BlueprintManager;
+import com.sleek.blueprint.MaterialTracker;
 import com.sleek.config.SleekConfig;
 import com.sleek.config.SleekSessionStore;
 import com.sleek.conformance.ClickArbiter;
@@ -19,6 +20,7 @@ import com.sleek.human.AutoDigController;
 import com.sleek.human.EnderPearlEscapeController;
 import com.sleek.human.HumanLookController;
 import com.sleek.human.HumanPlacer;
+import com.sleek.human.WaterClutchController;
 import com.sleek.human.XpBottleRepairController;
 import com.sleek.ui.SleekDashboardScreen;
 import com.sleek.ui.SleekHud;
@@ -76,17 +78,22 @@ public class SleekClient implements ClientModInitializer {
             }
             HumanPlacer.stop();
             AutoDigController.stop();
+            WaterClutchController.stop(client);
+            WaterClutchController.clearBlacklists();
             EnderPearlEscapeController.resetAll(client);
             XpBottleRepairController.reset(client);
             XpBottleRepairController.clearHistory();
+            HumanNavigator.clearFailedGoalMemory();
             HumanLookController.resetAll();
             RotationFreeze.reset();
             StationaryGate.reset();
+            StaffSafetyGuard.reset();
             ProtocolTrace.resetSession();
             if (client.options != null) {
                 client.options.keyUse.setDown(false);
             }
             BlueprintManager.clearPlacement(false);
+            MaterialTracker.invalidateCache();
             ScaffoldController.clearPlacedHistory();
             SurvivalSupplyManager.clearAllDimensions();
             paused = false;
@@ -155,6 +162,8 @@ public class SleekClient implements ClientModInitializer {
                 StationaryGate.tick(client.player);
                 HumanNavigator.tickClock();
                 SurvivalSupplyManager.tickClock();
+                EnderPearlEscapeController.tickClock();
+                XpBottleRepairController.tickClock();
             } else {
                 StationaryGate.reset();
             }
@@ -170,12 +179,16 @@ public class SleekClient implements ClientModInitializer {
                 ResourceKey<Level> dim = client.level.dimension();
                 if (lastDimension != null && !lastDimension.equals(dim)) {
                     HumanLookController.resetAll();
+                    HumanNavigator.clearFailedGoalMemory();
                     RotationFreeze.reset();
                     StationaryGate.reset();
                     StaffSafetyGuard.reset();
                     ScaffoldController.clearPlacedHistory();
+                    WaterClutchController.stop(client);
+                    WaterClutchController.clearBlacklists();
                     EnderPearlEscapeController.resetAll(client);
                     XpBottleRepairController.reset(client);
+                    MaterialTracker.invalidateCache();
                     boolean wasActive = HumanPlacer.isSessionActive() || AutoDigController.isSessionActive();
                     if (wasActive) {
                         HumanPlacer.stop();

@@ -215,8 +215,6 @@ public final class AutoDigController {
 
     public static void tick(Minecraft mc) {
         localTick++;
-        XpBottleRepairController.tickClock();
-        EnderPearlEscapeController.tickClock();
         if (!running) return;
 
         if (mc == null || mc.player == null || mc.level == null || !BlueprintManager.hasPlacement()) {
@@ -1043,26 +1041,68 @@ public final class AutoDigController {
 
             if (use3x3 && !is3x3PlaneSafe(level, player, pos, face, allowBoundarySpill)) continue;
 
-            double ox = (face == Direction.EAST) ? box.maxX
+            double cx = (box.minX + box.maxX) * 0.5;
+            double cy = (box.minY + box.maxY) * 0.5;
+            double cz = (box.minZ + box.maxZ) * 0.5;
+            double spanX = Math.max(0.0, (box.maxX - box.minX) * 0.5 - 0.12);
+            double spanY = Math.max(0.0, (box.maxY - box.minY) * 0.5 - 0.12);
+            double spanZ = Math.max(0.0, (box.maxZ - box.minZ) * 0.5 - 0.12);
+
+            double biasOx = (face == Direction.EAST) ? box.maxX
                     : (face == Direction.WEST) ? box.minX
-                    : Mth.clamp((box.minX + box.maxX) * 0.5 + HumanRhythmEngine.approachBiasedOffset(appX, 0.28), box.minX + 0.08, box.maxX - 0.08);
-            double oy = (face == Direction.UP) ? box.maxY
+                    : Mth.clamp(cx + HumanRhythmEngine.approachBiasedOffset(appX, 0.28), box.minX + 0.08, box.maxX - 0.08);
+            double biasOy = (face == Direction.UP) ? box.maxY
                     : (face == Direction.DOWN) ? box.minY
-                    : Mth.clamp((box.minY + box.maxY) * 0.5 + HumanRhythmEngine.approachBiasedOffset(appY, 0.28), box.minY + 0.08, box.maxY - 0.08);
-            double oz = (face == Direction.SOUTH) ? box.maxZ
+                    : Mth.clamp(cy + HumanRhythmEngine.approachBiasedOffset(appY, 0.28), box.minY + 0.08, box.maxY - 0.08);
+            double biasOz = (face == Direction.SOUTH) ? box.maxZ
                     : (face == Direction.NORTH) ? box.minZ
-                    : Mth.clamp((box.minZ + box.maxZ) * 0.5 + HumanRhythmEngine.approachBiasedOffset(appZ, 0.28), box.minZ + 0.08, box.maxZ - 0.08);
+                    : Mth.clamp(cz + HumanRhythmEngine.approachBiasedOffset(appZ, 0.28), box.minZ + 0.08, box.maxZ - 0.08);
 
-            Vec3 pt = new Vec3(pos.getX() + ox, pos.getY() + oy, pos.getZ() + oz);
-            if (!ReachCheck.isPointWithinFaceReach(eye, pt, pos, state, level, face, maxReach)) continue;
+            // Probe natural approach-biased point first, then center & 4 inset corners if partially occluded
+            double[][] probes = {
+                    {0.0, 0.0},
+                    {0.0, 0.0},
+                    {-0.7, -0.7}, {0.7, -0.7}, {-0.7, 0.7}, {0.7, 0.7}
+            };
+            BlockHitResult faceHit = null;
+            for (int pIdx = 0; pIdx < probes.length; pIdx++) {
+                double ox, oy, oz;
+                if (pIdx == 0) {
+                    ox = biasOx;
+                    oy = biasOy;
+                    oz = biasOz;
+                } else {
+                    double u = probes[pIdx][0];
+                    double v = probes[pIdx][1];
+                    if (face.getAxis() == Direction.Axis.X) {
+                        ox = (face == Direction.EAST) ? box.maxX : box.minX;
+                        oy = cy + u * spanY;
+                        oz = cz + v * spanZ;
+                    } else if (face.getAxis() == Direction.Axis.Y) {
+                        ox = cx + u * spanX;
+                        oy = (face == Direction.UP) ? box.maxY : box.minY;
+                        oz = cz + v * spanZ;
+                    } else {
+                        ox = cx + u * spanX;
+                        oy = cy + v * spanY;
+                        oz = (face == Direction.SOUTH) ? box.maxZ : box.minZ;
+                    }
+                }
+                Vec3 pt = new Vec3(pos.getX() + ox, pos.getY() + oy, pos.getZ() + oz);
+                if (!ReachCheck.isPointWithinFaceReach(eye, pt, pos, state, level, face, maxReach)) continue;
 
-            Vec3 end = pt.add(pt.subtract(eye).normalize().scale(0.18));
-            BlockHitResult clip = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
-            if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(pos) && clip.getDirection() == face) {
+                Vec3 end = pt.add(pt.subtract(eye).normalize().scale(0.18));
+                BlockHitResult clip = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+                if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(pos) && clip.getDirection() == face) {
+                    faceHit = clip;
+                    break;
+                }
+            }
+            if (faceHit != null) {
                 int yield = use3x3 ? count3x3BlastYield(level, pos, face) : 1;
                 if (yield > bestYield) {
                     bestYield = yield;
-                    bestHit = clip;
+                    bestHit = faceHit;
                     if (!use3x3 || yield >= 9) break;
                 }
             }
@@ -1081,8 +1121,10 @@ public final class AutoDigController {
         Set<BlockPos> reachable = HumanNavigator.floodWalkableArea(level, startFeet, 450);
 
         record StandCandidate(BlockPos standSpot, BlockPos targetPos, double score) {}
-        List<StandCandidate> cands = new ArrayList<>();
+        List<StandCandidate> reachableCands = new ArrayList<>();
+        List<StandCandidate> fallbackCands = new ArrayList<>();
         Set<BlockPos> seenSpots = new HashSet<>();
+        boolean floodComplete = !HumanNavigator.didLastFloodTimeOut() && reachable.size() < 450;
 
         // Prefer exposed excavation blocks from top-down that sit near reachable walkable floor tiles
         for (int y = b[4]; y >= b[1]; y--) {
@@ -1105,7 +1147,12 @@ public final class AutoDigController {
                                 if (spot.equals(startFeet) || !seenSpots.add(spot)) continue;
                                 Long badUntil = badStandUntilTick.get(spot);
                                 if (badUntil != null && localTick < badUntil) continue;
-                                if (!reachable.contains(spot) && !HumanNavigator.isWalkableSpot(level, spot)) continue;
+                                boolean inReachable = reachable.contains(spot);
+                                if (!inReachable) {
+                                    if (floodComplete || fallbackCands.size() >= 32 || !HumanNavigator.isWalkableSpot(level, spot)) {
+                                        continue;
+                                    }
+                                }
                                 if (HumanNavigator.isAdjacentToLava(level, spot)) continue;
 
                                 Vec3 simEye = new Vec3(spot.getX() + 0.5, spot.getY() + 1.62, spot.getZ() + 0.5);
@@ -1114,17 +1161,22 @@ public final class AutoDigController {
 
                                 double walkDist = Math.sqrt(startFeet.distSqr(spot));
                                 double score = (b[4] - y) * 3.5 + walkDist * 1.4;
-                                cands.add(new StandCandidate(spot.immutable(), pos.immutable(), score));
+                                if (inReachable) {
+                                    reachableCands.add(new StandCandidate(spot.immutable(), pos.immutable(), score));
+                                } else {
+                                    fallbackCands.add(new StandCandidate(spot.immutable(), pos.immutable(), score + 100.0));
+                                }
                             }
                         }
                     }
-                    if (cands.size() >= 64) break;
+                    if (reachableCands.size() >= 64) break;
                 }
-                if (cands.size() >= 64 || System.nanoTime() > deadline) break;
+                if (reachableCands.size() >= 64 || System.nanoTime() > deadline) break;
             }
-            if (cands.size() >= 64) break;
+            if (reachableCands.size() >= 64) break;
         }
 
+        List<StandCandidate> cands = !reachableCands.isEmpty() ? reachableCands : fallbackCands;
         cands.sort(Comparator.comparingDouble(StandCandidate::score));
         int attempts = Math.min(8, cands.size());
         for (int i = 0; i < attempts; i++) {

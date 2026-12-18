@@ -51,6 +51,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedDeque;
 
 /**
  * High-FPS 3D Minecraft schematic previewer using an orthographic software Z-buffer,
@@ -173,7 +174,9 @@ public final class SleekSchematicPreview {
         }
     }
 
+    private static final int MAX_CACHED_FILE_MESHES = 10;
     private static final Map<Path, CachedMesh> fileMeshCache = new ConcurrentHashMap<>();
+    private static final ConcurrentLinkedDeque<Path> fileMeshOrder = new ConcurrentLinkedDeque<>();
     private static final Map<Path, CompletableFuture<CachedMesh>> pendingLoads = new ConcurrentHashMap<>();
     private static final Map<Path, String> loadErrors = new ConcurrentHashMap<>();
 
@@ -298,6 +301,18 @@ public final class SleekSchematicPreview {
                 Blueprint bp = BlueprintParser.load(path);
                 CachedMesh mesh = buildMesh(bp);
                 fileMeshCache.put(path, mesh);
+                fileMeshOrder.remove(path);
+                fileMeshOrder.addLast(path);
+                int evictGuard = fileMeshOrder.size() + 4;
+                while (fileMeshCache.size() > MAX_CACHED_FILE_MESHES && evictGuard-- > 0) {
+                    Path oldest = fileMeshOrder.pollFirst();
+                    if (oldest == null) break;
+                    if (oldest.equals(selectedPreviewPath) || oldest.equals(path)) {
+                        fileMeshOrder.addLast(oldest);
+                        continue;
+                    }
+                    fileMeshCache.remove(oldest);
+                }
                 loadErrors.remove(path);
                 return mesh;
             } catch (Exception e) {

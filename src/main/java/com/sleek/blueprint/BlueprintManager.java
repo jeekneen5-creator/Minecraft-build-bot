@@ -47,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 public final class BlueprintManager {
@@ -80,7 +81,7 @@ public final class BlueprintManager {
     private static ResourceKey<Level> placementDimension = null;
     private static String lastError = "";
 
-    private static final Set<BlockPos> occupiedWorldPositions = new HashSet<>();
+    private static final Set<BlockPos> occupiedWorldPositions = ConcurrentHashMap.newKeySet();
     private static final Map<BlockPos, BlockState> expectedByPos = new HashMap<>();
     private static final Map<BlockPos, Double> buildOrderBiasByPos = new HashMap<>();
     private static final Map<BlockPos, Integer> horizBlueprintNeighborsByPos = new HashMap<>();
@@ -1134,7 +1135,9 @@ public final class BlueprintManager {
 
     public static boolean hasRemainingWaterWork(ClientLevel level) {
         if (!hasPlacement() || level == null || waterTargetPositions.isEmpty()) return false;
+        if (level.dimension().equals(Level.NETHER)) return false;
         for (BlockPos pos : waterTargetPositions) {
+            if (!level.isLoaded(pos)) continue;
             BlockState expected = expectedByPos.get(pos);
             if (expected == null) continue;
             if (!RedstonePlacementRules.isBlockCorrect(level, pos, level.getBlockState(pos), expected)) {
@@ -1147,6 +1150,7 @@ public final class BlueprintManager {
     public static boolean hasRemainingLavaWork(ClientLevel level) {
         if (!hasPlacement() || level == null || lavaTargetPositions.isEmpty()) return false;
         for (BlockPos pos : lavaTargetPositions) {
+            if (!level.isLoaded(pos)) continue;
             BlockState expected = expectedByPos.get(pos);
             if (expected == null) continue;
             if (!RedstonePlacementRules.isBlockCorrect(level, pos, level.getBlockState(pos), expected)) {

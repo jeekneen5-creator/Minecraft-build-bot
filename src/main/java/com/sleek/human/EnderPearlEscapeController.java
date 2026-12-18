@@ -507,6 +507,11 @@ public final class EnderPearlEscapeController {
             return;
         }
 
+        if (lookingAtInteractive && !player.isShiftKeyDown()) {
+            HumanLookController.tick(player);
+            return;
+        }
+
         if (!StationaryGate.isPlacementReady(player, false) || HumanLookController.hasPendingCounts()) {
             HumanLookController.tick(player);
             return;

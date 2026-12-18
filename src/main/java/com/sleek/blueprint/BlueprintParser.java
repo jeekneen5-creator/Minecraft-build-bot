@@ -112,7 +112,7 @@ public final class BlueprintParser {
                                 if (paletteIdx < 0 || paletteIdx >= palette.size()) continue;
 
                                 BlockState state = palette.get(paletteIdx);
-                                if (state.isAir()) continue;
+                                if (state.isAir() || state.is(Blocks.STRUCTURE_VOID)) continue;
 
                                 int wx = baseX + x;
                                 int wy = baseY + y;
@@ -219,7 +219,7 @@ public final class BlueprintParser {
             }
 
             BlockState state = palette.get(value);
-            if (state != null && !state.isAir()) {
+            if (state != null && !state.isAir() && !state.is(Blocks.STRUCTURE_VOID)) {
                 long layerSize = (long) width * length;
                 int y = (int) (blockIdx / layerSize);
                 int rem = (int) (blockIdx % layerSize);
