@@ -52,6 +52,7 @@ public class SleekConfig {
     public float minHealthHearts = 6.0f;           // Pause if health drops below 6 hearts
     public boolean showHud = true;
     public boolean debugLogs = false;        // Keep latest.log vanilla-clean unless debugging
+    public boolean hasSeenIntro = false;     // Plays animated welcome & setup guide on first world join
 
     // --- Vanilla Conformance / Protocol Parity ---
     public VanillaParityConfig vanillaParity = new VanillaParityConfig();

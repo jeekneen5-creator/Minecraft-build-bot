@@ -18,6 +18,7 @@ import com.sleek.human.HumanLookController;
 import com.sleek.human.HumanPlacer;
 import com.sleek.ui.SleekDashboardScreen;
 import com.sleek.ui.SleekHud;
+import com.sleek.ui.SleekIntroScreen;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
@@ -48,6 +49,8 @@ public class SleekClient implements ClientModInitializer {
     private static boolean paused = false;
     private static ResourceKey<Level> lastDimension = null;
     private static String activeWorldKey = null;
+    private static int introDelayTicks = -1;
+    private static boolean introShownThisSession = false;
 
     @Override
     public void onInitializeClient() {
@@ -78,6 +81,8 @@ public class SleekClient implements ClientModInitializer {
             paused = false;
             lastDimension = null;
             activeWorldKey = null;
+            introDelayTicks = -1;
+            SleekHud.resetAnimation();
         });
         BlueprintLibrary.refresh();
 
@@ -164,15 +169,38 @@ public class SleekClient implements ClientModInitializer {
                         SleekSessionStore.onWorldJoined(client);
                     }
                 }
+                if (client.player != null && !client.isPaused()
+                        && !introShownThisSession && !SleekConfig.get().hasSeenIntro) {
+                    if (client.gui.screen() instanceof SleekIntroScreen) {
+                        introShownThisSession = true;
+                        introDelayTicks = -1;
+                    } else if (client.gui.screen() == null) {
+                        if (introDelayTicks < 0) {
+                            introDelayTicks = 28;
+                        } else if (--introDelayTicks == 0) {
+                            introShownThisSession = true;
+                            introDelayTicks = -1;
+                            client.gui.setScreen(new SleekIntroScreen(null));
+                        }
+                    }
+                }
                 lastDimension = dim;
             } else {
                 lastDimension = null;
                 activeWorldKey = null;
+                introDelayTicks = -1;
             }
 
             while (openMenuKey.consumeClick()) {
                 if (client.gui.screen() instanceof SleekDashboardScreen) {
                     client.gui.setScreen(null);
+                } else if (client.gui.screen() instanceof SleekIntroScreen) {
+                    SleekConfig cfg = SleekConfig.get();
+                    if (!cfg.hasSeenIntro) {
+                        cfg.hasSeenIntro = true;
+                        SleekConfig.save();
+                    }
+                    client.gui.setScreen(new SleekDashboardScreen(null));
                 } else {
                     client.gui.setScreen(new SleekDashboardScreen(client.gui.screen()));
                 }
