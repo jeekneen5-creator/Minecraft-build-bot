@@ -139,10 +139,61 @@ public final class HumanRhythmEngine {
     }
 
     /**
-     * Current clustered motor jitter/variance scale (~0.78..1.32) for non-stationary realism.
+     * Current clustered motor jitter/variance scale (~0.78..1.48) for non-stationary realism,
+     * subtly widening as gradual session fatigue builds and tightening again after rests.
      */
     public static float getJitterScale() {
-        return volatilityScale;
+        return Mth.clamp(volatilityScale + fatigueLevel * 0.45f, 0.78f, 1.48f);
+    }
+
+    public static float getFatigueLevel() {
+        return fatigueLevel;
+    }
+
+    /**
+     * Cognitive switching cost (Hick-Hyman reaction beat) when transitioning between different
+     * block materials or shifting to orientation-sensitive redstone / decorative blocks.
+     */
+    public static int materialSwitchCostTicks(boolean isComplexBlock) {
+        double mu = isComplexBlock ? 2.4 : 1.1;
+        double sigma = isComplexBlock ? 0.85 : 0.55;
+        double tau = isComplexBlock ? 1.4 : 0.75;
+        return exGaussianTicks(mu, sigma, tau, 0, isComplexBlock ? 7 : 4);
+    }
+
+    /**
+     * Natural brief visual-planning breather when advancing up to a new Y-layer.
+     */
+    public static int layerTransitionBreathTicks() {
+        int ticks = exGaussianTicks(7.5, 2.2, 3.4, 4, 20);
+        recordRestTicks(ticks);
+        return ticks;
+    }
+
+    /**
+     * Short natural pause when finishing a local build cluster/sector before shifting to the next area.
+     */
+    public static int chunkCompletionBreathTicks() {
+        int ticks = exGaussianTicks(5.2, 1.6, 2.4, 3, 14);
+        recordRestTicks(ticks);
+        return ticks;
+    }
+
+    /**
+     * Biomechanical keyboard reach latency for direct hotbar number keys (0-indexed slots 0..8 -> keys 1..9).
+     * Home-row keys 1..4 are near WASD (0-1 tick), whereas reaching 5..9 takes 1-3 ticks.
+     */
+    public static int hotkeyReachPreDelayTicks(int targetSlot, boolean urgent) {
+        if (urgent || targetSlot < 0 || targetSlot >= 9) return 0;
+        if (targetSlot <= 3) {
+            return RNG.nextFloat() < 0.22f ? 1 : 0;
+        }
+        if (targetSlot == 4) {
+            return RNG.nextFloat() < 0.58f ? 1 : (RNG.nextFloat() < 0.18f ? 2 : 0);
+        }
+        // Slots 5..8 (keys 6..9) require lifting index finger far right from D
+        double mu = 1.25 + (targetSlot - 5) * 0.28;
+        return exGaussianTicks(mu, 0.45, 0.55, 1, 3);
     }
 
     /**
@@ -151,7 +202,7 @@ public final class HumanRhythmEngine {
      */
     public static int exGaussianTicks(double mu, double sigma, double tau, int min, int max) {
         double pace = getPaceMultiplier();
-        double vol = volatilityScale;
+        double vol = getJitterScale();
         double u = Math.max(1.0e-6, 1.0 - RNG.nextDouble());
         double expTail = tau > 1.0e-4 ? (-tau * vol * Math.log(u)) : 0.0;
         double sample = (mu * pace)
@@ -165,7 +216,7 @@ public final class HumanRhythmEngine {
      */
     public static int pinkLogNormalTicks(double median, double sigma, int min, int max) {
         double modulated = median * getPaceMultiplier();
-        double sample = modulated * Math.exp(RNG.nextGaussian() * sigma * volatilityScale);
+        double sample = modulated * Math.exp(RNG.nextGaussian() * sigma * getJitterScale());
         return Mth.clamp((int) Math.round(sample), min, max);
     }
 
@@ -177,7 +228,7 @@ public final class HumanRhythmEngine {
     public static double approachBiasedOffset(double approachDelta, double halfSpan) {
         double bias = Mth.clamp(approachDelta * 0.22, -halfSpan * 0.45, halfSpan * 0.45);
         // Triangular/Gaussian core centered slightly toward entry side
-        double noise = (RNG.nextGaussian() * 0.42 * volatilityScale) * halfSpan;
+        double noise = (RNG.nextGaussian() * 0.42 * getJitterScale()) * halfSpan;
         return Mth.clamp(bias + noise, -halfSpan, halfSpan);
     }
 

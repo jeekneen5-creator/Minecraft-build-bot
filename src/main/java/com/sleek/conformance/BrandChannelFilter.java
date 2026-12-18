@@ -81,6 +81,24 @@ public final class BrandChannelFilter {
             return FilterOutcome.ALLOW;
         }
 
+        // In honest Fabric mode (spoofVanillaBrand == false), only strip Sleek's own namespace
+        // so standard Fabric API channels stay consistent with the "fabric" client brand.
+        if (!vp.spoofVanillaBrand) {
+            if ("sleek".equals(id.getNamespace())) {
+                if (vp.traceMode) {
+                    SleekClient.LOGGER.info("[ChannelFilter] Dropped sleek custom payload {}", id);
+                }
+                return FilterOutcome.DROP;
+            }
+            if ("minecraft".equals(id.getNamespace()) && ("register".equals(id.getPath()) || "unregister".equals(id.getPath()))) {
+                Packet<?> stripped = stripNamespaceFromRegistration(payload, "sleek");
+                if (stripped != null) {
+                    return new FilterOutcome(false, stripped);
+                }
+            }
+            return FilterOutcome.ALLOW;
+        }
+
         List<String> whitelist = vp.registerChannelWhitelist;
         String idStr = id.toString();
 
@@ -110,6 +128,33 @@ public final class BrandChannelFilter {
             }
         }
         return FilterOutcome.ALLOW;
+    }
+
+    private static Packet<?> stripNamespaceFromRegistration(CustomPacketPayload payload, String blockedNamespace) {
+        try {
+            Method channelsAccessor = payload.getClass().getMethod("channels");
+            Object raw = channelsAccessor.invoke(payload);
+            if (!(raw instanceof List<?> rawList)) return null;
+            List<Identifier> kept = new ArrayList<>();
+            boolean removedAny = false;
+            for (Object item : rawList) {
+                if (item instanceof Identifier chan) {
+                    if (blockedNamespace.equals(chan.getNamespace())) {
+                        removedAny = true;
+                    } else {
+                        kept.add(chan);
+                    }
+                }
+            }
+            if (!removedAny) return null;
+            if (kept.isEmpty()) return null;
+            Constructor<?> ctor = payload.getClass().getDeclaredConstructor(CustomPacketPayload.Type.class, List.class);
+            ctor.setAccessible(true);
+            CustomPacketPayload rebuilt = (CustomPacketPayload) ctor.newInstance(payload.type(), kept);
+            return new ServerboundCustomPayloadPacket(rebuilt);
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private static Packet<?> filterRegistrationPayload(CustomPacketPayload payload, List<String> whitelist) {

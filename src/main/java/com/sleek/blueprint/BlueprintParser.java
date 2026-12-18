@@ -35,8 +35,10 @@ public final class BlueprintParser {
             return parseLitematic(cleanName, root);
         } else if (lower.endsWith(".schem")) {
             return parseSpongeSchem(cleanName, root);
+        } else if (lower.endsWith(".nbt")) {
+            return parseVanillaStructureNbt(cleanName, root);
         } else {
-            throw new IOException("Unsupported format (use .litematic or Sponge .schem)");
+            throw new IOException("Unsupported format (use .litematic, Sponge .schem, or Structure .nbt)");
         }
     }
 
@@ -151,9 +153,12 @@ public final class BlueprintParser {
         return new Blueprint(title, width, height, length, normalized);
     }
 
-    private static Blueprint parseSpongeSchem(String title, CompoundTag root) {
+    private static Blueprint parseSpongeSchem(String defaultName, CompoundTag root) {
         // Sponge v3 wraps inside "Schematic"; v2 uses root directly
         CompoundTag schem = root.contains("Schematic") ? root.getCompoundOrEmpty("Schematic") : root;
+        CompoundTag meta = schem.getCompoundOrEmpty("Metadata");
+        String title = meta.getStringOr("Name", defaultName);
+        if (title.isBlank()) title = defaultName;
         int width = Short.toUnsignedInt(schem.getShortOr("Width", (short) 0));
         int height = Short.toUnsignedInt(schem.getShortOr("Height", (short) 0));
         int length = Short.toUnsignedInt(schem.getShortOr("Length", (short) 0));
@@ -207,6 +212,77 @@ public final class BlueprintParser {
         return new Blueprint(title, Math.max(1, width), Math.max(1, height), Math.max(1, length), blocks);
     }
 
+    /**
+     * Parses Vanilla Minecraft Structure Block (.nbt) files (supporting both single "palette"
+     * and multi-variant "palettes", skipping air and minecraft:structure_void, and normalizing to (0,0,0)).
+     */
+    private static Blueprint parseVanillaStructureNbt(String defaultName, CompoundTag root) {
+        String title = defaultName;
+        List<String> unknownBlocks = new ArrayList<>();
+
+        ListTag paletteTag = root.getListOrEmpty("palette");
+        if (paletteTag.isEmpty() && root.contains("palettes")) {
+            ListTag palettes = root.getListOrEmpty("palettes");
+            if (!palettes.isEmpty()) {
+                paletteTag = palettes.getListOrEmpty(0);
+            }
+        }
+        List<BlockState> palette = new ArrayList<>(paletteTag.size());
+        for (int i = 0; i < paletteTag.size(); i++) {
+            palette.add(parseLitematicaPaletteEntry(paletteTag.getCompoundOrEmpty(i), unknownBlocks));
+        }
+
+        Map<BlockPos, BlockState> rawBlocks = new HashMap<>();
+        int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
+        int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
+
+        ListTag blocksTag = root.getListOrEmpty("blocks");
+        for (int i = 0; i < blocksTag.size(); i++) {
+            CompoundTag entry = blocksTag.getCompoundOrEmpty(i);
+            int stateIdx = entry.getIntOr("state", -1);
+            if (stateIdx < 0 || stateIdx >= palette.size()) continue;
+            BlockState state = palette.get(stateIdx);
+            if (state.isAir() || state.is(Blocks.STRUCTURE_VOID)) continue;
+
+            ListTag posTag = entry.getListOrEmpty("pos");
+            if (posTag.size() < 3) continue;
+            int bx = posTag.getIntOr(0, 0);
+            int by = posTag.getIntOr(1, 0);
+            int bz = posTag.getIntOr(2, 0);
+
+            rawBlocks.put(new BlockPos(bx, by, bz), state);
+            if (bx < minX) minX = bx;
+            if (by < minY) minY = by;
+            if (bz < minZ) minZ = bz;
+            if (bx > maxX) maxX = bx;
+            if (by > maxY) maxY = by;
+            if (bz > maxZ) maxZ = bz;
+        }
+
+        if (rawBlocks.isEmpty()) {
+            ListTag sizeTag = root.getListOrEmpty("size");
+            int sw = sizeTag.size() >= 3 ? Math.max(1, sizeTag.getIntOr(0, 1)) : 1;
+            int sh = sizeTag.size() >= 3 ? Math.max(1, sizeTag.getIntOr(1, 1)) : 1;
+            int sl = sizeTag.size() >= 3 ? Math.max(1, sizeTag.getIntOr(2, 1)) : 1;
+            return new Blueprint(title, sw, sh, sl, Map.of());
+        }
+
+        Map<BlockPos, BlockState> normalized = new HashMap<>(rawBlocks.size());
+        for (Map.Entry<BlockPos, BlockState> e : rawBlocks.entrySet()) {
+            BlockPos p = e.getKey();
+            normalized.put(new BlockPos(p.getX() - minX, p.getY() - minY, p.getZ() - minZ), e.getValue());
+        }
+        int width = maxX - minX + 1;
+        int height = maxY - minY + 1;
+        int length = maxZ - minZ + 1;
+        if (!unknownBlocks.isEmpty()) {
+            SleekClient.LOGGER.warn("Skipped {} unrecognized block ID(s) in '{}': {}",
+                    unknownBlocks.size(), title, unknownBlocks.stream().distinct().limit(5).toList());
+        }
+        SleekClient.debugLog("Loaded structure .nbt '{}': {}x{}x{} ({} blocks)", title, width, height, length, normalized.size());
+        return new Blueprint(title, width, height, length, normalized);
+    }
+
     private static BlockState parseLitematicaPaletteEntry(CompoundTag entry, List<String> unknownBlocks) {
         String blockIdStr = entry.getStringOr("Name", "minecraft:air");
         Block block = lookupBlock(blockIdStr, unknownBlocks);
@@ -252,7 +328,8 @@ public final class BlueprintParser {
             return Blocks.AIR;
         }
         if (!BuiltInRegistries.BLOCK.containsKey(id)) {
-            if (!"minecraft:air".equals(idStr) && !"minecraft:cave_air".equals(idStr) && !"minecraft:void_air".equals(idStr)) {
+            if (!"minecraft:air".equals(idStr) && !"minecraft:cave_air".equals(idStr)
+                    && !"minecraft:void_air".equals(idStr) && !"minecraft:structure_void".equals(idStr)) {
                 unknownBlocks.add(idStr);
             }
             return Blocks.AIR;

@@ -23,6 +23,8 @@ public final class HumanHotbarController {
     private static int scrollStepsTaken = 0;
     private static boolean overshootPending = false;
     private static int overshootHoldTicks = 0;
+    private static boolean directHotkeyPending = false;
+    private static int hotkeyPreDelayTicks = 0;
 
     private HumanHotbarController() {}
 
@@ -33,6 +35,8 @@ public final class HumanHotbarController {
         scrollStepsTaken = 0;
         overshootPending = false;
         overshootHoldTicks = 0;
+        directHotkeyPending = false;
+        hotkeyPreDelayTicks = 0;
     }
 
     public static boolean stepTowardSlot(LocalPlayer player, int targetSlot) {
@@ -41,7 +45,7 @@ public final class HumanHotbarController {
 
     /**
      * Advances toward {@code targetSlot}. Returns {@code true} once the player holds
-     * {@code targetSlot} cleanly; {@code false} while still scrolling or recovering from a brief overshoot.
+     * {@code targetSlot} cleanly; {@code false} while still reaching, scrolling, or recovering from a brief overshoot.
      */
     public static boolean stepTowardSlot(LocalPlayer player, int targetSlot, boolean urgent) {
         if (player == null || targetSlot < 0 || targetSlot >= 9) return false;
@@ -67,10 +71,12 @@ public final class HumanHotbarController {
 
             int linear = targetSlot - cur;
             int wrapDist = linear > 4 ? linear - 9 : (linear < -4 ? linear + 9 : linear);
-            int absDist = Math.abs(wrapDist);
+            // Humans rarely wrap around 8<->0 unless wrapping saves at least 2 scroll notches
+            int chosenDist = (Math.abs(linear) <= 5 && Math.abs(linear) - Math.abs(wrapDist) <= 1) ? linear : wrapDist;
+            int absDist = Math.abs(chosenDist);
 
             // Occasional harmless ±1 number-key slip followed by natural ex-Gaussian visual recovery
-            float slipChance = targetSlot <= 4 ? 0.072f : 0.048f;
+            float slipChance = targetSlot <= 4 ? 0.068f : 0.048f;
             if (RNG.nextFloat() < slipChance) {
                 int delta = RNG.nextBoolean() ? 1 : -1;
                 int adj = Math.clamp(targetSlot + delta, 0, 8);
@@ -90,7 +96,7 @@ public final class HumanHotbarController {
             float baseScrollPref = (targetSlot >= 6) ? 0.76f : (targetSlot == 5 ? 0.56f : 0.22f);
             float scrollPref = Mth.clamp(baseScrollPref + HumanRhythmEngine.getScrollPrefBias(), 0.08f, 0.90f);
             if (absDist >= 2 && RNG.nextFloat() < scrollPref) {
-                scrollDir = Integer.signum(wrapDist);
+                scrollDir = Integer.signum(chosenDist);
                 // Wheel flick momentum: initial flick is brisk (often 2 notches on 3+ slot spans)
                 int notches = (absDist >= 3 && RNG.nextFloat() < 0.44f) ? 2 : 1;
                 int next = Math.floorMod(cur + scrollDir * notches, 9);
@@ -104,7 +110,22 @@ public final class HumanHotbarController {
                 return false;
             }
 
-            // Direct hotkey switch (or 1-slot scroll nudge)
+            // Direct hotkey switch with authentic finger-reach pre-delay for far keys (5..9)
+            int preDelay = (absDist == 1) ? 0 : HumanRhythmEngine.hotkeyReachPreDelayTicks(targetSlot, false);
+            if (preDelay > 0) {
+                directHotkeyPending = true;
+                hotkeyPreDelayTicks = preDelay;
+                return false;
+            }
+            inv.setSelectedSlot(targetSlot);
+            reset();
+            return true;
+        }
+
+        if (directHotkeyPending) {
+            if (--hotkeyPreDelayTicks > 0) {
+                return false;
+            }
             inv.setSelectedSlot(targetSlot);
             reset();
             return true;
@@ -127,9 +148,9 @@ public final class HumanHotbarController {
 
         int linear = targetSlot - cur;
         int wrapDist = linear > 4 ? linear - 9 : (linear < -4 ? linear + 9 : linear);
-        int absRem = Math.abs(wrapDist);
         int dir = scrollDir != 0 ? scrollDir : Integer.signum(wrapDist);
         scrollDir = dir;
+        int absRem = dir > 0 ? Math.floorMod(targetSlot - cur, 9) : Math.floorMod(cur - targetSlot, 9);
 
         // Decelerate as we near the goal slot; occasionally overshoot by 1 notch on a brisk scroll and roll 1 back
         boolean briskMulti = absRem >= 3 && scrollStepsTaken <= 1 && RNG.nextFloat() < 0.36f;

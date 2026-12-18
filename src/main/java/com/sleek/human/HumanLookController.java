@@ -29,6 +29,8 @@ public final class HumanLookController {
     private static int submoveTotal = 0;
     private static float submoveStartYaw = 0f;
     private static float submoveStartPitch = 0f;
+    private static float submoveBowYaw = 0f;
+    private static float submoveBowPitch = 0f;
     private static float[] posCurve = new float[41];
     private static float[] lateralWave = new float[41];
     private static float ouYaw = 0f;
@@ -60,6 +62,7 @@ public final class HumanLookController {
     private static double carryX = 0.0;
     private static double carryY = 0.0;
     private static long lastFrameNanos = 0L;
+    private static long tickStartNanos = 0L;
     private static int idleGazeCooldown = 12;
     private static float idleYawTarget = 0f;
     private static float idlePitchTarget = 0f;
@@ -69,7 +72,16 @@ public final class HumanLookController {
     private HumanLookController() {}
 
     public static void aimAt(Vec3 worldPoint) {
-        aimAtWithPreJumpOffset(worldPoint, 0.0);
+        aimAtWithPreJumpOffset(worldPoint, 0.0, 0.44);
+    }
+
+    /**
+     * Aims at {@code worldPoint} using true Fitts' Law projected angular width for a target of radius
+     * {@code targetRadiusBlocks} (small/thin blocks like levers, buttons, panes, and repeaters get
+     * naturally higher precision and gentler terminal deceleration than full cube faces).
+     */
+    public static void aimAt(Vec3 worldPoint, double targetRadiusBlocks) {
+        aimAtWithPreJumpOffset(worldPoint, 0.0, targetRadiusBlocks);
     }
 
     /**
@@ -77,11 +89,15 @@ public final class HumanLookController {
      * then transitions seamlessly to live eye tracking once airborne — just like a real player jump-placing.
      */
     public static void aimAtForJump(Vec3 worldPoint, double apexEyeBoost) {
-        aimAtWithPreJumpOffset(worldPoint, Math.max(0.0, apexEyeBoost));
+        aimAtWithPreJumpOffset(worldPoint, Math.max(0.0, apexEyeBoost), 0.44);
     }
 
-    private static void aimAtWithPreJumpOffset(Vec3 worldPoint, double eyeBoostY) {
-        if (RotationFreeze.isPinned()) return;
+    public static void aimAtForJump(Vec3 worldPoint, double apexEyeBoost, double targetRadiusBlocks) {
+        aimAtWithPreJumpOffset(worldPoint, Math.max(0.0, apexEyeBoost), targetRadiusBlocks);
+    }
+
+    private static void aimAtWithPreJumpOffset(Vec3 worldPoint, double eyeBoostY, double targetRadiusBlocks) {
+        if (RotationFreeze.isPinned() || worldPoint == null) return;
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer player = mc.player;
         if (player == null) return;
@@ -101,16 +117,22 @@ public final class HumanLookController {
         float pitchDiff = targetPitch - startPitch;
         float angularDist = (float) Math.hypot(yawDiff, pitchDiff);
 
+        // True Fitts' Law projected angular width W = 2*atan(r / d) in degrees
+        double linearDist = Math.max(0.65, eye.distanceTo(worldPoint));
+        double clampedRadius = Math.clamp(targetRadiusBlocks, 0.08, 0.55);
+        double angularWidthDeg = Math.clamp(2.0 * Math.toDegrees(Math.atan(clampedRadius / linearDist)), 2.2, 26.0);
+        double indexOfDifficulty = Math.log1p(angularDist / angularWidthDeg) / Math.log(2.0);
+
         // Nonlinear Fitts + linear duration model with per-session handedness asymmetry & 1/f flow pace
         float smoothness = SleekConfig.get().aimSmoothness;
         float paceMult = HumanRhythmEngine.getPaceMultiplier();
         float handedMult = (Math.signum(yawDiff) == HumanRhythmEngine.getDominantDir()) ? 1.07f : 0.93f;
         float baseDegPerTick = Mth.lerp(smoothness, 24.0f, 8.5f) * handedMult / paceMult;
         float speedVariance = 0.66f + RNG.nextFloat() * 0.66f;
-        double fittsTicks = (2.0 + 2.55 * (Math.log1p(angularDist / 3.8) / Math.log(2.0))) * Math.sqrt(paceMult);
+        double fittsTicks = (1.85 + 2.65 * indexOfDifficulty) * Math.sqrt(paceMult);
         double linTicks = angularDist / Math.max(2.0f, baseDegPerTick * speedVariance);
-        float blend = 0.30f + RNG.nextFloat() * 0.40f;
-        int duration = Math.max(4, Math.min(34, (int) Math.round(Mth.lerp(blend, linTicks, fittsTicks)) + 1 + RNG.nextInt(5)));
+        float blend = 0.34f + RNG.nextFloat() * 0.36f;
+        int duration = Math.max(4, Math.min(34, (int) Math.round(Mth.lerp(blend, linTicks, fittsTicks)) + 1 + RNG.nextInt(4)));
 
         // Organic curved mouse arc projected across a handedness-biased wrist-plane angle
         float bowBias = HumanRhythmEngine.getWristBowBias();
@@ -129,49 +151,69 @@ public final class HumanLookController {
             arcYawBow = 0f;
         }
 
-        // Mix single flick, 2-submovement undershoot/overshoot (Meyer model), and 2-stroke mousepad lift
+        // Mix single flick, Meyer overlapping undershoot (mode 1), discrete dwell + 2nd corrective submovement
+        // (undershoot or overshoot), and 2-stroke mousepad lift (mode 3)
         int swingMode = 0;
+        int profileMode = 0;
         submoveDwellTicks = 0;
         submoveActive = false;
         submoveElapsed = 0;
         submoveTotal = 0;
+        submoveBowYaw = 0f;
+        submoveBowPitch = 0f;
+        boolean tightTarget = angularWidthDeg < 7.5;
         if (angularDist > 78f && duration >= 10 && RNG.nextFloat() < 0.46f) {
             swingMode = 3; // 2-stroke mousepad lift + second swipe
+            profileMode = 3;
             duration = Math.min(38, duration + 2 + RNG.nextInt(4));
         } else if (angularDist > 15f && duration >= 6) {
             float roll = RNG.nextFloat();
-            if (roll < 0.32f) {
-                swingMode = 1; // undershoot -> brief dwell -> corrective flick
-            } else if (roll < 0.62f) {
+            float underProb = tightTarget ? 0.42f : 0.32f;
+            float overProb = tightTarget ? 0.68f : 0.62f;
+            if (roll < underProb) {
+                swingMode = 1; // undershoot (overlapping OR discrete dwell + corrective flick)
+            } else if (roll < overProb) {
                 swingMode = 2; // off-axis overshoot -> brief dwell -> corrective pullback
             }
         }
 
         if (swingMode == 2) {
-            float overshootScale = 0.032f + RNG.nextFloat() * 0.055f;
-            float orthoNoise = (RNG.nextFloat() * 2f - 1f) * 1.15f;
+            float overshootScale = (tightTarget ? 0.026f : 0.032f) + RNG.nextFloat() * 0.052f;
+            float orthoNoise = (RNG.nextFloat() * 2f - 1f) * (tightTarget ? 0.85f : 1.15f);
             float maxOvYaw = Math.abs(yawDiff) > 165f ? 2.0f : 4.4f;
             overshootYaw = Mth.clamp(yawDiff * overshootScale + orthoNoise * 0.6f, -maxOvYaw, maxOvYaw);
             overshootPitch = Mth.clamp(pitchDiff * overshootScale + orthoNoise, -2.8f, 2.8f);
             submoveDwellTicks = HumanRhythmEngine.exGaussianTicks(1.5, 0.5, 0.8, 1, 4);
             submoveTotal = 3 + RNG.nextInt(4);
+            submoveBowYaw = (RNG.nextFloat() * 2f - 1f) * 0.38f;
+            submoveBowPitch = ((RNG.nextFloat() * 2f - 1f) + bowBias * 0.4f) * 0.42f;
         } else if (swingMode == 1) {
-            float underScale = -(0.045f + RNG.nextFloat() * 0.055f);
-            float orthoNoise = (RNG.nextFloat() * 2f - 1f) * 0.95f;
-            overshootYaw = Mth.clamp(yawDiff * underScale + orthoNoise * 0.5f, -4.2f, 4.2f);
-            overshootPitch = Mth.clamp(pitchDiff * underScale + orthoNoise, -2.4f, 2.4f);
-            submoveDwellTicks = HumanRhythmEngine.exGaussianTicks(1.5, 0.5, 0.8, 1, 4);
-            submoveTotal = 3 + RNG.nextInt(4);
+            if (duration >= 7 && RNG.nextFloat() < 0.45f) {
+                // Smooth Meyer overlapping submovement baked right into the velocity profile (zero pause)
+                profileMode = 1;
+                overshootYaw = 0f;
+                overshootPitch = 0f;
+            } else {
+                float underScale = -(0.045f + RNG.nextFloat() * 0.055f);
+                float orthoNoise = (RNG.nextFloat() * 2f - 1f) * 0.90f;
+                overshootYaw = Mth.clamp(yawDiff * underScale + orthoNoise * 0.5f, -4.2f, 4.2f);
+                overshootPitch = Mth.clamp(pitchDiff * underScale + orthoNoise, -2.4f, 2.4f);
+                submoveDwellTicks = HumanRhythmEngine.exGaussianTicks(1.5, 0.5, 0.8, 1, 4);
+                submoveTotal = 3 + RNG.nextInt(4);
+                submoveBowYaw = (RNG.nextFloat() * 2f - 1f) * 0.34f;
+                submoveBowPitch = ((RNG.nextFloat() * 2f - 1f) + bowBias * 0.4f) * 0.38f;
+            }
         } else {
             overshootYaw = 0f;
             overshootPitch = 0f;
         }
 
-        buildOrganicProfile(duration, swingMode == 3 ? 3 : 0);
-        // Bake realistic ballistic endpoint scatter so post-settle doesn't snap back to exact geometric center
+        buildOrganicProfile(duration, profileMode);
+        // Bake realistic ballistic endpoint scatter scaled by angular target width (tighter on small blocks)
+        float scatterCap = (float) Math.clamp(angularWidthDeg * 0.048, 0.14, 0.44);
         if (angularDist > 8f) {
-            endBiasYaw = (RNG.nextFloat() * 2f - 1f) * 0.42f;
-            endBiasPitch = (RNG.nextFloat() * 2f - 1f) * 0.36f;
+            endBiasYaw = (RNG.nextFloat() * 2f - 1f) * scatterCap;
+            endBiasPitch = (RNG.nextFloat() * 2f - 1f) * (scatterCap * 0.85f);
         } else {
             endBiasYaw = 0f;
             endBiasPitch = 0f;
@@ -213,6 +255,10 @@ public final class HumanLookController {
      * Subtle 1–2 hardware-count finger micro-deflection after clicking (~38% of clicks),
      * matching natural mouse-button press recoil so crosshairs don't freeze synthetically on click coords.
      */
+    public static boolean hasPendingCounts() {
+        return pendingCountsX != 0L || pendingCountsY != 0L;
+    }
+
     public static void clearPendingCounts() {
         pendingCountsX = 0L;
         pendingCountsY = 0L;
@@ -223,14 +269,45 @@ public final class HumanLookController {
         lastFlushedCountsMag = 0L;
     }
 
+    private static void queueExactMouseCounts(LocalPlayer player, long countsX, long countsY) {
+        if (player == null || RotationFreeze.isPinned()) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.gui.screen() != null) return;
+        double sensCube8 = getVanillaSensitivityFactor();
+        double degPerCount = sensCube8 * 0.15;
+        if (degPerCount <= 1.0e-7) return;
+        double effPitch = (double) player.getXRot() + pendingCountsY * degPerCount;
+        double nextPitch = effPitch + countsY * degPerCount;
+        if (nextPitch > 90.0) {
+            countsY = (long) Math.floor((90.0 - effPitch) / degPerCount);
+        } else if (nextPitch < -90.0) {
+            countsY = (long) Math.ceil((-90.0 - effPitch) / degPerCount);
+        }
+        if (countsX == 0L && countsY == 0L) return;
+        long now = System.nanoTime();
+        if (pendingCountsX == 0L && pendingCountsY == 0L) {
+            tickStartNanos = now;
+        }
+        pendingCountsX += countsX;
+        pendingCountsY += countsY;
+        tickTotalCountsX += countsX;
+        tickTotalCountsY += countsY;
+        lastFrameNanos = now;
+    }
+
+    private static double wrapDegreesDouble(double deg) {
+        double d = deg % 360.0;
+        if (d >= 180.0) d -= 360.0;
+        if (d < -180.0) d += 360.0;
+        return d;
+    }
+
     public static void applyClickMicroRecoil(LocalPlayer player) {
         if (player == null || active || RotationFreeze.isPinned() || RNG.nextFloat() >= 0.40f) return;
-        float gcd = getMouseGcd();
         long dx = Math.clamp(Math.round(RNG.nextGaussian() * 0.92 + HumanRhythmEngine.getRecoilBiasX()), -2L, 2L);
         long dy = Math.clamp(Math.round(RNG.nextGaussian() * 0.82 + 0.28), -2L, 2L);
         if (dx == 0L && dy == 0L) return;
-        applyQuantizedRotation(player, player.getYRot() + dx * gcd,
-                Mth.clamp(player.getXRot() + dy * gcd, -90.0f, 90.0f));
+        queueExactMouseCounts(player, dx, dy);
     }
 
     /**
@@ -251,8 +328,7 @@ public final class HumanLookController {
         long dx = Math.clamp(Math.round(wantX), -2L, 2L);
         long dy = Math.clamp(Math.round(wantY), -2L, 2L);
         if (dx == 0L && dy == 0L) return;
-        applyQuantizedRotation(player, player.getYRot() + dx * gcd,
-                Mth.clamp(player.getXRot() + dy * gcd, -90.0f, 90.0f));
+        queueExactMouseCounts(player, dx, dy);
     }
 
     public static void resetAll() {
@@ -270,6 +346,19 @@ public final class HumanLookController {
         blendCarryPitch = 0f;
         subTickRateNoise = 0f;
         lastFrameNanos = 0L;
+        tickStartNanos = 0L;
+    }
+
+    /**
+     * Gentle anticipatory head-eye drift toward an upcoming point (e.g., next build block or cluster)
+     * during brief pauses or walking arrival without interrupting an active target flick.
+     */
+    public static void nudgeGazeToward(LocalPlayer player, Vec3 upcomingPoint, float maxYawStep, float maxPitchStep) {
+        if (player == null || upcomingPoint == null || active || RotationFreeze.isPinned()) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (mc != null && mc.gui.screen() != null) return;
+        float[] ideal = computeAngles(player.getEyePosition(), upcomingPoint);
+        steerSmoothInternal(player, ideal[0], ideal[1], maxYawStep, maxPitchStep);
     }
 
     /**
@@ -278,13 +367,14 @@ public final class HumanLookController {
      */
     public static void steerSmooth(LocalPlayer player, float desiredYaw, float desiredPitch,
                                    float maxYawStep, float maxPitchStep) {
+        if (RotationFreeze.isPinned()) return;
         if (active) clear();
         steerSmoothInternal(player, desiredYaw, desiredPitch, maxYawStep, maxPitchStep);
     }
 
     private static void steerSmoothInternal(LocalPlayer player, float desiredYaw, float desiredPitch,
                                             float maxYawStep, float maxPitchStep) {
-        if (player == null) return;
+        if (player == null || RotationFreeze.isPinned()) return;
         float dy = Mth.wrapDegrees(desiredYaw - player.getYRot());
         float dp = Mth.clamp(desiredPitch, -90.0f, 90.0f) - player.getXRot();
         float dist = (float) Math.hypot(dy, dp);
@@ -341,12 +431,10 @@ public final class HumanLookController {
                 holdTwitchCooldown--;
             } else if (!player.isUsingItem()) {
                 holdTwitchCooldown = 7 + RNG.nextInt(16);
-                float gcd = getMouseGcd();
                 long jx = Math.clamp(Math.round(RNG.nextGaussian() * 0.85), -2L, 2L);
                 long jy = Math.clamp(Math.round(RNG.nextGaussian() * 0.70), -2L, 2L);
                 if (jx != 0L || jy != 0L) {
-                    applyQuantizedRotation(player, player.getYRot() + jx * gcd,
-                            Mth.clamp(player.getXRot() + jy * gcd, -90.0f, 90.0f));
+                    queueExactMouseCounts(player, jx, jy);
                 }
             }
             return;
@@ -545,7 +633,9 @@ public final class HumanLookController {
         tickTotalCountsY = 0L;
         carryX = 0.0;
         carryY = 0.0;
-        lastFrameNanos = System.nanoTime();
+        long now = System.nanoTime();
+        lastFrameNanos = now;
+        tickStartNanos = now;
         return turned;
     }
 
@@ -555,6 +645,11 @@ public final class HumanLookController {
      */
     public static void onRenderFrame(Minecraft mc) {
         if (mc == null || mc.player == null || mc.isPaused() || mc.gui.screen() != null) return;
+        if (RotationFreeze.isPinned()) {
+            clearPendingCounts();
+            lastFrameNanos = System.nanoTime();
+            return;
+        }
         if (pendingCountsX == 0L && pendingCountsY == 0L) {
             lastFrameNanos = System.nanoTime();
             return;
@@ -562,17 +657,21 @@ public final class HumanLookController {
 
         long now = System.nanoTime();
         if (lastFrameNanos == 0L) lastFrameNanos = now;
-        double dtTicks = Math.clamp((now - lastFrameNanos) / TICK_NANOS, 0.0, 1.0);
+        if (tickStartNanos == 0L) tickStartNanos = lastFrameNanos;
+        double dtNanos = Math.clamp((double) (now - lastFrameNanos), 0.0, TICK_NANOS);
         lastFrameNanos = now;
-        if (dtTicks <= 0.0) return;
+        if (dtNanos <= 0.0) return;
 
-        // Smooth AR(1)-correlated intra-tick USB polling modulation (eliminates frame-to-frame white-noise choppiness)
-        subTickRateNoise = Mth.clamp(subTickRateNoise * 0.72f + (float) (RNG.nextGaussian() * 0.065), -0.18f, 0.18f);
+        // Remaining-tick proportional glide eliminates both mid-tick flat stalls (finishing early)
+        // and tick-boundary flush bursts while preserving subtle AR(1) USB polling variance.
+        double remainingNanos = Math.max(2_000_000.0, (tickStartNanos + TICK_NANOS) - now);
+        subTickRateNoise = Mth.clamp(subTickRateNoise * 0.72f + (float) (RNG.nextGaussian() * 0.055), -0.14f, 0.14f);
         double rateMod = (Math.abs(pendingCountsX) + Math.abs(pendingCountsY) >= 4)
                 ? (1.0 + subTickRateNoise)
                 : 1.0;
-        carryX += tickTotalCountsX * dtTicks * rateMod;
-        carryY += tickTotalCountsY * dtTicks * rateMod;
+        double stepFrac = Math.clamp((dtNanos / remainingNanos) * rateMod, 0.0, 1.0);
+        carryX += pendingCountsX * stepFrac;
+        carryY += pendingCountsY * stepFrac;
 
         long stepX = clampTowardPending((long) carryX, pendingCountsX);
         long stepY = clampTowardPending((long) carryY, pendingCountsY);
@@ -637,30 +736,39 @@ public final class HumanLookController {
             if (elapsedTicks >= totalTicks && submoveTotal > 0) {
                 submoveActive = true;
                 submoveElapsed = 0;
-                submoveStartYaw = player.getYRot();
-                submoveStartPitch = player.getXRot();
+                double degPerCount = getVanillaSensitivityFactor() * 0.15;
+                submoveStartYaw = (float) (player.getYRot() + pendingCountsX * degPerCount);
+                submoveStartPitch = (float) Math.clamp(player.getXRot() + pendingCountsY * degPerCount, -90.0, 90.0);
             }
         } else if (submoveDwellTicks > 0) {
             // Brief visual-feedback dwell between primary saccade and corrective submovement
             submoveDwellTicks--;
             if (submoveDwellTicks == 0) {
-                submoveStartYaw = player.getYRot();
-                submoveStartPitch = player.getXRot();
+                double degPerCount = getVanillaSensitivityFactor() * 0.15;
+                submoveStartYaw = (float) (player.getYRot() + pendingCountsX * degPerCount);
+                submoveStartPitch = (float) Math.clamp(player.getXRot() + pendingCountsY * degPerCount, -90.0, 90.0);
             }
         } else if (submoveActive && submoveElapsed < submoveTotal) {
-            // Distinct 2nd minimum-jerk corrective submovement onto final target
+            // Distinct 2nd minimum-jerk corrective submovement with gentle lateral wrist bow & signal-dependent tremor
             submoveElapsed++;
             float s = Math.clamp((float) submoveElapsed / Math.max(1, submoveTotal), 0f, 1f);
             float minJerk = s * s * s * (10f + s * (-15f + 6f * s));
+            float bowEnv = 4.0f * s * (1.0f - s);
             float dy = Mth.wrapDegrees(targetYaw - submoveStartYaw);
             float dp = targetPitch - submoveStartPitch;
-            float nextYaw = submoveStartYaw + dy * minJerk;
-            float nextPitch = Mth.clamp(submoveStartPitch + dp * minJerk, -90.0f, 90.0f);
+            float subDist = (float) Math.hypot(dy, dp);
+            float sdn = subDist > 0.6f ? (0.045f * subDist * bowEnv * HumanRhythmEngine.getJitterScale()) : 0f;
+            float jitterYaw = sdn > 0f ? (float) (RNG.nextGaussian() * sdn) : 0f;
+            float jitterPitch = sdn > 0f ? (float) (RNG.nextGaussian() * sdn * 0.85f) : 0f;
+            float nextYaw = submoveStartYaw + dy * minJerk + submoveBowYaw * bowEnv + jitterYaw;
+            float nextPitch = Mth.clamp(submoveStartPitch + dp * minJerk + submoveBowPitch * bowEnv + jitterPitch, -90.0f, 90.0f);
             applyQuantizedRotation(player, nextYaw, nextPitch);
             if (submoveElapsed >= submoveTotal) {
                 submoveActive = false;
                 overshootYaw = 0f;
                 overshootPitch = 0f;
+                submoveBowYaw = 0f;
+                submoveBowPitch = 0f;
             }
         } else {
             // Soft S-curve micro-tracking + irregular physiological drift around baked face offset
@@ -678,12 +786,12 @@ public final class HumanLookController {
                     long jx = Math.clamp(Math.round(RNG.nextGaussian() * 0.80), -2L, 2L);
                     long jy = Math.clamp(Math.round(RNG.nextGaussian() * 0.70), -2L, 2L);
                     if (jx != 0L || jy != 0L) {
-                        float candYaw = player.getYRot() + jx * gcd;
-                        float candPitch = Mth.clamp(player.getXRot() + jy * gcd, -90.0f, 90.0f);
-                        float maxHoldDrift = Math.max(gcd * 1.45f, 0.60f);
-                        if (Math.abs(Mth.wrapDegrees(targetYaw - candYaw)) <= maxHoldDrift
+                        double candYaw = (double) player.getYRot() + jx * (double) gcd;
+                        double candPitch = Math.clamp((double) player.getXRot() + jy * (double) gcd, -90.0, 90.0);
+                        double maxHoldDrift = Math.max(gcd * 1.45, 0.60);
+                        if (Math.abs(wrapDegreesDouble(targetYaw - candYaw)) <= maxHoldDrift
                                 && Math.abs(targetPitch - candPitch) <= maxHoldDrift) {
-                            applyQuantizedRotation(player, candYaw, candPitch);
+                            queueExactMouseCounts(player, jx, jy);
                         }
                     }
                 }
@@ -715,27 +823,31 @@ public final class HumanLookController {
     }
 
     public static void applyQuantizedRotation(LocalPlayer player, float desiredYaw, float desiredPitch, boolean urgent) {
+        if (player == null || RotationFreeze.isPinned()) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc != null && mc.gui.screen() != null) return;
         double sensCube8 = getVanillaSensitivityFactor();
         double degPerCount = sensCube8 * 0.15;
         if (degPerCount <= 1.0e-7) return;
 
-        float effYaw = player.getYRot() + (float) (pendingCountsX * degPerCount);
-        float effPitch = Mth.clamp(player.getXRot() + (float) (pendingCountsY * degPerCount), -90.0f, 90.0f);
+        // Compute wrapped deltas in double precision so unbounded session |yRot| never introduces float32 GCD drift
+        double effYaw = (double) player.getYRot() + pendingCountsX * degPerCount;
+        double effPitch = Math.clamp((double) player.getXRot() + pendingCountsY * degPerCount, -90.0, 90.0);
 
-        float dYaw = Mth.wrapDegrees(desiredYaw - effYaw);
-        float clampedTargetPitch = Mth.clamp(desiredPitch, -90.0f, 90.0f);
-        float dPitch = clampedTargetPitch - effPitch;
+        double dYaw = wrapDegreesDouble((double) desiredYaw - effYaw);
+        double clampedTargetPitch = Math.clamp((double) desiredPitch, -90.0, 90.0);
+        double dPitch = clampedTargetPitch - effPitch;
 
         // Global per-tick biomechanical speed ceiling (makes single-tick camera snaps mathematically impossible!)
-        float maxTickStep = urgent ? 42.0f : Mth.lerp(SleekConfig.get().aimSmoothness, 26.0f, 15.5f);
+        double maxTickStep = urgent
+                ? Mth.lerp(SleekConfig.get().aimSmoothness, 28.0f, 22.0f)
+                : Mth.lerp(SleekConfig.get().aimSmoothness, 26.0f, 15.5f);
         double alreadyQueuedDeg = Math.hypot(tickTotalCountsX, tickTotalCountsY) * degPerCount;
-        float remainingCap = Math.max(0.0f, maxTickStep - (float) alreadyQueuedDeg);
+        double remainingCap = Math.max(0.0, maxTickStep - alreadyQueuedDeg);
         if (remainingCap <= degPerCount * 0.5) return;
-        float mag = (float) Math.hypot(dYaw, dPitch);
+        double mag = Math.hypot(dYaw, dPitch);
         if (mag > remainingCap) {
-            float scale = remainingCap / mag;
+            double scale = remainingCap / mag;
             dYaw *= scale;
             dPitch *= scale;
         }
@@ -750,11 +862,15 @@ public final class HumanLookController {
         }
         if (countsX == 0L && countsY == 0L) return;
 
+        long now = System.nanoTime();
+        if (pendingCountsX == 0L && pendingCountsY == 0L) {
+            tickStartNanos = now;
+        }
         pendingCountsX += countsX;
         pendingCountsY += countsY;
         tickTotalCountsX += countsX;
         tickTotalCountsY += countsY;
-        lastFrameNanos = System.nanoTime();
+        lastFrameNanos = now;
     }
 
     private static float[] computeAngles(Vec3 from, Vec3 to) {

@@ -13,6 +13,8 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
+import java.util.List;
+
 public final class ReachCheck {
     private static final AABB FULL_CUBE = new AABB(0, 0, 0, 1, 1, 1);
 
@@ -34,32 +36,69 @@ public final class ReachCheck {
 
     public static double closestFaceDist(Vec3 eye, ClientLevel level, BlockPos pos) {
         if (eye == null || pos == null) return 999.0;
-        AABB box = FULL_CUBE.move(pos);
+        List<AABB> boxes = null;
         if (level != null && level.isLoaded(pos)) {
             BlockState st = level.getBlockState(pos);
             VoxelShape shape = st.getShape(level, pos);
             if (!shape.isEmpty()) {
-                box = shape.bounds().move(pos);
+                boxes = shape.toAabbs();
             }
         }
-        double cx = Mth.clamp(eye.x, box.minX, box.maxX);
-        double cy = Mth.clamp(eye.y, box.minY, box.maxY);
-        double cz = Mth.clamp(eye.z, box.minZ, box.maxZ);
-        double dx = eye.x - cx, dy = eye.y - cy, dz = eye.z - cz;
-        return Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (boxes == null || boxes.isEmpty()) {
+            return Math.sqrt(distSqToBox(eye, FULL_CUBE.move(pos)));
+        }
+        double bestSq = Double.MAX_VALUE;
+        for (int i = 0, n = boxes.size(); i < n; i++) {
+            double dSq = distSqToBox(eye, boxes.get(i).move(pos));
+            if (dSq < bestSq) bestSq = dSq;
+        }
+        return Math.sqrt(bestSq);
     }
 
     public static boolean isPointWithinFaceReach(Vec3 eye, Vec3 hitPoint, BlockPos pos,
                                                  BlockState state, ClientLevel level,
                                                  Direction face, double maxReach) {
         if (eye == null || hitPoint == null || pos == null) return false;
-        if (eye.distanceToSqr(hitPoint) > maxReach * maxReach) return false;
-        AABB localBox = FULL_CUBE;
+        double maxReachSq = maxReach * maxReach;
+        if (eye.distanceToSqr(hitPoint) > maxReachSq) return false;
+
+        List<AABB> boxes = null;
         if (state != null && level != null && level.isLoaded(pos)) {
             VoxelShape shape = state.getShape(level, pos);
-            if (!shape.isEmpty()) localBox = shape.bounds();
+            if (!shape.isEmpty()) {
+                boxes = shape.toAabbs();
+            }
         }
-        AABB box = localBox.move(pos);
+        if (boxes == null || boxes.isEmpty()) {
+            return distSqToBoxFace(eye, FULL_CUBE.move(pos), face) <= maxReachSq;
+        }
+
+        // First check the exact constituent box(es) that contain the raycast hitPoint (exact on stairs/fences/walls/hoppers)
+        double matchedBestSq = Double.MAX_VALUE;
+        double fallbackBestSq = Double.MAX_VALUE;
+        for (int i = 0, n = boxes.size(); i < n; i++) {
+            AABB worldBox = boxes.get(i).move(pos);
+            double faceDistSq = distSqToBoxFace(eye, worldBox, face);
+            if (faceDistSq < fallbackBestSq) fallbackBestSq = faceDistSq;
+            if (hitPoint.x >= worldBox.minX - 1.0e-3 && hitPoint.x <= worldBox.maxX + 1.0e-3
+                    && hitPoint.y >= worldBox.minY - 1.0e-3 && hitPoint.y <= worldBox.maxY + 1.0e-3
+                    && hitPoint.z >= worldBox.minZ - 1.0e-3 && hitPoint.z <= worldBox.maxZ + 1.0e-3) {
+                if (faceDistSq < matchedBestSq) matchedBestSq = faceDistSq;
+            }
+        }
+        double chosenSq = (matchedBestSq < Double.MAX_VALUE) ? matchedBestSq : fallbackBestSq;
+        return chosenSq <= maxReachSq;
+    }
+
+    private static double distSqToBox(Vec3 eye, AABB box) {
+        double cx = Mth.clamp(eye.x, box.minX, box.maxX);
+        double cy = Mth.clamp(eye.y, box.minY, box.maxY);
+        double cz = Mth.clamp(eye.z, box.minZ, box.maxZ);
+        double dx = eye.x - cx, dy = eye.y - cy, dz = eye.z - cz;
+        return dx * dx + dy * dy + dz * dz;
+    }
+
+    private static double distSqToBoxFace(Vec3 eye, AABB box, Direction face) {
         double cx = (face == Direction.WEST) ? box.minX
                 : ((face == Direction.EAST) ? box.maxX : Mth.clamp(eye.x, box.minX, box.maxX));
         double cy = (face == Direction.DOWN) ? box.minY
@@ -67,7 +106,7 @@ public final class ReachCheck {
         double cz = (face == Direction.NORTH) ? box.minZ
                 : ((face == Direction.SOUTH) ? box.maxZ : Mth.clamp(eye.z, box.minZ, box.maxZ));
         double dx = eye.x - cx, dy = eye.y - cy, dz = eye.z - cz;
-        return (dx * dx + dy * dy + dz * dz) <= maxReach * maxReach;
+        return dx * dx + dy * dy + dz * dz;
     }
 
     public static boolean isLiveHitWithinReach(LocalPlayer player, ClientLevel level,

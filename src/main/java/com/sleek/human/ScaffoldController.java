@@ -3,6 +3,9 @@ package com.sleek.human;
 import com.sleek.SleekClient;
 import com.sleek.blueprint.BlueprintManager;
 import com.sleek.config.SleekConfig;
+import com.sleek.conformance.ClickArbiter;
+import com.sleek.conformance.ReachCheck;
+import com.sleek.conformance.StationaryGate;
 import com.sleek.survival.SurvivalSupplyManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -1230,6 +1233,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
     }
 
     private static boolean hasClearLineToBlockFromEye(ClientLevel level, LocalPlayer player, Vec3 eye, BlockPos pos) {
+        double maxReach = Math.min(ReachCheck.getPlaceReach(4.2), ReachCheck.getBreakReach(4.2));
         Direction[] faces = {sideFacingPlayer(pos, eye), Direction.UP, Direction.DOWN,
                 Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST};
         for (Direction f : faces) {
@@ -1237,10 +1241,12 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                     pos.getX() + 0.5 + f.getStepX() * 0.5,
                     pos.getY() + (f.getAxis().isHorizontal() ? 0.45 : (f == Direction.UP ? 1.0 : 0.0)),
                     pos.getZ() + 0.5 + f.getStepZ() * 0.5);
-            if (eye.distanceToSqr(pt) > 4.2 * 4.2) continue;
+            if (eye.distanceToSqr(pt) > maxReach * maxReach) continue;
             Vec3 rayEnd = pt.add(pt.subtract(eye).normalize().scale(0.08));
             BlockHitResult clip = level.clip(new ClipContext(eye, rayEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
-            if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(pos)) return true;
+            if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(pos)
+                    && ReachCheck.isPointWithinFaceReach(eye, clip.getLocation(), pos,
+                    level.getBlockState(pos), level, clip.getDirection(), maxReach)) return true;
         }
         return false;
     }
@@ -1269,7 +1275,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                     }
                     double eyeBoost = surfaceSwim ? 0.25 : 0.0;
                     Vec3 eye = new Vec3(cand.getX() + 0.5, cand.getY() + eyeBoost + EYE_HEIGHT, cand.getZ() + 0.5);
-                    if (eye.distanceToSqr(Vec3.atCenterOf(base)) > 4.15 * 4.15) continue;
+                    double cleanupReach = ReachCheck.getBreakReach(4.15);
+                    if (ReachCheck.closestFaceDist(eye, level, base) > cleanupReach) continue;
                     if (!hasClearLineToBlockFromEye(level, player, eye, base)) continue;
                     double wetPenalty = dry ? 0.0 : (shallowWet ? 25.0 : 55.0);
                     double distBias = (hSq <= 2 && dy == 0) ? -4.0 : 0.0;
@@ -1521,7 +1528,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
 
                         Vec3 topEye = new Vec3(towerTop.getX() + 0.5, standY + EYE_HEIGHT, towerTop.getZ() + 0.5);
                         Vec3 upFacePt = new Vec3(supportBelow.getX() + 0.5, supportBelow.getY() + 1.0, supportBelow.getZ() + 0.5);
-                        if (topEye.distanceToSqr(upFacePt) > 4.15 * 4.15) continue;
+                        double maxPlaceReach = ReachCheck.getPlaceReach(4.15);
+                        if (topEye.distanceToSqr(upFacePt) > maxPlaceReach * maxPlaceReach) continue;
                         if (!RedstonePlacementRules.matchesPlacementRule(
                                 level, floatPos, level.getBlockState(supportBelow), expected, Direction.UP, topEye, upFacePt)) continue;
 
@@ -1880,7 +1888,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                         double ox = (clickedFace == Direction.EAST) ? 0.99 : (clickedFace == Direction.WEST ? 0.01 : fp[0]);
                         double oz = (clickedFace == Direction.SOUTH) ? 0.99 : (clickedFace == Direction.NORTH ? 0.01 : fp[0]);
                         Vec3 facePt = new Vec3(anchorPos.getX() + ox, anchorPos.getY() + fp[1], anchorPos.getZ() + oz);
-                        if (eye.distanceToSqr(facePt) > 4.25 * 4.25) continue;
+                        double maxPlaceReach = ReachCheck.getPlaceReach(4.25);
+                        if (eye.distanceToSqr(facePt) > maxPlaceReach * maxPlaceReach) continue;
 
                         if (lowerColumnBox != null && lowerColumnBox.clip(eye, facePt).isPresent()) continue;
                         if (!RedstonePlacementRules.matchesPlacementRule(expected, clickedFace, eye, facePt)) continue;
@@ -2981,10 +2990,14 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                     if (baseSneakTicks < 2) return;
                 }
                 int neededSettle = inWater ? 1 : 2;
-                if (++settleTicks >= neededSettle) {
-                    HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    clickCooldown = scaffoldPacedCooldown(true);
-                    settleTicks = 0;
+                boolean stationaryReady = inWater || StationaryGate.isPlacementReady(player, holdShift);
+                if (stationaryReady && ++settleTicks >= neededSettle) {
+                    InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                            mc, player, bhr, false, false, ClickArbiter.Source.SCAFFOLD);
+                    if (res.consumesAction()) {
+                        clickCooldown = scaffoldPacedCooldown(true);
+                        settleTicks = 0;
+                    }
                 }
             } else if (++stackNoHitTicks >= 10) {
                 aimStarted = false;
@@ -3016,17 +3029,22 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         }
 
         HumanRhythmEngine.recordAction(true);
+        // Tall scaffolding towers (> 8b above base) naturally induce slight extra height-composure caution
+        double heightCaution = 0.0;
+        if (towerBase != null && targetStandY - towerBase.getY() > 8) {
+            heightCaution = Math.min(1.4, (targetStandY - towerBase.getY() - 8) * 0.08);
+        }
         int baseTicks;
         if (vp != null && vp.throttleScaffoldCadence) {
             int minT = Math.max(2, vp.minScaffoldClickDelayTicks);
             int maxT = Math.max(minT, vp.maxScaffoldClickDelayTicks);
             double span = Math.max(1.0, maxT - minT);
-            double mu = (minT + span * 0.38) * speedScale * pace;
+            double mu = (minT + span * 0.38 + heightCaution) * speedScale * pace;
             double sigma = Math.max(0.75, span * 0.22);
             double tau = Math.max(1.1, span * 0.36);
             baseTicks = HumanRhythmEngine.exGaussianTicks(mu, sigma, tau, minT, maxT + 6);
         } else {
-            double mu = (3.4 + (1.0 - cfg.buildSpeed) * 3.8) * pace;
+            double mu = (3.4 + (1.0 - cfg.buildSpeed) * 3.8 + heightCaution) * pace;
             baseTicks = HumanRhythmEngine.exGaussianTicks(mu, 0.95, 1.5, 3, 14);
         }
 
@@ -3034,7 +3052,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         if (++scaffoldStreakCount >= nextScaffoldBreathAt) {
             scaffoldStreakCount = 0;
             nextScaffoldBreathAt = 5 + RNG.nextInt(4);
-            int breath = HumanRhythmEngine.exGaussianTicks(2.6, 0.9, 1.4, 1, 7);
+            int breath = HumanRhythmEngine.exGaussianTicks(2.6 + heightCaution * 0.5, 0.9, 1.4, 1, 8);
             HumanRhythmEngine.recordRestTicks(breath);
             baseTicks += breath;
         }
@@ -3160,12 +3178,16 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                     selfTileSneakCommitted = true;
                     baseSneakTicks = player.isShiftKeyDown() ? (baseSneakTicks + 1) : 0;
                     if (baseSneakTicks < selfTilePreSneakTarget) return;
-                    HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    selfTileSneakPostTicks = 1 + RNG.nextInt(3); // Varied 1–3 tick crouch linger past click
-                    selfTilePreSneakTarget = 1 + RNG.nextInt(2);
-                    baseSneakTicks = 0;
-                    clickCooldown = scaffoldPacedCooldown(true);
-                    settleTicks = 0;
+                    if (!StationaryGate.isPlacementReady(player, true)) return;
+                    InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                            mc, player, bhr, false, false, ClickArbiter.Source.SCAFFOLD);
+                    if (res.consumesAction()) {
+                        selfTileSneakPostTicks = 1 + RNG.nextInt(3); // Varied 1–3 tick crouch linger past click
+                        selfTilePreSneakTarget = 1 + RNG.nextInt(2);
+                        baseSneakTicks = 0;
+                        clickCooldown = scaffoldPacedCooldown(true);
+                        settleTicks = 0;
+                    }
                 } else {
                     mc.options.keyShift.setDown(false);
                     selfTileSneakCommitted = false;
@@ -3240,10 +3262,14 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
             if (bhr != null && level.getBlockState(bhr.getBlockPos()).is(Blocks.SCAFFOLDING)) {
                 stackNoHitTicks = 0;
                 int neededSettle = inWater ? 1 : 2;
-                if (++settleTicks >= neededSettle) {
-                    HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    clickCooldown = scaffoldPacedCooldown(true);
-                    settleTicks = 0;
+                boolean stationaryReady = inWater || StationaryGate.isPlacementReady(player, false);
+                if (stationaryReady && ++settleTicks >= neededSettle) {
+                    InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                            mc, player, bhr, false, false, ClickArbiter.Source.SCAFFOLD);
+                    if (res.consumesAction()) {
+                        clickCooldown = scaffoldPacedCooldown(true);
+                        settleTicks = 0;
+                    }
                 }
             } else if (++stackNoHitTicks >= 10) {
                 aimStarted = false;
@@ -3256,6 +3282,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
 
     private static BlockHitResult findClearSideFaceForStack(ClientLevel level, LocalPlayer player, BlockPos base) {
         Vec3 eye = player.getEyePosition();
+        double maxPlaceReach = ReachCheck.getPlaceReach(4.25);
         Direction primary = sideFacingPlayer(base, eye);
         Direction[] faces = {primary, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST};
         double[] heights = {0.42, 0.28, 0.58, 0.16, 0.74};
@@ -3267,10 +3294,12 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
 
             for (double h : heights) {
                 Vec3 pt = new Vec3(base.getX() + 0.5 + f.getStepX() * 0.5, base.getY() + h, base.getZ() + 0.5 + f.getStepZ() * 0.5);
-                if (eye.distanceToSqr(pt) > 4.25 * 4.25) continue;
+                if (eye.distanceToSqr(pt) > maxPlaceReach * maxPlaceReach) continue;
                 Vec3 rayEnd = pt.add(pt.subtract(eye).normalize().scale(0.18));
                 BlockHitResult clip = level.clip(new ClipContext(eye, rayEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
-                if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(base) && clip.getDirection() == f) {
+                if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(base) && clip.getDirection() == f
+                        && ReachCheck.isPointWithinFaceReach(eye, clip.getLocation(), base,
+                        level.getBlockState(base), level, f, maxPlaceReach)) {
                     return clip;
                 }
             }
@@ -3446,10 +3475,13 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
             if (bhr != null && level.getBlockState(bhr.getBlockPos()).is(Blocks.SCAFFOLDING)
                     && player.getDirection() == bridgeDir) {
                 stackNoHitTicks = 0;
-                if (++settleTicks >= 2) {
-                    HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    clickCooldown = scaffoldPacedCooldown(true);
-                    settleTicks = 0;
+                if (StationaryGate.isPlacementReady(player, true) && ++settleTicks >= 2) {
+                    InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                            mc, player, bhr, false, false, ClickArbiter.Source.SCAFFOLD);
+                    if (res.consumesAction()) {
+                        clickCooldown = scaffoldPacedCooldown(true);
+                        settleTicks = 0;
+                    }
                 }
             } else if (++stackNoHitTicks >= 10) {
                 aimStarted = false;
@@ -3674,7 +3706,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                                     waterCell.getY() + 0.5,
                                     waterCell.getZ() + 0.5 + wd.getStepZ() * 0.49
                             );
-                            if (rimEye.distanceToSqr(hitPt) > 4.15 * 4.15) continue;
+                            double maxPourReach = ReachCheck.getPlaceReach(4.15);
+                            if (rimEye.distanceToSqr(hitPt) > maxPourReach * maxPourReach) continue;
                             Vec3 rayEnd = hitPt.add(hitPt.subtract(rimEye).normalize().scale(0.18));
                             BlockHitResult clip = level.clip(new ClipContext(
                                     rimEye, rayEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
@@ -3889,10 +3922,13 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
             BlockHitResult bhr = getMatchingHit(mc, expectedHitBlock, expectedHitFace);
             if (bhr != null) {
                 stackNoHitTicks = 0;
-                if (++settleTicks >= 2) {
-                    HumanPlacer.performLegitUseItemOn(mc, player, bhr, true, false);
-                    clickCooldown = scaffoldPacedCooldown(false);
-                    settleTicks = 0;
+                if (StationaryGate.isPlacementReady(player, false) && ++settleTicks >= 2) {
+                    InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                            mc, player, bhr, true, false, ClickArbiter.Source.SCAFFOLD);
+                    if (res.consumesAction()) {
+                        clickCooldown = scaffoldPacedCooldown(false);
+                        settleTicks = 0;
+                    }
                 }
             } else if (++stackNoHitTicks >= 10) {
                 aimStarted = false;
@@ -4065,8 +4101,11 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                     && player.getY() <= shaftTargetPos.getY() + 2.45) {
                 BlockHitResult bhr = getMatchingHit(mc, supportBelow, Direction.UP);
                 if (bhr != null) {
-                    HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    clickCooldown = scaffoldPacedCooldown(true);
+                    InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                            mc, player, bhr, false, false, ClickArbiter.Source.SCAFFOLD);
+                    if (res.consumesAction()) {
+                        clickCooldown = scaffoldPacedCooldown(true);
+                    }
                 } else if (++stackNoHitTicks >= 12) {
                     aimStarted = false;
                     stackNoHitTicks = 0;
@@ -4097,8 +4136,11 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                     && HumanLookController.isAirborneTrackingReady()) {
                 BlockHitResult bhr = getMatchingHit(mc, supportBelow, Direction.UP);
                 if (bhr != null) {
-                    HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    clickCooldown = scaffoldPacedCooldown(true);
+                    InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                            mc, player, bhr, false, false, ClickArbiter.Source.SCAFFOLD);
+                    if (res.consumesAction()) {
+                        clickCooldown = scaffoldPacedCooldown(true);
+                    }
                 }
             }
         }
@@ -4171,15 +4213,22 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         if (isScaffoldLookReady(player)) {
             Vec3 eye = player.getEyePosition();
             Vec3 lookVec = player.getViewVector(1.0f);
+            double scoopReach = ReachCheck.getPlaceReach(4.4);
             BlockHitResult fluidHit = level.clip(new ClipContext(
-                    eye, eye.add(lookVec.scale(4.4)), ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player
+                    eye, eye.add(lookVec.scale(scoopReach)), ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player
             ));
-            if (fluidHit.getType() == HitResult.Type.BLOCK && fluidHit.getBlockPos().equals(shaftWaterPos)) {
-                if (++settleTicks >= 2) {
+            if (fluidHit.getType() == HitResult.Type.BLOCK
+                    && fluidHit.getBlockPos().equals(shaftWaterPos)
+                    && ReachCheck.isPointWithinFaceReach(eye, fluidHit.getLocation(), shaftWaterPos,
+                    level.getBlockState(shaftWaterPos), level, fluidHit.getDirection(), scoopReach)) {
+                if (StationaryGate.isPlacementReady(player, false) && ++settleTicks >= 2) {
                     BlockHitResult solidHit = (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) ? bhr : null;
-                    HumanPlacer.performLegitUseItemOn(mc, player, solidHit, true, true);
-                    clickCooldown = scaffoldPacedCooldown(false);
-                    settleTicks = 0;
+                    InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                            mc, player, solidHit, true, true, ClickArbiter.Source.SCAFFOLD);
+                    if (res.consumesAction()) {
+                        clickCooldown = scaffoldPacedCooldown(false);
+                        settleTicks = 0;
+                    }
                 }
             }
         }
@@ -4420,14 +4469,16 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         HumanLookController.tick(player);
 
         if (clickCooldown <= 0 && isScaffoldLookReady(player)) {
-            BlockHitResult bhr = getMatchingHit(mc, towerBase, null);
+            BlockHitResult bhr = getMatchingHit(mc, towerBase, null, true);
             if (bhr != null && level.getBlockState(bhr.getBlockPos()).is(Blocks.SCAFFOLDING)) {
                 stackNoHitTicks = 0;
                 int neededSettle = inWater ? 1 : 2;
-                if (++settleTicks >= neededSettle) {
-                    HumanPlacer.performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(), true);
-                    clickCooldown = scaffoldPacedCooldown(false);
-                    settleTicks = 0;
+                boolean stationaryReady = inWater || StationaryGate.isPlacementReady(player, false);
+                if (stationaryReady && ++settleTicks >= neededSettle) {
+                    if (HumanPlacer.performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(), true, ClickArbiter.Source.SCAFFOLD)) {
+                        clickCooldown = scaffoldPacedCooldown(false);
+                        settleTicks = 0;
+                    }
                 }
                 return;
             } else if (++stackNoHitTicks >= 8) {
@@ -5030,7 +5081,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
 
             for (double h : heights) {
                 Vec3 pt = new Vec3(base.getX() + 0.5 + f.getStepX() * 0.5, base.getY() + h, base.getZ() + 0.5 + f.getStepZ() * 0.5);
-                if (eye.distanceToSqr(pt) > 4.15 * 4.15) continue;
+                double maxStackReach = ReachCheck.getPlaceReach(4.15);
+                if (eye.distanceToSqr(pt) > maxStackReach * maxStackReach) continue;
 
                 // Vanilla ScaffoldingBlock.getShape() is hollow when the player isn't holding Scaffolding,
                 // but becomes a full 1x1x1 cube once tickStackUp equips Scaffolding! Clip just short of
@@ -5255,9 +5307,17 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
     }
 
     private static BlockHitResult getMatchingHit(Minecraft mc, BlockPos pos, Direction requiredFace) {
+        return getMatchingHit(mc, pos, requiredFace, false);
+    }
+
+    private static BlockHitResult getMatchingHit(Minecraft mc, BlockPos pos, Direction requiredFace, boolean isBreak) {
         HitResult hr = mc.hitResult;
         if (hr instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
             if (bhr.getBlockPos().equals(pos) && (requiredFace == null || bhr.getDirection() == requiredFace)) {
+                if (mc.player != null && mc.level != null
+                        && !ReachCheck.isLiveHitWithinReach(mc.player, mc.level, bhr, isBreak)) {
+                    return null;
+                }
                 return bhr;
             }
         }
@@ -5799,7 +5859,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 virtualSupPos.getX() + 0.5 + dToNext.getStepX() * 0.5,
                 virtualSupPos.getY() + 0.5 + dToNext.getStepY() * 0.5,
                 virtualSupPos.getZ() + 0.5 + dToNext.getStepZ() * 0.5);
-        if (eye.distanceToSqr(pt) > 4.25 * 4.25) return false;
+        double maxPlaceReach = ReachCheck.getPlaceReach(4.25);
+        if (eye.distanceToSqr(pt) > maxPlaceReach * maxPlaceReach) return false;
         Vec3 toEye = eye.subtract(pt);
         if (toEye.x * dToNext.getStepX() + toEye.y * dToNext.getStepY() + toEye.z * dToNext.getStepZ() <= 0.04) {
             return false;
@@ -5889,7 +5950,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 if (!level.isLoaded(pos)) continue;
                 BlockState state = level.getBlockState(pos);
                 if (state.canBeReplaced()) continue;
-                if (eye.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5) > 4.15 * 4.15) continue;
+                double maxBreakReach = ReachCheck.getBreakReach(4.15);
+                if (ReachCheck.closestFaceDist(eye, level, pos) > maxBreakReach) continue;
                 if (!hasClearLineToBlockFromEye(level, player, eye, pos)) continue;
                 if (!player.hasInfiniteMaterials()) {
                     Item bagTool = SurvivalSupplyManager.findBetterToolInBag(level, pos, player.getInventory(), state);
@@ -6035,14 +6097,16 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 double oy = clickFace == Direction.UP ? 1.0 : (clickFace == Direction.DOWN ? 0.0 : uv[1]);
                 double oz = clickFace == Direction.SOUTH ? 1.0 : (clickFace == Direction.NORTH ? 0.0 : (clickFace.getAxis() == Direction.Axis.Y ? uv[1] : uv[0]));
                 Vec3 hitPt = new Vec3(sup.getX() + ox, sup.getY() + oy, sup.getZ() + oz);
-                if (checkEye.distanceToSqr(hitPt) > 4.25 * 4.25) continue;
+                double maxPlaceReach = ReachCheck.getPlaceReach(4.25);
+                if (checkEye.distanceToSqr(hitPt) > maxPlaceReach * maxPlaceReach) continue;
                 Vec3 toEye = checkEye.subtract(hitPt);
                 if (toEye.x * clickFace.getStepX() + toEye.y * clickFace.getStepY() + toEye.z * clickFace.getStepZ() <= 0.04) {
                     continue;
                 }
                 Vec3 end = hitPt.add(hitPt.subtract(checkEye).normalize().scale(0.14));
                 BlockHitResult clip = level.clip(new ClipContext(checkEye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
-                if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(sup) && clip.getDirection() == clickFace) {
+                if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(sup) && clip.getDirection() == clickFace
+                        && ReachCheck.isPointWithinFaceReach(checkEye, clip.getLocation(), sup, supState, level, clickFace, maxPlaceReach)) {
                     return clip;
                 }
             }
@@ -6107,7 +6171,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
     private static boolean isAnchorPointValid(ClientLevel level, LocalPlayer player, Vec3 testEye, Vec3 facePt,
                                               BlockPos anchorPos, BlockPos targetPos, Direction clickedFaceFromAnchor,
                                               BlockState expectedTarget, BlockState solidMock, List<BlockPos> chainBlockers) {
-        if (testEye.distanceToSqr(facePt) > 4.25 * 4.25) return false;
+        double maxPlaceReach = ReachCheck.getPlaceReach(4.25);
+        if (testEye.distanceToSqr(facePt) > maxPlaceReach * maxPlaceReach) return false;
         Vec3 toEye = testEye.subtract(facePt);
         if (toEye.x * clickedFaceFromAnchor.getStepX() + toEye.y * clickedFaceFromAnchor.getStepY()
                 + toEye.z * clickedFaceFromAnchor.getStepZ() <= 0.04) {
@@ -6585,8 +6650,11 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                     && HumanLookController.isAirborneTrackingReady()) {
                 BlockHitResult bhr = getMatchingHit(mc, sup, Direction.UP);
                 if (bhr != null) {
-                    HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    clickCooldown = scaffoldPacedCooldown(true);
+                    InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                            mc, player, bhr, false, false, ClickArbiter.Source.SCAFFOLD);
+                    if (res.consumesAction()) {
+                        clickCooldown = scaffoldPacedCooldown(true);
+                    }
                 }
             }
             return;
@@ -6642,10 +6710,14 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
             BlockHitResult bhr = getMatchingHit(mc, expectedHitBlock, expectedHitFace);
             if (bhr != null) {
                 stackNoHitTicks = 0;
-                if (++settleTicks >= 2) {
-                    HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    clickCooldown = scaffoldPacedCooldown(true);
-                    settleTicks = 0;
+                boolean stationaryReady = player.isInWater() || StationaryGate.isPlacementReady(player, standingOnTower || needSneak);
+                if (stationaryReady && ++settleTicks >= 2) {
+                    InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                            mc, player, bhr, false, false, ClickArbiter.Source.SCAFFOLD);
+                    if (res.consumesAction()) {
+                        clickCooldown = scaffoldPacedCooldown(true);
+                        settleTicks = 0;
+                    }
                 }
             } else if (++stackNoHitTicks >= 10) {
                 aimStarted = false;
@@ -6777,10 +6849,14 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
             return;
         }
         if (HumanLookController.isFullySettled()) {
-            BlockHitResult bhr = getMatchingHit(mc, under, Direction.UP);
+            BlockHitResult bhr = getMatchingHit(mc, under, Direction.UP, true);
             if (bhr != null) {
-                HumanPlacer.performLegitAttackBlock(mc, player, under, Direction.UP, !cleanupTempMining);
-                cleanupTempMining = true;
+                if (!cleanupTempMining && !StationaryGate.isPlacementReady(player, false)) {
+                    return;
+                }
+                if (HumanPlacer.performLegitAttackBlock(mc, player, under, Direction.UP, !cleanupTempMining, ClickArbiter.Source.SCAFFOLD)) {
+                    cleanupTempMining = true;
+                }
                 if (++cleanupTempMineTicks > 240) {
                     HumanPlacer.releaseAttackKey(mc);
                     reset(mc);
@@ -6865,7 +6941,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                         int colX = targetPos.getX() + dx;
                         int colZ = targetPos.getZ() + dz;
                         Vec3 topEye = new Vec3(colX + 0.5, desiredY + EYE_HEIGHT, colZ + 0.5);
-                        if (topEye.distanceToSqr(targetPos.getX() + 0.5, targetPos.getY() + 0.5, targetPos.getZ() + 0.5) > 4.20 * 4.20) {
+                        double maxBreakReach = ReachCheck.getBreakReach(4.20);
+                        if (ReachCheck.closestFaceDist(topEye, level, targetPos) > maxBreakReach) {
                             continue;
                         }
                         long key = BlockPos.asLong(colX, desiredY, colZ);
@@ -6989,7 +7066,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                         continue;
                     }
                     Vec3 eye = new Vec3(s.getX() + 0.5, s.getY() + EYE_HEIGHT, s.getZ() + 0.5);
-                    if (eye.distanceToSqr(targetPos.getX() + 0.5, targetPos.getY() + 0.5, targetPos.getZ() + 0.5) > 4.15 * 4.15) {
+                    double maxBreakReach = ReachCheck.getBreakReach(4.15);
+                    if (ReachCheck.closestFaceDist(eye, level, targetPos) > maxBreakReach) {
                         continue;
                     }
                     if (!hasClearLineToBlockFromEye(level, player, eye, targetPos)) {
@@ -7062,11 +7140,13 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                         && BlueprintManager.getPlacedCount() >= BlueprintManager.getTotalCount();
                 Vec3 eye = player.getEyePosition();
                 BlockPos nextInReach = null;
-                double bestDist = 4.15 * 4.15;
+                double maxBreakReach = ReachCheck.getBreakReach(4.15);
+                double bestDist = maxBreakReach * maxBreakReach;
                 for (BlockPos cand : placedTempSolidBlocks.keySet()) {
                     if (!level.isLoaded(cand) || level.getBlockState(cand).canBeReplaced()) continue;
                     if (!buildComplete && isProtectedTempBlock(cand)) continue;
-                    double dSq = eye.distanceToSqr(cand.getX() + 0.5, cand.getY() + 0.5, cand.getZ() + 0.5);
+                    double faceDist = ReachCheck.closestFaceDist(eye, level, cand);
+                    double dSq = faceDist * faceDist;
                     if (dSq <= bestDist && hasClearLineToBlockFromEye(level, player, eye, cand)) {
                         bestDist = dSq;
                         nextInReach = cand;
@@ -7143,20 +7223,22 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
 
         HumanLookController.tick(player);
         if (clickCooldown <= 0 && isScaffoldLookReady(player)) {
-            BlockHitResult bhr = getMatchingHit(mc, cleanupTempPos, null);
+            BlockHitResult bhr = getMatchingHit(mc, cleanupTempPos, null, true);
             if (bhr != null) {
                 stackNoHitTicks = 0;
                 if (!cleanupTempMining) {
-                    if (++settleTicks >= (player.isInWater() ? 1 : 2)) {
-                        HumanPlacer.performLegitAttackBlock(mc, player, cleanupTempPos, bhr.getDirection(), true);
-                        cleanupTempFace = bhr.getDirection();
-                        cleanupTempMining = true;
-                        cleanupTempMineTicks = 0;
+                    boolean stationaryReady = player.isInWater() || StationaryGate.isPlacementReady(player, onTower);
+                    if (stationaryReady && ++settleTicks >= (player.isInWater() ? 1 : 2)) {
+                        if (HumanPlacer.performLegitAttackBlock(mc, player, cleanupTempPos, bhr.getDirection(), true, ClickArbiter.Source.SCAFFOLD)) {
+                            cleanupTempFace = bhr.getDirection();
+                            cleanupTempMining = true;
+                            cleanupTempMineTicks = 0;
+                        }
                     }
                 } else {
                     cleanupTempMineTicks++;
                     HumanPlacer.performLegitAttackBlock(mc, player, cleanupTempPos,
-                            cleanupTempFace != null ? cleanupTempFace : bhr.getDirection(), false);
+                            cleanupTempFace != null ? cleanupTempFace : bhr.getDirection(), false, ClickArbiter.Source.SCAFFOLD);
                 }
                 float progress = state.getDestroyProgress(player, level, cleanupTempPos);
                 int maxMine = progress > 0f ? Math.clamp((int) Math.ceil(2.2f / progress) + 40, 80, 480) : 160;

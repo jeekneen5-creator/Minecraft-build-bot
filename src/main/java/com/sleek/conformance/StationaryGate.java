@@ -37,7 +37,7 @@ public final class StationaryGate {
 
         Vec3 vel = player.getDeltaMovement();
         boolean horizStill = (vel.x * vel.x + vel.z * vel.z) <= (maxDelta * maxDelta + 1.0e-8);
-        if (sentDelta <= maxDelta && stepDelta <= maxDelta && horizStill) {
+        if (!player.isSprinting() && sentDelta <= maxDelta && stepDelta <= maxDelta && horizStill) {
             consecutiveStationaryTicks++;
         } else {
             consecutiveStationaryTicks = 0;
@@ -48,12 +48,15 @@ public final class StationaryGate {
         if (player == null) return false;
         SleekConfig.VanillaParityConfig vp = SleekConfig.get().vanillaParity;
         if (!vp.stationaryPlacementGate) return true;
+        if (player.isSprinting()) return false;
 
         if (allowScaffoldSneakHover && player.isShiftKeyDown()) {
             LocalPlayerAccessor acc = (LocalPlayerAccessor) player;
             double hDelta = Math.hypot(player.getX() - acc.sleek$getLastSentX(), player.getZ() - acc.sleek$getLastSentZ());
+            double yDelta = Math.abs(player.getY() - acc.sleek$getLastSentY());
             Vec3 vel = player.getDeltaMovement();
-            return hDelta <= vp.maxStationaryDelta && (vel.x * vel.x + vel.z * vel.z) <= 1.0e-6;
+            boolean vertOk = !player.onGround() || yDelta <= vp.maxStationaryDelta;
+            return vertOk && hDelta <= vp.maxStationaryDelta && (vel.x * vel.x + vel.z * vel.z) <= 1.0e-6;
         }
 
         return getLastSentDelta(player) <= vp.maxStationaryDelta

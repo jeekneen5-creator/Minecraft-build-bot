@@ -5,6 +5,9 @@ import com.sleek.blueprint.BlueprintManager;
 import com.sleek.blueprint.MaterialTracker;
 import com.sleek.config.SleekConfig;
 import com.sleek.config.SleekSessionStore;
+import com.sleek.conformance.ClickArbiter;
+import com.sleek.conformance.ReachCheck;
+import com.sleek.conformance.StationaryGate;
 import com.sleek.human.HumanHotbarController;
 import com.sleek.human.HumanLookController;
 import com.sleek.human.HumanNavigator;
@@ -1127,13 +1130,17 @@ public final class SurvivalSupplyManager {
      */
     private static void tickSortingHotbar(Minecraft mc, LocalPlayer player) {
         HumanNavigator.releaseAllKeys(mc);
+        player.setSprinting(false);
         phaseTicks++;
         if (phaseTicks > 120) {
             if (expectedSwappedInItem != null) {
                 bagSwapCooldownUntil.put(expectedSwappedInItem, localTick + 60);
             }
             // Never batch PICKUP + ContainerClose in the same tick: route cleanly through stage 2!
-            if (player.containerMenu == player.inventoryMenu && !player.containerMenu.getCarried().isEmpty() && phaseTicks <= 135) {
+            if (player.containerMenu == player.inventoryMenu
+                    && mc.gui.screen() instanceof InventoryScreen
+                    && !player.containerMenu.getCarried().isEmpty()
+                    && phaseTicks <= 135) {
                 sortStage = 2;
                 actionCooldown = 0;
             } else {
@@ -1145,11 +1152,14 @@ public final class SurvivalSupplyManager {
             }
         }
 
-        // Strict zero-drift guard before opening InventoryScreen or sending containerId=0 clicks
-        // (allows standing firmly grounded in shallow wading water, blocks airborne/drifting swaps)
+        // Strict zero-drift, non-sprinting, StationaryGate guard before opening InventoryScreen or sending containerId=0 clicks
         Vec3 vel = player.getDeltaMovement();
+        double maxDelta = Math.max(SleekConfig.get().vanillaParity.maxStationaryDelta, 1.0e-4);
         boolean driftingOrUnstable = !player.onGround()
-                || (vel.x * vel.x + vel.z * vel.z) > 4.0e-4;
+                || player.isSprinting()
+                || (vel.x * vel.x + vel.z * vel.z) > 1.0e-6
+                || StationaryGate.getLastSentDelta(player) > maxDelta
+                || StationaryGate.getConsecutiveStationaryTicks() < 1;
         if (sortStage == 0 && driftingOrUnstable) {
             if (phaseTicks > 40) {
                 if (expectedSwappedInItem != null) {
@@ -1159,14 +1169,21 @@ public final class SurvivalSupplyManager {
             }
             return;
         }
-        if ((sortStage == 1 || sortStage == 4) && !player.hasInfiniteMaterials() && driftingOrUnstable) {
-            if (phaseTicks > 65) {
-                if (player.containerMenu == player.inventoryMenu && mc.gui.screen() instanceof InventoryScreen) {
-                    player.closeContainer();
+        if ((sortStage == 1 || sortStage == 4) && !player.hasInfiniteMaterials()) {
+            if (player.containerMenu != player.inventoryMenu || !(mc.gui.screen() instanceof InventoryScreen)) {
+                if (expectedSwappedInItem != null) {
+                    bagSwapCooldownUntil.put(expectedSwappedInItem, localTick + 40);
                 }
                 stop(mc);
+                return;
             }
-            return;
+            if (driftingOrUnstable) {
+                if (phaseTicks > 65) {
+                    player.closeContainer();
+                    stop(mc);
+                }
+                return;
+            }
         }
 
         if (actionCooldown > 0) {
@@ -1184,6 +1201,10 @@ public final class SurvivalSupplyManager {
                     }
                     if (mc.gui.screen() == null) {
                         mc.gui.setScreen(new InventoryScreen(player));
+                    }
+                    if (!(mc.gui.screen() instanceof InventoryScreen)) {
+                        stop(mc);
+                        return;
                     }
                 }
                 lastClickedMenuSlot = -1;
@@ -1261,7 +1282,7 @@ public final class SurvivalSupplyManager {
                                 mergeStage = 0;
                             }
                         }
-                    } else if (player.containerMenu == player.inventoryMenu) {
+                    } else if (isSafeForInventoryClick(mc, player, true)) {
                         if (mergeScaffolding) {
                             if (mergeStage == 0) {
                                 if (!player.containerMenu.getCarried().isEmpty()) {
@@ -1365,7 +1386,7 @@ public final class SurvivalSupplyManager {
             }
             case 4 -> {
                 // Occasional organic unrelated stack merge in main bag while inventory is open
-                if (player.containerMenu == player.inventoryMenu) {
+                if (isSafeForInventoryClick(mc, player, true)) {
                     if (tidyStage == 0) {
                         if (!player.containerMenu.getCarried().isEmpty()
                                 || player.getInventory().getItem(tidyBagFromSlot).isEmpty()) {
@@ -1398,7 +1419,7 @@ public final class SurvivalSupplyManager {
                 actionCooldown = humanUiDelayTicks(4, 8, 0.25f, 9, 17);
             }
             case 2 -> {
-                if (!player.hasInfiniteMaterials() && player.containerMenu == player.inventoryMenu
+                if (!player.hasInfiniteMaterials() && isSafeForInventoryClick(mc, player, true)
                         && !player.containerMenu.getCarried().isEmpty()) {
                     int putBack = (pendingSwapBagSlot >= 9 && pendingSwapBagSlot < 36
                             && player.getInventory().getItem(pendingSwapBagSlot).isEmpty())
@@ -1411,7 +1432,8 @@ public final class SurvivalSupplyManager {
                     }
                 }
                 // Sends ServerboundContainerClosePacket(0) and closes InventoryScreen cleanly!
-                if (!player.hasInfiniteMaterials() || mc.gui.screen() != null) {
+                if ((!player.hasInfiniteMaterials() && mc.gui.screen() instanceof InventoryScreen)
+                        || (player.hasInfiniteMaterials() && mc.gui.screen() != null)) {
                     player.closeContainer();
                 }
                 sortStage = 3;
@@ -1419,12 +1441,10 @@ public final class SurvivalSupplyManager {
             }
             default -> {
                 if (!sortWasIntentionalAbort && pendingSwapHotbarSlot >= 0 && pendingSwapHotbarSlot < 9) {
-                    if (player.getInventory().getSelectedSlot() != pendingSwapHotbarSlot && phaseTicks < 95) {
+                    if (player.getInventory().getSelectedSlot() != pendingSwapHotbarSlot && phaseTicks < 110) {
                         if (!HumanHotbarController.stepTowardSlot(player, pendingSwapHotbarSlot)) {
                             return;
                         }
-                    } else if (player.getInventory().getSelectedSlot() != pendingSwapHotbarSlot) {
-                        player.getInventory().setSelectedSlot(pendingSwapHotbarSlot);
                     }
                     if (expectedSwappedInItem != null
                             && !player.getInventory().getItem(pendingSwapHotbarSlot).is(expectedSwappedInItem)) {
@@ -1547,7 +1567,8 @@ public final class SurvivalSupplyManager {
         }
         double dSq = minEyeDistSqToChest(mc.level, player.getEyePosition(), targetChest);
         boolean hasLos = mc.level.isLoaded(targetChest) && findVisibleChestPoint(mc.level, player, targetChest) != null;
-        if (!hasLos || dSq > (REACH + 0.15) * (REACH + 0.15)) {
+        double chestReach = ReachCheck.getPlaceReach(REACH);
+        if (!hasLos || dSq > (chestReach + 0.15) * (chestReach + 0.15)) {
             if (!HumanNavigator.didLastWalkFail() && mc.level.isLoaded(targetChest)) {
                 BlockPos refined = findStandingSpotForChest(mc.level, player, targetChest);
                 if (refined != null && !refined.equals(standSpot) && HumanNavigator.navigateTo(mc.level, player, refined)) {
@@ -1623,7 +1644,7 @@ public final class SurvivalSupplyManager {
                 }
                 return;
             }
-            HumanLookController.aimAt(aim);
+            HumanLookController.aimAt(aim, 0.42);
             aimStarted = true;
             settleTicks = 0;
         } else if (phaseTicks > 0 && phaseTicks % 24 == 0 && settleTicks == 0) {
@@ -1640,10 +1661,12 @@ public final class SurvivalSupplyManager {
         if (lookReady) {
             if (mc.hitResult instanceof BlockHitResult bhr
                     && bhr.getType() == HitResult.Type.BLOCK
-                    && isSameChest(level, bhr.getBlockPos(), targetChest)) {
+                    && isSameChest(level, bhr.getBlockPos(), targetChest)
+                    && ReachCheck.isLiveHitWithinReach(player, level, bhr, false)) {
                 int neededSettle = player.isInWater() ? 1 : 2;
-                if (++settleTicks >= neededSettle) {
-                    HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
+                boolean stationaryReady = player.isInWater() || StationaryGate.isPlacementReady(player, false);
+                if (stationaryReady && ++settleTicks >= neededSettle) {
+                    HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false, ClickArbiter.Source.SURVIVAL_SUPPLY);
                     actionCooldown = 8;
                     settleTicks = 0;
                     chestOpenAttemptIndex++;
@@ -1659,8 +1682,9 @@ public final class SurvivalSupplyManager {
 
     private static void tickLootChest(Minecraft mc, LocalPlayer player, ClientLevel level) {
         HumanNavigator.releaseAllKeys(mc);
+        player.setSprinting(false);
         AbstractContainerMenu menu = player.containerMenu;
-        if (menu == player.inventoryMenu) {
+        if (menu == player.inventoryMenu || mc.gui.screen() == null) {
             if (targetChest != null) {
                 badChestUntilTick.put(targetChest, localTick + 200);
                 checkedThisTrip.add(targetChest);
@@ -1670,6 +1694,22 @@ public final class SurvivalSupplyManager {
         }
 
         updateChestMemory(targetChest, menu, player.getInventory());
+
+        // Never emit container clicks while nudged by water/mobs/players, airborne, or sprinting (GrimAC InventoryA-E)
+        if (!isSafeForInventoryClick(mc, player, false)) {
+            if (phaseTicks > 24 && menu.getCarried().isEmpty()) {
+                checkedThisTrip.add(targetChest);
+                phase = Phase.CLOSE_CHEST;
+                phaseTicks = 0;
+                actionCooldown = humanUiDelayTicks(3, 6, 0.15f, 7, 12);
+            } else if (phaseTicks > 40) {
+                checkedThisTrip.add(targetChest);
+                phase = Phase.CLOSE_CHEST;
+                phaseTicks = 0;
+                actionCooldown = 2;
+            }
+            return;
+        }
 
         MaterialTracker.invalidateCache();
         Inventory inv = player.getInventory();
@@ -1900,8 +1940,9 @@ public final class SurvivalSupplyManager {
 
     private static void tickCloseChest(Minecraft mc, LocalPlayer player, ClientLevel level) {
         HumanNavigator.releaseAllKeys(mc);
+        player.setSprinting(false);
         if (player.containerMenu != player.inventoryMenu) {
-            if (!player.containerMenu.getCarried().isEmpty()) {
+            if (!player.containerMenu.getCarried().isEmpty() && isSafeForInventoryClick(mc, player, false)) {
                 ItemStack carried = player.containerMenu.getCarried();
                 int putSlot = findEmptyContainerSlot(player.containerMenu, player.getInventory(), carried);
                 if (putSlot < 0) putSlot = findEmptyPlayerMenuSlot(player.containerMenu, player.getInventory(), carried);
@@ -1940,11 +1981,19 @@ public final class SurvivalSupplyManager {
         targetChest = null;
         standSpot = null;
         actionCooldown = humanUiDelayTicks(3, 6, 0.16f, 8, 14);
+        HumanRhythmEngine.recordRestTicks(actionCooldown / 2);
+        // Gentle horizon gaze re-orientation after looking down/up at chest hinges
+        if (Math.abs(player.getXRot()) > 26.0f) {
+            float naturalYaw = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 8.0f;
+            float naturalPitch = 4.0f + RNG.nextFloat() * 14.0f;
+            HumanLookController.steerSmooth(player, naturalYaw, naturalPitch, 5.5f, 8.5f);
+        }
     }
 
     private static int fittsUiDelayTicks(AbstractContainerMenu menu, int targetSlot, float pauseChance) {
         double distPx = 36.0;
         Item clickedItem = Items.AIR;
+        boolean crossedPanels = false;
         if (menu != null && targetSlot >= 0 && targetSlot < menu.slots.size()) {
             Slot dst = menu.slots.get(targetSlot);
             clickedItem = dst.getItem().getItem();
@@ -1954,6 +2003,7 @@ public final class SurvivalSupplyManager {
                 Slot src = menu.slots.get(lastClickedMenuSlot);
                 x1 = src.x;
                 y1 = src.y;
+                crossedPanels = src.container != dst.container;
             }
             distPx = Math.hypot(dst.x - x1, dst.y - y1);
             lastClickedMenuSlot = targetSlot;
@@ -1968,12 +2018,14 @@ public final class SurvivalSupplyManager {
         }
         HumanRhythmEngine.recordAction(sameItem);
 
-        // Fitts' Law: base motor time scales logarithmically with pixel distance across GUI slots
+        // Fitts' Law: base motor time scales logarithmically with pixel distance across GUI slots,
+        // with a realistic visual re-acquisition beat when shifting between chest grid and player inventory
         double indexOfDifficulty = Math.log1p(distPx / 18.0) / Math.log(2.0);
         double streakMult = sameItem ? Math.max(0.76, 1.0 - sameItemClickStreak * 0.065) : 1.08;
+        if (crossedPanels) streakMult *= 1.14;
         int fastMin = Math.max(3, (int) Math.round((2.4 + indexOfDifficulty * 2.25) * streakMult));
         int fastMax = fastMin + 2 + (distPx > 90.0 ? 2 : 1);
-        float effPause = sameItem ? (pauseChance * 0.55f) : pauseChance;
+        float effPause = sameItem ? (pauseChance * 0.55f) : (crossedPanels ? Math.min(0.65f, pauseChance + 0.08f) : pauseChance);
         return humanUiDelayTicks(fastMin, fastMax, effPause, fastMax + 3, fastMax + 11);
     }
 
@@ -2042,7 +2094,8 @@ public final class SurvivalSupplyManager {
         }
         Vec3 waterAim = new Vec3(targetWaterSource.getX() + 0.5, targetWaterSource.getY() + 0.80, targetWaterSource.getZ() + 0.5);
         double dSq = player.getEyePosition().distanceToSqr(waterAim);
-        if (dSq > (REACH + 0.25) * (REACH + 0.25)) {
+        double waterReach = ReachCheck.getPlaceReach(REACH);
+        if (dSq > (waterReach + 0.25) * (waterReach + 0.25)) {
             // Arrived near distant target (e.g. long-range horizon trek) -> refine exact edge spot once more
             BlockPos refined = mc.level.isLoaded(targetWaterSource)
                     ? findStandingSpotForWater(mc.level, player, targetWaterSource) : null;
@@ -2130,14 +2183,19 @@ public final class SurvivalSupplyManager {
         if (lookReady) {
             Vec3 eye = player.getEyePosition();
             Vec3 lookVec = player.getViewVector(1.0f);
+            double scoopReach = ReachCheck.getPlaceReach(4.4);
             BlockHitResult fluidHit = level.clip(new ClipContext(
-                    eye, eye.add(lookVec.scale(4.4)), ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player
+                    eye, eye.add(lookVec.scale(scoopReach)), ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player
             ));
-            if (fluidHit.getType() == HitResult.Type.BLOCK && fluidHit.getBlockPos().equals(targetWaterSource)) {
+            if (fluidHit.getType() == HitResult.Type.BLOCK
+                    && fluidHit.getBlockPos().equals(targetWaterSource)
+                    && ReachCheck.isPointWithinFaceReach(eye, fluidHit.getLocation(), targetWaterSource,
+                    level.getBlockState(targetWaterSource), level, fluidHit.getDirection(), scoopReach)) {
                 int neededSettle = player.isInWater() ? 1 : 2;
-                if (++settleTicks >= neededSettle) {
+                boolean stationaryReady = player.isInWater() || StationaryGate.isPlacementReady(player, false);
+                if (stationaryReady && ++settleTicks >= neededSettle) {
                     BlockHitResult solidHit = (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) ? bhr : null;
-                    HumanPlacer.performLegitUseItemOn(mc, player, solidHit, true, true);
+                    HumanPlacer.performLegitUseItemOn(mc, player, solidHit, true, true, ClickArbiter.Source.SURVIVAL_SUPPLY);
                     settleTicks = 0;
                     actionCooldown = 4 + RNG.nextInt(4);
                     int nowFilled = countItemInInventory(inv, Items.WATER_BUCKET);
@@ -2207,7 +2265,8 @@ public final class SurvivalSupplyManager {
 
                     Vec3 eye = new Vec3(stand.getX() + 0.5, stand.getY() + EYE_HEIGHT, stand.getZ() + 0.5);
                     Vec3 center = new Vec3(waterPos.getX() + 0.5, waterPos.getY() + 0.80, waterPos.getZ() + 0.5);
-                    if (eye.distanceToSqr(center) > 3.85 * 3.85) continue;
+                    double maxWaterReach = Math.min(3.85, ReachCheck.getPlaceReach(3.85));
+                    if (eye.distanceToSqr(center) > maxWaterReach * maxWaterReach) continue;
 
                     BlockHitResult clip = level.clip(new ClipContext(
                             eye, center.add(center.subtract(eye).normalize().scale(0.15)),
@@ -2828,8 +2887,9 @@ public final class SurvivalSupplyManager {
                     if (!dry && !shallowWet) continue;
 
                     Vec3 eye = new Vec3(feet.getX() + 0.5, feet.getY() + EYE_HEIGHT, feet.getZ() + 0.5);
-                    boolean inReachSelf = eye.distanceToSqr(Vec3.atCenterOf(chestPos)) <= REACH * REACH;
-                    boolean inReachPartner = partner != null && eye.distanceToSqr(Vec3.atCenterOf(partner)) <= REACH * REACH;
+                    double maxChestReach = ReachCheck.getPlaceReach(REACH);
+                    boolean inReachSelf = ReachCheck.closestFaceDist(eye, level, chestPos) <= maxChestReach;
+                    boolean inReachPartner = partner != null && ReachCheck.closestFaceDist(eye, level, partner) <= maxChestReach;
                     if (!inReachSelf && !inReachPartner) continue;
 
                     if (findVisibleChestPointFromEye(level, player, eye, chestPos, 0) == null) continue;
@@ -2930,12 +2990,17 @@ public final class SurvivalSupplyManager {
                     new Vec3(center.x, box.maxY, center.z + 0.24),
                     new Vec3(center.x, box.minY, center.z)
             };
+            double maxChestReach = ReachCheck.getPlaceReach(REACH);
             for (Vec3 pt : candidates) {
-                if (eye.distanceToSqr(pt) > REACH * REACH) continue;
+                if (eye.distanceToSqr(pt) > maxChestReach * maxChestReach) continue;
                 Vec3 end = pt.add(pt.subtract(eye).normalize().scale(0.16));
                 BlockHitResult clip = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
                 if (clip.getType() != HitResult.Type.BLOCK || !isSameChest(level, clip.getBlockPos(), chestPos)) continue;
                 Vec3 hitLoc = clip.getLocation();
+                if (!ReachCheck.isPointWithinFaceReach(eye, hitLoc, clip.getBlockPos(),
+                        level.getBlockState(clip.getBlockPos()), level, clip.getDirection(), maxChestReach)) {
+                    continue;
+                }
                 EntityHitResult entityBlock = ProjectileUtil.getEntityHitResult(
                         player, eye, hitLoc, new AABB(eye, hitLoc).inflate(0.25),
                         e -> !e.isSpectator() && e.isPickable(), eye.distanceToSqr(hitLoc));
@@ -3044,8 +3109,27 @@ public final class SurvivalSupplyManager {
         return false;
     }
 
+    private static boolean isSafeForInventoryClick(Minecraft mc, LocalPlayer player, boolean requireInventoryScreen) {
+        if (mc == null || player == null || mc.gameMode == null) return false;
+        if (requireInventoryScreen) {
+            if (player.containerMenu != player.inventoryMenu || !(mc.gui.screen() instanceof InventoryScreen)) {
+                return false;
+            }
+        } else {
+            if (player.containerMenu == player.inventoryMenu || mc.gui.screen() == null) {
+                return false;
+            }
+        }
+        if (player.isSprinting() || !player.onGround()) return false;
+        Vec3 vel = player.getDeltaMovement();
+        if ((vel.x * vel.x + vel.z * vel.z) > 1.0e-6) return false;
+        double maxDelta = Math.max(SleekConfig.get().vanillaParity.maxStationaryDelta, 1.0e-4);
+        if (StationaryGate.getLastSentDelta(player) > maxDelta) return false;
+        return StationaryGate.getConsecutiveStationaryTicks() >= 1;
+    }
+
     private static void swapBagToHotbar(Minecraft mc, LocalPlayer player, int mainBagSlot, int hotbarSlot) {
-        if (mc.gameMode == null) return;
+        if (!isSafeForInventoryClick(mc, player, true)) return;
         mc.gameMode.handleContainerInput(
                 player.inventoryMenu.containerId,
                 mainBagSlot,

@@ -1,6 +1,9 @@
 package com.sleek.human;
 
 import com.sleek.config.SleekConfig;
+import com.sleek.conformance.ClickArbiter;
+import com.sleek.conformance.ReachCheck;
+import com.sleek.conformance.StationaryGate;
 import com.sleek.survival.SurvivalSupplyManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -535,7 +538,44 @@ public final class WaterClutchController {
             double dz = (steerGround.getZ() + 0.5) - player.getZ();
             double horiz = Math.hypot(dx, dz);
 
-            // Aim smoothly downward onto an off-center point of the landing surface
+            if (horiz > 0.22) {
+                float moveYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+                float rel = Mth.wrapDegrees(moveYaw - player.getYRot());
+                double rad = Math.toRadians(rel);
+                applyClutchWasd(mc, Math.cos(rad), -Math.sin(rad));
+            } else {
+                clearClutchWasd(mc);
+                HumanNavigator.releaseAllKeys(mc);
+            }
+            mc.options.keyJump.setDown(false);
+            mc.options.keyShift.setDown(false);
+
+            // Evaluate pour BEFORE queuing any rotation on this tick so RotationFreeze never conflicts with pending mouse counts
+            // and never allow 0-tick hotbar swap + pour on the same tick.
+            double downSpeed = Math.max(0.0, -player.getDeltaMovement().y);
+            double triggerHeight = Math.min(3.75, 2.75 + dropPourLeadOffset + downSpeed * (0.80 + dropPourLeadOffset * 0.35));
+            boolean canPourThisTick = bucketHeldAtTickStart;
+            if (!waterPlaced && canPourThisTick && clickCooldown <= 0 && wSlot >= 0 && heightLeft <= triggerHeight) {
+                if (mc.hitResult instanceof BlockHitResult povHit
+                        && povHit.getType() == HitResult.Type.BLOCK
+                        && povHit.getDirection() == Direction.UP
+                        && ReachCheck.isLiveHitWithinReach(player, level, povHit, false)) {
+                    BlockPos hitPos = povHit.getBlockPos();
+                    boolean yMatchesLanding = !isPlannedDescent || hitPos.getY() <= steerGround.getY() + 1;
+                    if (yMatchesLanding && Math.hypot((hitPos.getX() + 0.5) - player.getX(), (hitPos.getZ() + 0.5) - player.getZ()) <= 1.35) {
+                        InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                                mc, player, povHit, true, true, ClickArbiter.Source.WATER_CLUTCH);
+                        if (res.consumesAction()) {
+                            placedWaterPos = hitPos.above();
+                            HumanRhythmEngine.recordAction(false);
+                            clickCooldown = HumanRhythmEngine.exGaussianTicks(2.8, 0.55, 0.85, 2, 6);
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // Aim smoothly downward onto an off-center point of the landing surface (only on non-click ticks)
             Vec3 eye = player.getEyePosition();
             Vec3 aimTarget = new Vec3(tx, steerGround.getY() + 1.0, tz);
             float[] ideal = computeAngles(eye, aimTarget);
@@ -551,11 +591,11 @@ public final class WaterClutchController {
             float sPitchBell = 0.24f + 0.76f * (pitchNorm * (2.0f - pitchNorm));
             float sYawBell = 0.26f + 0.74f * (yawNorm * (2.0f - yawNorm));
 
-            float maxPitchStep = (16.0f + sUrgency * 22.0f) * (0.86f + RNG.nextFloat() * 0.28f);
-            float maxYawStep = (14.0f + sUrgency * 10.0f) * (0.86f + RNG.nextFloat() * 0.28f);
+            float maxPitchStep = (14.0f + sUrgency * 11.0f) * (0.86f + RNG.nextFloat() * 0.24f);
+            float maxYawStep = (13.0f + sUrgency * 9.0f) * (0.86f + RNG.nextFloat() * 0.24f);
 
-            float pitchFrac = (0.34f + sUrgency * 0.44f) * sPitchBell * (0.88f + RNG.nextFloat() * 0.24f);
-            float yawFrac = (0.30f + sUrgency * 0.26f) * sYawBell * (0.88f + RNG.nextFloat() * 0.24f);
+            float pitchFrac = (0.34f + sUrgency * 0.40f) * sPitchBell * (0.88f + RNG.nextFloat() * 0.24f);
+            float yawFrac = (0.30f + sUrgency * 0.24f) * sYawBell * (0.88f + RNG.nextFloat() * 0.24f);
 
             float stepPitch = Mth.clamp(dPitch * pitchFrac, -maxPitchStep, maxPitchStep);
             // Subtle natural cross-axis wrist arc coupled to vertical dive velocity
@@ -567,40 +607,6 @@ public final class WaterClutchController {
 
             // Always interpolate via smooth render-frame mouse counts (zero 1-packet teleport snaps)
             HumanLookController.applyQuantizedRotation(player, nextYaw, nextPitch, true);
-
-            if (horiz > 0.22) {
-                float moveYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-                float rel = Mth.wrapDegrees(moveYaw - player.getYRot());
-                double rad = Math.toRadians(rel);
-                applyClutchWasd(mc, Math.cos(rad), -Math.sin(rad));
-            } else {
-                clearClutchWasd(mc);
-                HumanNavigator.releaseAllKeys(mc);
-            }
-            mc.options.keyJump.setDown(false);
-            mc.options.keyShift.setDown(false);
-
-            // Use live synchronized mc.hitResult (matching vanilla BucketItem raycast with entity/block fidelity)
-            double downSpeed = Math.max(0.0, -player.getDeltaMovement().y);
-            double triggerHeight = Math.min(3.75, 2.75 + dropPourLeadOffset + downSpeed * (0.80 + dropPourLeadOffset * 0.35));
-            boolean canPourThisTick = bucketHeldAtTickStart || heightLeft <= 1.85;
-            if (!waterPlaced && canPourThisTick && clickCooldown <= 0 && wSlot >= 0 && heightLeft <= triggerHeight) {
-                if (mc.hitResult instanceof BlockHitResult povHit
-                        && povHit.getType() == HitResult.Type.BLOCK
-                        && povHit.getDirection() == Direction.UP) {
-                    BlockPos hitPos = povHit.getBlockPos();
-                    boolean yMatchesLanding = !isPlannedDescent || hitPos.getY() <= steerGround.getY() + 1;
-                    if (yMatchesLanding && Math.hypot((hitPos.getX() + 0.5) - player.getX(), (hitPos.getZ() + 0.5) - player.getZ()) <= 1.35) {
-                        // Queue vanilla keyUse -> Minecraft.handleKeybinds() executes startUseItem() cleanly!
-                        InteractionResult res = HumanPlacer.performLegitUseItemOn(mc, player, povHit, true, true);
-                        if (res.consumesAction()) {
-                            placedWaterPos = hitPos.above();
-                            HumanRhythmEngine.recordAction(false);
-                            clickCooldown = HumanRhythmEngine.exGaussianTicks(2.8, 0.55, 0.85, 2, 6);
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -616,8 +622,10 @@ public final class WaterClutchController {
             finishAndRestoreSlot(player);
             return;
         }
+        // Never swap hotbar slot and scoop on the same tick
         if (inv.getSelectedSlot() != emptySlot) {
-            if (!HumanHotbarController.stepTowardSlot(player, emptySlot, false)) return;
+            HumanHotbarController.stepTowardSlot(player, emptySlot, false);
+            return;
         }
 
         // Locate the source water block we placed
@@ -636,30 +644,46 @@ public final class WaterClutchController {
                     placedWaterPos.getX() + 0.5 + (RNG.nextDouble() - 0.5) * 0.20,
                     placedWaterPos.getY() + 0.35,
                     placedWaterPos.getZ() + 0.5 + (RNG.nextDouble() - 0.5) * 0.20);
-            HumanLookController.aimAt(waterCenter);
+            HumanLookController.aimAt(waterCenter, 0.36);
             scoopAimStarted = true;
         }
-        HumanLookController.tick(player);
 
         if (scoopDelayTicks > 0) {
+            HumanLookController.tick(player);
             scoopDelayTicks--;
             return;
         }
-        if (clickCooldown > 0) return;
+        if (clickCooldown > 0) {
+            HumanLookController.tick(player);
+            return;
+        }
 
-        // Verify POV raycast with SOURCE_ONLY hits our water source block (exact same check as BucketItem.use!)
-        Vec3 lookVec = player.getViewVector(1.0f);
-        BlockHitResult fluidHit = level.clip(new ClipContext(
-                eye, eye.add(lookVec.scale(4.5)), ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player
-        ));
-        if (fluidHit.getType() == HitResult.Type.BLOCK && fluidHit.getBlockPos().equals(placedWaterPos)) {
-            BlockHitResult solidHit = (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) ? bhr : null;
-            InteractionResult res = HumanPlacer.performLegitUseItemOn(mc, player, solidHit, true, true);
-            if (res.consumesAction()) {
-                HumanRhythmEngine.recordAction(false);
-                clickCooldown = HumanRhythmEngine.exGaussianTicks(4.6, 1.0, 1.6, 3, 10);
+        // Only scoop once aim has settled and movement is stationary (or floating in water), without queuing rotation on click tick
+        boolean lookReady = (player.isInWater() || !player.onGround())
+                ? HumanLookController.isAirborneTrackingReady()
+                : HumanLookController.isFullySettled(2.5f);
+        boolean stationaryReady = player.isInWater() || StationaryGate.isPlacementReady(player, false);
+        if (lookReady && stationaryReady) {
+            Vec3 lookVec = player.getViewVector(1.0f);
+            double scoopReach = ReachCheck.getPlaceReach(4.5);
+            BlockHitResult fluidHit = level.clip(new ClipContext(
+                    eye, eye.add(lookVec.scale(scoopReach)), ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player
+            ));
+            if (fluidHit.getType() == HitResult.Type.BLOCK
+                    && fluidHit.getBlockPos().equals(placedWaterPos)
+                    && ReachCheck.isPointWithinFaceReach(eye, fluidHit.getLocation(), placedWaterPos,
+                    level.getBlockState(placedWaterPos), level, fluidHit.getDirection(), scoopReach)) {
+                BlockHitResult solidHit = (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) ? bhr : null;
+                InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                        mc, player, solidHit, true, true, ClickArbiter.Source.WATER_CLUTCH);
+                if (res.consumesAction()) {
+                    HumanRhythmEngine.recordAction(false);
+                    clickCooldown = HumanRhythmEngine.exGaussianTicks(4.6, 1.0, 1.6, 3, 10);
+                    return;
+                }
             }
         }
+        HumanLookController.tick(player);
     }
 
     private static void tickFinishPause(Minecraft mc, LocalPlayer player) {
@@ -676,9 +700,10 @@ public final class WaterClutchController {
 
     private static void finishAndRestoreSlot(LocalPlayer player) {
         phase = Phase.FINISH_PAUSE;
-        finishTicks = HumanRhythmEngine.exGaussianTicks(5.4, 1.2, 2.0, 4, 12);
-        postLandLiftPitch = 14.0f + RNG.nextFloat() * 24.0f;
-        postLandLiftYaw = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 14.0f;
+        finishTicks = HumanRhythmEngine.exGaussianTicks(5.6, 1.3, 2.2, 4, 13);
+        HumanRhythmEngine.recordRestTicks(finishTicks);
+        postLandLiftPitch = 4.0f + RNG.nextFloat() * 19.0f;
+        postLandLiftYaw = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 18.0f;
     }
 
     private static void resetDropAimOffsets() {

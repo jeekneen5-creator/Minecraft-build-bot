@@ -7,10 +7,12 @@ public final class ClickArbiter {
     public enum Source {
         WATER_CLUTCH(0),
         SURVIVAL_SUPPLY(1),
-        SCAFFOLD(2),
-        NAVIGATOR(3),
-        HUMAN_PLACER(4),
-        MICRO_MISTAKE(5);
+        XP_REPAIR(2),
+        SCAFFOLD(3),
+        NAVIGATOR(4),
+        AUTO_DIG(5),
+        HUMAN_PLACER(6),
+        MICRO_MISTAKE(7);
 
         public final int priority;
 

@@ -1456,6 +1456,107 @@ public final class RedstonePlacementRules {
         return dz > 0 ? Direction.SOUTH : Direction.NORTH;
     }
 
+    /**
+     * Architectural & redstone topological build phase for human-like ordering:
+     * 0 = load-bearing structural solids (stone, bricks, logs, full opaque blocks)
+     * 1 = architectural shapes, glass, doors, stairs, slabs, containers
+     * 2 = passive redstone conductors & rail beds (redstone dust, rails, slime/honey, lamps)
+     * 3 = directional / stateful redstone mechanisms (repeaters, comparators, observers, hoppers, pistons, crafters)
+     * 4 = fragile attachments, trim, & live power triggers (torches, levers, buttons, pressure plates, tripwires, signs, carpets)
+     */
+    public static int getBuildPhasePriority(BlockState state) {
+        if (state == null || state.isAir()) return 0;
+        Block b = state.getBlock();
+
+        // Phase 4: fragile attachments, decorative trim, and live power triggers last
+        if (isFragileOrDependent(state)
+                || b instanceof BaseTorchBlock
+                || b instanceof RedstoneWallTorchBlock
+                || b instanceof LeverBlock
+                || b instanceof ButtonBlock
+                || b instanceof BasePressurePlateBlock
+                || b instanceof SignBlock
+                || b instanceof BannerBlock
+                || b instanceof CarpetBlock
+                || b instanceof BellBlock
+                || b instanceof LanternBlock
+                || b instanceof CandleBlock
+                || state.is(Blocks.TNT)
+                || state.is(Blocks.TRIPWIRE)
+                || state.is(Blocks.SCULK_SENSOR)
+                || b instanceof CalibratedSculkSensorBlock) {
+            return 4;
+        }
+
+        // Phase 3: directional / stateful redstone logic & actuators
+        if (b instanceof DiodeBlock
+                || b instanceof RepeaterBlock
+                || b instanceof ComparatorBlock
+                || b instanceof ObserverBlock
+                || b instanceof HopperBlock
+                || b instanceof DispenserBlock
+                || b instanceof DropperBlock
+                || b instanceof CrafterBlock
+                || b instanceof NoteBlock
+                || b instanceof DaylightDetectorBlock
+                || b instanceof net.minecraft.world.level.block.piston.PistonBaseBlock) {
+            return 3;
+        }
+
+        // Phase 2: passive redstone conductors & rail tracks
+        if (b instanceof RedstoneWireBlock
+                || b instanceof BaseRailBlock
+                || state.is(Blocks.REDSTONE_BLOCK)
+                || state.is(Blocks.REDSTONE_LAMP)
+                || state.is(Blocks.TARGET)
+                || state.is(Blocks.SLIME_BLOCK)
+                || state.is(Blocks.HONEY_BLOCK)) {
+            return 2;
+        }
+
+        // Phase 1: architectural shaped blocks, doors, containers, and utility blocks
+        if (b instanceof StairBlock
+                || b instanceof SlabBlock
+                || b instanceof DoorBlock
+                || b instanceof FenceGateBlock
+                || b instanceof ChestBlock
+                || b instanceof BarrelBlock
+                || b instanceof ShulkerBoxBlock
+                || b instanceof BaseEntityBlock
+                || b instanceof AnvilBlock
+                || b instanceof ComposterBlock
+                || b instanceof AbstractCauldronBlock
+                || b instanceof ScaffoldingBlock
+                || !state.canOcclude()) {
+            return 1;
+        }
+
+        // Phase 0: solid structural foundation/wall/pillar blocks
+        return 0;
+    }
+
+    /**
+     * Estimates the effective clickable face radius (in blocks) for Fitts' Law aim duration scaling.
+     * Thin/small faces (panes, levers, buttons, repeaters, torches) return smaller radii so aiming
+     * naturally slows and steadies more carefully than on full solid block faces.
+     */
+    public static double estimateAimTargetRadius(ClientLevel level, BlockPos clickedPos, Direction clickedFace) {
+        if (level == null || clickedPos == null || clickedFace == null) return 0.44;
+        BlockState state = level.getBlockState(clickedPos);
+        net.minecraft.world.phys.shapes.VoxelShape shape = state.getShape(level, clickedPos);
+        if (shape.isEmpty()) return 0.44;
+        net.minecraft.world.phys.AABB box = shape.bounds();
+        double wx = box.maxX - box.minX;
+        double wy = box.maxY - box.minY;
+        double wz = box.maxZ - box.minZ;
+        double minFaceSpan = switch (clickedFace.getAxis()) {
+            case Y -> Math.min(wx, wz);
+            case X -> Math.min(wy, wz);
+            case Z -> Math.min(wx, wy);
+        };
+        return Mth.clamp(minFaceSpan * 0.46, 0.10, 0.46);
+    }
+
     private static <T extends Comparable<T>> boolean mismatch(
             BlockState actual, BlockState expected,
             net.minecraft.world.level.block.state.properties.Property<T> prop) {

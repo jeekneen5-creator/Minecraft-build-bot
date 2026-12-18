@@ -12,6 +12,7 @@ import com.sleek.config.SleekSessionStore;
 import com.sleek.conformance.ClickArbiter;
 import com.sleek.conformance.ProtocolTrace;
 import com.sleek.conformance.RotationFreeze;
+import com.sleek.conformance.StaffSafetyGuard;
 import com.sleek.conformance.StationaryGate;
 import com.sleek.conformance.TranslationProbeGuard;
 import com.sleek.human.AutoDigController;
@@ -159,6 +160,7 @@ public class SleekClient implements ClientModInitializer {
                     HumanLookController.resetAll();
                     RotationFreeze.reset();
                     StationaryGate.reset();
+                    StaffSafetyGuard.reset();
                     ScaffoldController.clearPlacedHistory();
                     XpBottleRepairController.reset(client);
                     boolean wasActive = HumanPlacer.isSessionActive() || AutoDigController.isSessionActive();
@@ -225,6 +227,8 @@ public class SleekClient implements ClientModInitializer {
                 paused = !paused;
                 if (paused) {
                     HumanNavigator.stop(client);
+                } else {
+                    StaffSafetyGuard.reset();
                 }
                 if (client.player != null) {
                     String role = AutoDigController.isSessionActive() ? "Digger" : "Builder";

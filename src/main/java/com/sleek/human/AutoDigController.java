@@ -4,10 +4,14 @@ import com.sleek.SleekClient;
 import com.sleek.blueprint.Blueprint;
 import com.sleek.blueprint.BlueprintManager;
 import com.sleek.config.SleekConfig;
+import com.sleek.conformance.ClickArbiter;
 import com.sleek.conformance.ReachCheck;
+import com.sleek.conformance.StaffSafetyGuard;
+import com.sleek.conformance.StationaryGate;
 import com.sleek.survival.SurvivalSupplyManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -82,6 +86,9 @@ public final class AutoDigController {
     private static long localTick = 0L;
     private static float lastKnownHealth = -1f;
     private static boolean wasPausedLastTick = false;
+    private static Vec3 lastObservedPlayerPos = null;
+    private static int lastObservedPlayerId = -1;
+    private static long lastObservedTimeMs = 0L;
 
     private static int cachedTotalDigBlocks = 0;
     private static int cachedRemainingDigBlocks = 0;
@@ -149,6 +156,10 @@ public final class AutoDigController {
         cachedRemainingDigBlocks = 0;
         statsComputedAtTick = -100L;
         wasPausedLastTick = false;
+        lastObservedPlayerPos = null;
+        lastObservedPlayerId = -1;
+        lastObservedTimeMs = 0L;
+        StaffSafetyGuard.reset();
         HumanNavigator.clearFailedGoalMemory();
         Minecraft mc = Minecraft.getInstance();
         lastKnownHealth = mc.player != null ? mc.player.getHealth() : -1f;
@@ -166,12 +177,34 @@ public final class AutoDigController {
         postBreakReleaseLag = 0;
         walkingToSpot = null;
         walkingForTarget = null;
+        lastObservedPlayerPos = null;
+        lastObservedPlayerId = -1;
+        lastObservedTimeMs = 0L;
+        StaffSafetyGuard.reset();
         statusText = "IDLE";
         Minecraft mc = Minecraft.getInstance();
         HumanPlacer.releaseAttackKey(mc);
         HumanNavigator.stop(mc);
         HumanLookController.clear();
         XpBottleRepairController.reset(mc);
+    }
+
+    private static void pauseDigWithNotice(Minecraft mc, String message) {
+        SleekClient.setPaused(true);
+        HumanPlacer.releaseAttackKey(mc);
+        HumanNavigator.stop(mc);
+        HumanLookController.clear();
+        XpBottleRepairController.reset(mc);
+        activeTarget = null;
+        isBreakingActive = false;
+        sweepCarryAttack = false;
+        postBreakReleaseLag = 0;
+        lastObservedPlayerPos = null;
+        lastObservedTimeMs = 0L;
+        StaffSafetyGuard.reset();
+        if (mc != null && mc.gui != null && mc.gui.hud != null && message != null) {
+            mc.gui.hud.setOverlayMessage(Component.literal(message), false);
+        }
     }
 
     public static void tick(Minecraft mc) {
@@ -198,8 +231,11 @@ public final class AutoDigController {
                 activeTarget = null;
                 isBreakingActive = false;
                 sweepCarryAttack = false;
+                postBreakReleaseLag = 0;
                 wasPausedLastTick = true;
             }
+            lastObservedPlayerPos = null;
+            lastObservedTimeMs = 0L;
             statusText = "PAUSED";
             lastKnownHealth = player.getHealth();
             return;
@@ -213,35 +249,84 @@ public final class AutoDigController {
             boolean minorFall = cfg.ignoreMinorFallDamage && dmg <= 4.0f && player.getLastDamageSource() != null
                     && "fall".equals(player.getLastDamageSource().getMsgId());
             if (!minorFall) {
-                SleekClient.setPaused(true);
-                HumanPlacer.releaseAttackKey(mc);
-                HumanNavigator.stop(mc);
-                XpBottleRepairController.reset(mc);
-                mc.gui.hud.setOverlayMessage(Component.literal("§c[Sleek] Digger paused — damage taken!"), false);
                 lastKnownHealth = hp;
+                pauseDigWithNotice(mc, "§c[Sleek] Digger paused — damage taken!");
                 return;
             }
         }
         lastKnownHealth = hp;
 
         if (hp < cfg.minHealthHearts * 2.0f) {
-            SleekClient.setPaused(true);
-            HumanPlacer.releaseAttackKey(mc);
-            HumanNavigator.stop(mc);
-            XpBottleRepairController.reset(mc);
-            mc.gui.hud.setOverlayMessage(Component.literal("§c[Sleek] Digger paused — low health!"), false);
+            pauseDigWithNotice(mc, "§c[Sleek] Digger paused — low health!");
             return;
         }
 
         // Manual WASD instant-pause guard (physical GLFW check works even while navigating)
         if (cfg.pauseOnManualInput && mc.gui.screen() == null && HumanPlacer.isPhysicalMovementPressed(mc)) {
-            SleekClient.setPaused(true);
-            HumanPlacer.releaseAttackKey(mc);
-            HumanNavigator.stop(mc);
-            XpBottleRepairController.reset(mc);
-            mc.gui.hud.setOverlayMessage(Component.literal("§e[Sleek] Digger paused (manual input)"), false);
+            pauseDigWithNotice(mc, "§e[Sleek] Digger paused (manual input)");
             return;
         }
+
+        // Staff / server safety guards (server teleports, titles/prompts, unexpected face blocks, nearby players)
+        if (cfg.pauseOnTeleport) {
+            String serverTp = StaffSafetyGuard.consumeTeleportAlert();
+            if (serverTp != null) {
+                pauseDigWithNotice(mc, serverTp.replace("[Sleek] Paused", "[Sleek] Digger paused"));
+                return;
+            }
+        } else {
+            StaffSafetyGuard.consumeTeleportAlert();
+        }
+
+        if (cfg.pauseOnServerPrompt) {
+            String promptNotice = StaffSafetyGuard.consumePromptAlert();
+            if (promptNotice != null) {
+                pauseDigWithNotice(mc, promptNotice.replace("[Sleek] Paused", "[Sleek] Digger paused"));
+                return;
+            }
+            String obsNotice = StaffSafetyGuard.consumeObstructionAlert();
+            if (obsNotice != null) {
+                pauseDigWithNotice(mc, obsNotice.replace("[Sleek] Paused", "[Sleek] Digger paused"));
+                return;
+            }
+        } else {
+            StaffSafetyGuard.consumePromptAlert();
+            StaffSafetyGuard.consumeObstructionAlert();
+        }
+
+        if (cfg.pauseOnNearbyPlayer) {
+            AbstractClientPlayer nearby = StaffSafetyGuard.findNearbyRealPlayer(mc, cfg.nearbyPlayerPauseRadius);
+            if (nearby != null) {
+                pauseDigWithNotice(mc, "§e[Sleek] Digger paused — nearby player detected (" + nearby.getName().getString() + ")");
+                return;
+            }
+        }
+
+        // Unexpected local teleport / sudden position jump guard
+        Vec3 currentPos = player.position();
+        int playerId = player.getId();
+        long nowMs = System.currentTimeMillis();
+        if (cfg.pauseOnTeleport && lastObservedPlayerPos != null && lastObservedPlayerId == playerId) {
+            double dtTicks = Math.max(1.0, (nowMs - lastObservedTimeMs) / 50.0);
+            double horizJump = Math.hypot(currentPos.x - lastObservedPlayerPos.x, currentPos.z - lastObservedPlayerPos.z);
+            double vertDelta = currentPos.y - lastObservedPlayerPos.y;
+            boolean legitFastFall = vertDelta < 0.0 && (!player.onGround() || player.getDeltaMovement().y < -0.35);
+            double maxLegitHoriz = Math.max(3.2, 2.2 + dtTicks * 0.65);
+            double maxLegitUp = Math.max(2.6, 1.8 + dtTicks * 0.50);
+            double maxLegitDown = legitFastFall
+                    ? Math.max(16.0, 8.0 + dtTicks * 3.8)
+                    : Math.max(6.0, 3.5 + dtTicks * 1.2);
+            boolean unexpectedJump = horizJump > maxLegitHoriz
+                    || (vertDelta > maxLegitUp)
+                    || (-vertDelta > maxLegitDown);
+            if (unexpectedJump) {
+                pauseDigWithNotice(mc, "§e[Sleek] Digger paused — unexpected teleport / position jump detected!");
+                return;
+            }
+        }
+        lastObservedPlayerPos = currentPos;
+        lastObservedPlayerId = playerId;
+        lastObservedTimeMs = nowMs;
 
         // Handle active SurvivalSupplyManager tasks (auto-eat / XP bottle bag swap / tool swap)
         if (SurvivalSupplyManager.isBusy()) {
@@ -289,16 +374,36 @@ public final class AutoDigController {
             return;
         }
 
-        // Natural post-break LMB release lag (real players hold LMB 0-3 ticks past block pop!)
+        // Natural post-break LMB release lag & continuous sweep-carry:
+        // ALWAYS re-validate the live crosshair target against bounds, excavation rules, ReachCheck,
+        // entity safety, and 3x3 blast safety before allowing LMB to remain held.
         if (postBreakReleaseLag > 0) {
             postBreakReleaseLag--;
-            if (postBreakReleaseLag > 0 || sweepCarryAttack) {
-                if (mc.options != null) mc.options.keyAttack.setDown(true);
-            } else {
+            boolean safeHold = (postBreakReleaseLag > 0 || sweepCarryAttack)
+                    && isLiveCrosshairSafeToHoldAttack(mc, player, level, cfg, true);
+            if (!safeHold) {
+                postBreakReleaseLag = 0;
+                sweepCarryAttack = false;
                 HumanPlacer.releaseAttackKey(mc);
+            } else if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
+                if (!HumanPlacer.performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(),
+                        false, ClickArbiter.Source.AUTO_DIG)) {
+                    postBreakReleaseLag = 0;
+                    sweepCarryAttack = false;
+                }
             }
         } else if (sweepCarryAttack && activeTarget != null && isBreakingActive) {
-            if (mc.options != null) mc.options.keyAttack.setDown(true);
+            if (!isLiveCrosshairSafeToHoldAttack(mc, player, level, cfg, true)) {
+                HumanPlacer.releaseAttackKey(mc);
+                sweepCarryAttack = false;
+                isBreakingActive = false;
+            } else if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
+                if (!HumanPlacer.performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(),
+                        false, ClickArbiter.Source.AUTO_DIG)) {
+                    sweepCarryAttack = false;
+                    isBreakingActive = false;
+                }
+            }
         }
 
         // Periodically refresh excavation progress stats
@@ -395,7 +500,8 @@ public final class AutoDigController {
                         : HumanRhythmEngine.exGaussianTicks(2.2, 0.6, 0.9, 1, 5);
             }
 
-            HumanLookController.aimAt(next.hitPoint());
+            double digRadius = RedstonePlacementRules.estimateAimTargetRadius(level, next.pos(), next.face());
+            HumanLookController.aimAt(next.hitPoint(), digRadius);
             statusText = cfg.dig3x3Mode ? "DIGGING (3x3)" : "DIGGING (1x1)";
             return;
         }
@@ -449,9 +555,12 @@ public final class AutoDigController {
             recomputeDigStats(level, false);
 
             // Decide whether to carry LMB smoothly into the next adjacent block (drag-mining)
-            // or release with a natural 0-3 tick human finger-lift lag
+            // or release with a natural 0-3 tick human finger-lift lag — only if the live crosshair
+            // is currently safe (air or another valid, in-reach, safe dig block).
             DigTarget peekNext = findBestVisibleDigTarget(player, level, cfg);
-            boolean canSweepNext = peekNext != null
+            boolean safeNow = isLiveCrosshairSafeToHoldAttack(mc, player, level, cfg, true);
+            boolean canSweepNext = safeNow
+                    && peekNext != null
                     && peekNext.toolSlot() == player.getInventory().getSelectedSlot()
                     && peekNext.pos().distManhattan(pos) <= (cfg.dig3x3Mode ? 3 : 2)
                     && RNG.nextFloat() < 0.56f;
@@ -464,7 +573,9 @@ public final class AutoDigController {
                 cooldownTicks = 0;
             } else {
                 sweepCarryAttack = false;
-                int releaseLag = RNG.nextFloat() < 0.35f ? 0 : HumanRhythmEngine.exGaussianTicks(1.3, 0.5, 0.65, 1, 3);
+                int releaseLag = (!safeNow || RNG.nextFloat() < 0.35f)
+                        ? 0
+                        : HumanRhythmEngine.exGaussianTicks(1.3, 0.5, 0.65, 1, 3);
                 if (releaseLag <= 0) {
                     HumanPlacer.releaseAttackKey(mc);
                 } else {
@@ -526,18 +637,25 @@ public final class AutoDigController {
             }
 
             if (!isBreakingActive) {
-                if (HumanLookController.isFullySettled(2.6f) || aimTicks > 14) {
+                if ((HumanLookController.isFullySettled(2.6f) || aimTicks > 14)
+                        && (player.isInWater() || StationaryGate.isPlacementReady(player, false))) {
                     if (++settleTicks >= requiredSettleTicks) {
-                        HumanPlacer.performLegitAttackBlock(mc, player, pos, bhr.getDirection(), true);
-                        isBreakingActive = true;
-                        miningTicks = 0;
+                        if (HumanPlacer.performLegitAttackBlock(mc, player, pos, bhr.getDirection(),
+                                true, ClickArbiter.Source.AUTO_DIG)) {
+                            isBreakingActive = true;
+                            miningTicks = 0;
+                        }
                     }
                 }
             } else {
                 miningTicks++;
                 // Subtle physiological hand drift while mining so angles never freeze at 0.000°
                 HumanLookController.applyMiningMicroDrift(player, activeTarget.hitPoint());
-                HumanPlacer.performLegitAttackBlock(mc, player, pos, bhr.getDirection(), false);
+                if (!HumanPlacer.performLegitAttackBlock(mc, player, pos, bhr.getDirection(),
+                        false, ClickArbiter.Source.AUTO_DIG)) {
+                    isBreakingActive = false;
+                    sweepCarryAttack = false;
+                }
             }
 
             float prog = curState.getDestroyProgress(player, level, pos);
@@ -549,14 +667,63 @@ public final class AutoDigController {
                 isBreakingActive = false;
                 sweepCarryAttack = false;
             }
-        } else if (isBreakingActive && miningTicks > 12) {
-            // Lost sight of target mid-mine -> re-aim or move on
-            HumanPlacer.releaseAttackKey(mc);
-            skippedUntilTick.put(pos, localTick + 50L);
-            activeTarget = null;
-            isBreakingActive = false;
-            sweepCarryAttack = false;
+        } else if (isBreakingActive) {
+            if (!isLiveCrosshairSafeToHoldAttack(mc, player, level, cfg, true)) {
+                // Immediately release LMB if crosshair wandered onto an entity, out-of-reach, or unsafe block
+                HumanPlacer.releaseAttackKey(mc);
+                isBreakingActive = false;
+                sweepCarryAttack = false;
+            }
+            if (miningTicks > 12) {
+                // Lost sight of target mid-mine -> re-aim or move on
+                HumanPlacer.releaseAttackKey(mc);
+                skippedUntilTick.put(pos, localTick + 50L);
+                activeTarget = null;
+                isBreakingActive = false;
+                sweepCarryAttack = false;
+            }
         }
+    }
+
+    /**
+     * Validates that the current live crosshair target is safe to keep LMB held on
+     * (either harmless air miss when allowed, or an in-bounds, in-reach, excavatable,
+     * non-lava, non-unsafe-floor, 3x3-safe block). Never allows holding LMB across entities
+     * or protected blocks.
+     */
+    private static boolean isLiveCrosshairSafeToHoldAttack(Minecraft mc, LocalPlayer player, ClientLevel level,
+                                                           SleekConfig cfg, boolean allowAirMiss) {
+        if (mc == null || mc.hitResult == null || player == null || level == null) return false;
+        HitResult.Type type = mc.hitResult.getType();
+        if (type == HitResult.Type.MISS) {
+            return allowAirMiss;
+        }
+        if (!(mc.hitResult instanceof BlockHitResult bhr) || type != HitResult.Type.BLOCK) {
+            return false; // Never hold attack across ENTITY hits
+        }
+        if (!ReachCheck.isLiveHitWithinReach(player, level, bhr, true)) {
+            return false;
+        }
+        BlockPos hitPos = bhr.getBlockPos();
+        int[] b = getDigBounds();
+        if (b == null || !isInsideBounds(b, hitPos)) {
+            return false;
+        }
+        BlockState hitState = level.getBlockState(hitPos);
+        if (!needsExcavation(level, hitPos, hitState)) {
+            return false;
+        }
+        if (touchesLava(level, hitPos)) {
+            return false;
+        }
+        BlockPos feetUnder = HumanNavigator.getPlayerFeetPos(player).below();
+        if (hitPos.equals(feetUnder) && isUnsafeFloorDrop(level, hitPos)) {
+            return false;
+        }
+        if (cfg.dig3x3Mode && !is3x3PlaneSafe(level, player, hitPos, bhr.getDirection(), true)) {
+            return false;
+        }
+        return true;
     }
 
     private static void scheduleDigCooldown(LocalPlayer player, SleekConfig cfg, boolean inFlow) {
@@ -779,7 +946,7 @@ public final class AutoDigController {
                         }
                     }
 
-                    // Directional tunnel / row run-continuity
+                    // Directional tunnel / row run-continuity + localized 6x6 chamber affinity
                     if (lastDugPos != null) {
                         score += Math.sqrt(pos.distSqr(lastDugPos)) * 1.15;
                         if (hasRunStep
@@ -787,6 +954,10 @@ public final class AutoDigController {
                                 && Integer.signum(y - lastDugPos.getY()) == runDy
                                 && Integer.signum(z - lastDugPos.getZ()) == runDz) {
                             score -= 1.55;
+                        }
+                        if (Math.floorDiv(x, 6) == Math.floorDiv(lastDugPos.getX(), 6)
+                                && Math.floorDiv(z, 6) == Math.floorDiv(lastDugPos.getZ(), 6)) {
+                            score -= 0.95;
                         }
                     }
 

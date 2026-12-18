@@ -2,6 +2,9 @@ package com.sleek.human;
 
 import com.sleek.SleekClient;
 import com.sleek.config.SleekConfig;
+import com.sleek.conformance.ClickArbiter;
+import com.sleek.conformance.ReachCheck;
+import com.sleek.conformance.StationaryGate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
@@ -448,8 +451,8 @@ public final class HumanNavigator {
                     return false;
                 }
             }
-            float surfacePitch = Mth.lerp(0.18f, player.getXRot(), -18.0f);
-            HumanLookController.applyQuantizedRotation(player, player.getYRot(), surfacePitch);
+            float targetSurfacePitch = -18.0f + (RNG.nextFloat() * 2.0f - 1.0f) * 3.5f;
+            HumanLookController.steerSmooth(player, player.getYRot(), targetSurfacePitch, 4.5f, 5.5f);
             mc.options.keyUp.setDown(false);
             mc.options.keyDown.setDown(false);
             mc.options.keyLeft.setDown(false);
@@ -668,7 +671,7 @@ public final class HumanNavigator {
                 || isNearLedgeOrLava(level, currentWp)
                 || (nextWpOrNull != null && isNearLedgeOrLava(level, nextWpOrNull))));
 
-        if (!isGapJump && !nearLedgeOrLavaNow && nextWpOrNull != null && horizToWp < 0.95 && horizToWp > 0.05) {
+        if (!isGapJump && !nearLedgeOrLavaNow && nextWpOrNull != null && horizToWp < 1.85 && horizToWp > 0.05) {
             boolean nextIsGap = (pathIndex + 1) < wpGapLanding.length && wpGapLanding[pathIndex + 1];
             boolean nextSameLevel = nextWpOrNull.getY() == currentWp.getY()
                     && !isClimbableSpot(level, currentWp)
@@ -683,13 +686,18 @@ public final class HumanNavigator {
                 double nz = nextWpOrNull.getZ() + 0.5 + nxtOffZ;
                 float a1 = (float) Math.toDegrees(Math.atan2(rawMoveDz, rawMoveDx));
                 float a2 = (float) Math.toDegrees(Math.atan2(nz - curTargetZ, nx - curTargetX));
-                if (Math.abs(Mth.wrapDegrees(a2 - a1)) < 58.0f) {
-                    double lookBlend = Mth.clamp((0.95 - horizToWp) / 0.55, 0.0, 0.55);
+                float bendAngle = Math.abs(Mth.wrapDegrees(a2 - a1));
+                if (bendAngle < 78.0f) {
+                    // Authentic human "look-before-turn": head anticipates upcoming corner up to ~1.85b early
+                    double lookBlend = Mth.clamp((1.85 - horizToWp) / 1.35, 0.0, 0.62);
                     lookTargetX = Mth.lerp(lookBlend, curTargetX, nx);
                     lookTargetZ = Mth.lerp(lookBlend, curTargetZ, nz);
-                    double moveBlend = lookBlend * 0.55;
-                    moveTargetX = Mth.lerp(moveBlend, curTargetX, nx);
-                    moveTargetZ = Mth.lerp(moveBlend, curTargetZ, nz);
+                    // Feet begin smooth gentle arc only inside 0.95b on moderate bends
+                    if (horizToWp < 0.95 && bendAngle < 58.0f) {
+                        double moveBlend = Mth.clamp((0.95 - horizToWp) / 0.55, 0.0, 0.55) * 0.55;
+                        moveTargetX = Mth.lerp(moveBlend, curTargetX, nx);
+                        moveTargetZ = Mth.lerp(moveBlend, curTargetZ, nz);
+                    }
                 }
             }
         }
@@ -815,6 +823,17 @@ public final class HumanNavigator {
                 pressD = allowStrafe && (prevPressD
                         ? (relAngle > 20.0f && relAngle < 130.0f)
                         : (relAngle > 36.0f && relAngle < 128.0f));
+                // Clean natural stop-coasting on final ~0.55b of a dry walk so we don't overshoot & backstep
+                if (nextWpOrNull == null && player.onGround() && horizToWp < 0.58) {
+                    double speedSq = player.getDeltaMovement().x * player.getDeltaMovement().x
+                            + player.getDeltaMovement().z * player.getDeltaMovement().z;
+                    double dotToward = player.getDeltaMovement().x * rawMoveDx + player.getDeltaMovement().z * rawMoveDz;
+                    if (speedSq > 0.14 * 0.14 && dotToward > 0.0) {
+                        pressW = false;
+                        pressA = false;
+                        pressD = false;
+                    }
+                }
             }
         }
         prevPressW = pressW;
@@ -1198,12 +1217,17 @@ public final class HumanNavigator {
             }
             if (mc.hitResult instanceof BlockHitResult bhr
                     && bhr.getType() == HitResult.Type.BLOCK
-                    && isSameDoorOrGate(level, doorPos, bhr.getBlockPos())) {
-                HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                doorInteractCooldown = 5 + RNG.nextInt(5);
-                interactingDoorPos = null;
-                interactingDoorAim = null;
-                doorAimTicks = 0;
+                    && isSameDoorOrGate(level, doorPos, bhr.getBlockPos())
+                    && ReachCheck.isLiveHitWithinReach(player, level, bhr, false)) {
+                releaseAllKeys(mc);
+                if (player.isInWater() || StationaryGate.isPlacementReady(player, false)) {
+                    HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false, ClickArbiter.Source.NAVIGATOR);
+                    doorInteractCooldown = 5 + RNG.nextInt(5);
+                    interactingDoorPos = null;
+                    interactingDoorAim = null;
+                    doorAimTicks = 0;
+                    return true;
+                }
                 return true;
             }
             if (doorAimTicks > 30) {
@@ -1958,8 +1982,21 @@ public final class HumanNavigator {
                               Map<BlockPos, Double> gScore, Map<BlockPos, BlockPos> cameFrom,
                               PriorityQueue<AStarNode> open, Set<BlockPos> closed) {
         if (closed.contains(next)) return;
+        // Mild direction-inertia preference favors smooth straight runs over robotic grid zig-zags
+        double turnCost = 0.0;
+        BlockPos prev = cameFrom.get(cur);
+        if (prev != null) {
+            int pdx = Integer.compare(cur.getX(), prev.getX());
+            int pdz = Integer.compare(cur.getZ(), prev.getZ());
+            int ndx = Integer.compare(next.getX(), cur.getX());
+            int ndz = Integer.compare(next.getZ(), cur.getZ());
+            if ((pdx != 0 || pdz != 0) && (ndx != 0 || ndz != 0) && (pdx != ndx || pdz != ndz)) {
+                int dot = pdx * ndx + pdz * ndz;
+                turnCost = (dot > 0) ? 0.11 : 0.28;
+            }
+        }
         // Mild per-path spatially correlated noise breaks identical A*-optimal corridors across repeat trips
-        double variedG = tentativeG + tileRouteNoise(next);
+        double variedG = tentativeG + turnCost + tileRouteNoise(next);
         if (variedG < gScore.getOrDefault(next, Double.MAX_VALUE)) {
             cameFrom.put(next, cur);
             gScore.put(next, variedG);

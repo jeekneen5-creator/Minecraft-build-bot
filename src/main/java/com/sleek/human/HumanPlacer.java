@@ -5,6 +5,12 @@ import com.sleek.SleekClient;
 import com.sleek.blueprint.BlueprintManager;
 import com.sleek.blueprint.MaterialTracker;
 import com.sleek.config.SleekConfig;
+import com.sleek.conformance.ClickArbiter;
+import com.sleek.conformance.ProtocolTrace;
+import com.sleek.conformance.ReachCheck;
+import com.sleek.conformance.RotationFreeze;
+import com.sleek.conformance.StaffSafetyGuard;
+import com.sleek.conformance.StationaryGate;
 import com.sleek.survival.SurvivalSupplyManager;
 import com.sleek.ui.SleekDashboardScreen;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
@@ -122,6 +128,8 @@ public final class HumanPlacer {
     private static BlockPos prevPlacedPos = null;
     private static BlockPos lastPlacedPos = null;
     private static Item lastPlacedItem = null;
+    private static int lastPlacedLayerY = Integer.MIN_VALUE;
+    private static long lastPlacedSectorKey = Long.MIN_VALUE;
 
     private static BlockPos walkingForTarget = null;
     private static BlockPos walkingToSpot = null;
@@ -230,9 +238,12 @@ public final class HumanPlacer {
         }
         running = true;
         SleekClient.setPaused(false);
+        StaffSafetyGuard.reset();
         activeAction = null;
         activeHotbarSlot = -1;
         prevPlacedPos = null;
+        lastPlacedLayerY = Integer.MIN_VALUE;
+        lastPlacedSectorKey = Long.MIN_VALUE;
         walkingForTarget = null;
         walkingToSpot = null;
         justArrivedForTarget = null;
@@ -666,12 +677,48 @@ public final class HumanPlacer {
             return;
         }
 
-        // Same-dimension sudden teleport / position-jump safety guard: distinguishes true teleports
-        // from legitimate fast falling, brief client lag hitches, respawns, pauses, and clutch drops.
+        // Server-forced teleport, staff/captcha/AFK prompt, face-obstruction, and nearby-player safety guards
+        if (cfg.pauseOnTeleport) {
+            String serverTp = StaffSafetyGuard.consumeTeleportAlert();
+            if (serverTp != null) {
+                lastObservedPlayerPos = player.position();
+                lastObservedPlayerId = player.getId();
+                lastObservedTimeMs = System.currentTimeMillis();
+                pauseWithNotice(mc, serverTp);
+                return;
+            }
+        } else {
+            StaffSafetyGuard.consumeTeleportAlert();
+        }
+        if (cfg.pauseOnServerPrompt) {
+            String promptNotice = StaffSafetyGuard.consumePromptAlert();
+            if (promptNotice != null) {
+                pauseWithNotice(mc, promptNotice);
+                return;
+            }
+            String obsNotice = StaffSafetyGuard.consumeObstructionAlert();
+            if (obsNotice != null) {
+                pauseWithNotice(mc, obsNotice);
+                return;
+            }
+        } else {
+            StaffSafetyGuard.consumePromptAlert();
+            StaffSafetyGuard.consumeObstructionAlert();
+        }
+        if (cfg.pauseOnNearbyPlayer && (localTick % 5 == 0)) {
+            AbstractClientPlayer nearby = StaffSafetyGuard.findNearbyRealPlayer(mc, cfg.nearbyPlayerPauseRadius);
+            if (nearby != null) {
+                pauseWithNotice(mc, "§e[Sleek] Builder paused — nearby player detected (" + nearby.getName().getString() + ")");
+                return;
+            }
+        }
+
+        // Same-dimension sudden teleport / position-jump safety guard: catches small moderator nudges (3+ blocks)
+        // while still distinguishing legitimate fast falling, brief lag hitches, respawns, pauses, and clutch drops.
         Vec3 livePos = player.position();
         long nowMs = System.currentTimeMillis();
         int curPlayerId = player.getId();
-        if (lastObservedPlayerPos != null && lastObservedPlayerId == curPlayerId) {
+        if (cfg.pauseOnTeleport && lastObservedPlayerPos != null && lastObservedPlayerId == curPlayerId) {
             long dtMs = Math.max(50L, nowMs - lastObservedTimeMs);
             double dtTicks = Math.min(20.0, dtMs / 50.0);
             double dx = livePos.x - lastObservedPlayerPos.x;
@@ -679,12 +726,12 @@ public final class HumanPlacer {
             double dz = livePos.z - lastObservedPlayerPos.z;
             double horizDist = Math.hypot(dx, dz);
 
-            double maxLegitHoriz = Math.max(14.0, 10.0 + dtTicks * 1.2);
+            double maxLegitHoriz = Math.max(3.2, 2.2 + dtTicks * 0.65);
             boolean legitFastFall = dy < 0.0 && (player.getDeltaMovement().y < -0.45 || player.fallDistance > 2.0);
-            double maxLegitUp = Math.max(10.0, 6.0 + dtTicks * 1.0);
+            double maxLegitUp = Math.max(2.6, 1.8 + dtTicks * 0.50);
             double maxLegitDown = legitFastFall
-                    ? Math.max(24.0, 14.0 + dtTicks * 4.2)
-                    : Math.max(14.0, 10.0 + dtTicks * 1.5);
+                    ? Math.max(16.0, 8.0 + dtTicks * 3.8)
+                    : Math.max(6.0, 3.5 + dtTicks * 1.2);
 
             if (horizDist > maxLegitHoriz || dy > maxLegitUp || -dy > maxLegitDown) {
                 lastObservedPlayerPos = livePos;
@@ -952,12 +999,26 @@ public final class HumanPlacer {
         if (HumanNavigator.isMoving()) {
             statusText = "WALKING";
             if (!HumanNavigator.tick(mc)) {
-                // Blend aiming smoothly into the final ~1.25b of deceleration on safe flat ground
+                // Pre-arrival hotbar preparation + anticipatory gaze during final ~2.2b of safe flat walking
                 if (walkingForTarget != null && walkingToSpot != null
-                        && !HumanLookController.isActive()
-                        && !HumanNavigator.isAdjacentToLava(level, HumanNavigator.getPlayerFeetPos(player))
-                        && player.position().distanceToSqr(walkingToSpot.getX() + 0.5, walkingToSpot.getY(), walkingToSpot.getZ() + 0.5) <= 1.25 * 1.25) {
-                    HumanLookController.aimAt(Vec3.atCenterOf(walkingForTarget));
+                        && !HumanNavigator.isAdjacentToLava(level, HumanNavigator.getPlayerFeetPos(player))) {
+                    double remSq = player.position().distanceToSqr(
+                            walkingToSpot.getX() + 0.5, walkingToSpot.getY(), walkingToSpot.getZ() + 0.5);
+                    if (remSq <= 2.3 * 2.3) {
+                        BlockState upcomingExpected = BlueprintManager.getExpectedState(walkingForTarget);
+                        if (upcomingExpected != null) {
+                            Item upcomingItem = RedstonePlacementRules.getRequiredItem(upcomingExpected);
+                            if (upcomingItem != Items.AIR) {
+                                int prepSlot = SurvivalSupplyManager.findHotbarItem(player.getInventory(), upcomingItem);
+                                if (prepSlot >= 0 && player.getInventory().getSelectedSlot() != prepSlot) {
+                                    HumanHotbarController.stepTowardSlot(player, prepSlot, false);
+                                }
+                            }
+                        }
+                    }
+                    if (!HumanLookController.isActive() && remSq <= 1.35 * 1.35) {
+                        HumanLookController.aimAt(Vec3.atCenterOf(walkingForTarget), 0.42);
+                    }
                 }
                 if (HumanLookController.isActive()) {
                     HumanLookController.tick(player);
@@ -1060,8 +1121,13 @@ public final class HumanPlacer {
                 }
                 if (HumanLookController.isFullySettled(2.4f)) {
                     BlockHitResult tapHit = getStrictCrosshairMatch(mc, activeAction);
-                    if (tapHit != null && isSafeMistakeBlock(level.getBlockState(tapHit.getBlockPos()))) {
+                    if (tapHit != null
+                            && isSafeMistakeBlock(level.getBlockState(tapHit.getBlockPos()))
+                            && (player.isInWater() || StationaryGate.isPlacementReady(player, false))
+                            && ClickArbiter.tryAcquireClick(ClickArbiter.Source.MICRO_MISTAKE, "wrongTap")) {
                         // Brief 1-tick accidental left-click tap (not held, zero block break)
+                        HumanLookController.clearPendingCounts();
+                        RotationFreeze.pin(player.getYRot(), player.getXRot());
                         KeyMapping.click(KeyMappingHelper.getBoundKeyOf(mc.options.keyAttack));
                     }
                     nextAllowedWrongTapTick = localTick + 550 + RNG.nextInt(700);
@@ -1092,8 +1158,11 @@ public final class HumanPlacer {
                     return;
                 }
                 if (HumanLookController.isFullySettled(2.4f)) {
-                    if (mc.hitResult == null || mc.hitResult.getType() == HitResult.Type.MISS) {
+                    if ((mc.hitResult == null || mc.hitResult.getType() == HitResult.Type.MISS)
+                            && ClickArbiter.tryAcquireClick(ClickArbiter.Source.MICRO_MISTAKE, "missSwing")) {
                         // Queue vanilla keyAttack -> Minecraft.handleKeybinds() executes startAttack() on MISS natively!
+                        HumanLookController.clearPendingCounts();
+                        RotationFreeze.pin(player.getYRot(), player.getXRot());
                         KeyMapping.click(KeyMappingHelper.getBoundKeyOf(mc.options.keyAttack));
                     }
                     nextAllowedMissSwingTick = localTick + 380 + RNG.nextInt(520);
@@ -1136,16 +1205,20 @@ public final class HumanPlacer {
             if (BlueprintManager.isBlockSatisfied(level, activeAction.targetPos(), currentWorld, activeAction.desiredState())) {
                 if (activeAction.kind() == ActionKind.CONFIGURE && pendingConfigOvershoot) {
                     // Natural tuning overshoot: 1 extra accidental click past target, then notice & fix cleanly!
-                    if (HumanLookController.isFullySettled(2.5f)) {
+                    if (HumanLookController.isFullySettled(2.5f)
+                            && (player.isInWater() || StationaryGate.isPlacementReady(player, false))) {
                         BlockHitResult hit = getStrictCrosshairMatch(mc, activeAction);
                         if (hit != null) {
-                            performLegitUseItemOn(mc, player, hit, false, false);
-                            configureClicksByPos.merge(activeAction.targetPos(), 1, Integer::sum);
-                            pendingConfigOvershoot = false;
-                            nextAllowedConfigOvershootTick = localTick + 650 + RNG.nextInt(700);
-                            HumanRhythmEngine.recordMicroError();
-                            cooldownTicks = HumanRhythmEngine.exGaussianTicks(7.5, 1.8, 2.5, 5, 16);
-                            return;
+                            InteractionResult ovRes = performLegitUseItemOn(
+                                    mc, player, hit, false, false, ClickArbiter.Source.MICRO_MISTAKE);
+                            if (ovRes.consumesAction()) {
+                                configureClicksByPos.merge(activeAction.targetPos(), 1, Integer::sum);
+                                pendingConfigOvershoot = false;
+                                nextAllowedConfigOvershootTick = localTick + 650 + RNG.nextInt(700);
+                                HumanRhythmEngine.recordMicroError();
+                                cooldownTicks = HumanRhythmEngine.exGaussianTicks(7.5, 1.8, 2.5, 5, 16);
+                                return;
+                            }
                         }
                     }
                 }
@@ -1300,8 +1373,15 @@ public final class HumanPlacer {
                             ? requiredSettleTicks : ((activeAction.needsJump() || inWater) ? 1 : requiredSettleTicks);
 
                     if (settleTicks >= neededSettle) {
+                        if (!activeAction.needsJump() && !inWater
+                                && !StationaryGate.isPlacementReady(player, onScaffold)) {
+                            return;
+                        }
+                        if (ProtocolTrace.isUnconfirmedSupport(activeAction.clickedBlockPos())) {
+                            return;
+                        }
                         if (!executeLegitClick(mc, player, activeAction, liveCrosshair)) {
-                            if (hotbarSwapDelay > 0) return;
+                            if (hotbarSwapDelay > 0 || ClickArbiter.wasDeferredLastAttempt()) return;
                             if (++clickNoOpCount >= 3) {
                                 badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 240);
                                 skippedUntilTick.put(activeAction.targetPos(), localTick + 65);
@@ -1388,10 +1468,15 @@ public final class HumanPlacer {
                         BlockPos placedAt = activeAction.targetPos();
                         boolean sameMaterial = placedItem == lastPlacedItem;
                         boolean adjacentBlock = lastPlacedPos != null && placedAt.distManhattan(lastPlacedPos) <= 2;
+                        boolean advancedLayer = lastPlacedLayerY != Integer.MIN_VALUE && placedAt.getY() > lastPlacedLayerY;
+                        long sectorKey = (((long) (placedAt.getX() >> 3)) << 32) ^ ((placedAt.getZ() >> 3) & 0xFFFFFFFFL);
+                        boolean switchedSector = lastPlacedSectorKey != Long.MIN_VALUE && sectorKey != lastPlacedSectorKey;
 
                         prevPlacedPos = lastPlacedPos;
                         lastPlacedPos = placedAt;
                         lastPlacedItem = placedItem;
+                        lastPlacedLayerY = placedAt.getY();
+                        lastPlacedSectorKey = sectorKey;
                         clearActiveAim(mc);
                         HumanLookController.applyClickMicroRecoil(player);
                         BlueprintManager.markStatsDirty();
@@ -1404,6 +1489,19 @@ public final class HumanPlacer {
                         }
 
                         scheduleOrganicHumanDelay(mc, cfg, sameMaterial && adjacentBlock);
+                        // Add cognitive transition breathers for new Y-layers, new 8x8 build sectors, or material switches
+                        if (cooldownTicks < 18) {
+                            if (advancedLayer) {
+                                consecutiveBurst = 0;
+                                cooldownTicks += HumanRhythmEngine.layerTransitionBreathTicks();
+                            } else if (switchedSector) {
+                                consecutiveBurst = 0;
+                                cooldownTicks += HumanRhythmEngine.chunkCompletionBreathTicks();
+                            } else if (!sameMaterial) {
+                                boolean complex = RedstonePlacementRules.getBuildPhasePriority(placedState) >= 3;
+                                cooldownTicks += HumanRhythmEngine.materialSwitchCostTicks(complex);
+                            }
+                        }
                     }
                     return;
                 } else {
@@ -1432,8 +1530,10 @@ public final class HumanPlacer {
                             BlockPos obsPos = bhr.getBlockPos();
                             BlockState obsState = level.getBlockState(obsPos);
                             if (!obsPos.equals(activeAction.clickedBlockPos())
-                                    && RedstonePlacementRules.isReplaceableObstacle(level, obsPos, obsState)) {
-                                performLegitAttackBlock(mc, player, obsPos, bhr.getDirection(), true);
+                                    && RedstonePlacementRules.isReplaceableObstacle(level, obsPos, obsState)
+                                    && ReachCheck.isLiveHitWithinReach(player, level, bhr, true)
+                                    && (inWater || StationaryGate.isPlacementReady(player, onScaffold))) {
+                                performLegitAttackBlock(mc, player, obsPos, bhr.getDirection(), true, ClickArbiter.Source.HUMAN_PLACER);
                                 blockedAimTicks = 0;
                                 cooldownTicks = 3 + RNG.nextInt(3);
                                 return;
@@ -1744,10 +1844,12 @@ public final class HumanPlacer {
             } else {
                 requiredSettleTicks = HumanRhythmEngine.exGaussianTicks(wideTurn ? 2.9 : 2.3, 0.65, 0.95, 2, 6);
             }
+            double aimRadius = RedstonePlacementRules.estimateAimTargetRadius(
+                    level, nextAction.clickedBlockPos(), nextAction.clickedFace());
             if (nextAction.needsJump()) {
-                HumanLookController.aimAtForJump(nextAction.hitPoint(), JUMP_EYE_BOOST);
+                HumanLookController.aimAtForJump(nextAction.hitPoint(), JUMP_EYE_BOOST, aimRadius);
             } else {
-                HumanLookController.aimAt(nextAction.hitPoint());
+                HumanLookController.aimAt(nextAction.hitPoint(), aimRadius);
             }
             return;
         }
@@ -2261,7 +2363,8 @@ public final class HumanPlacer {
             HitResult hr = mc.hitResult;
             if (hr instanceof BlockHitResult bhr
                     && bhr.getType() == HitResult.Type.BLOCK
-                    && bhr.getBlockPos().equals(activeAction.targetPos())) {
+                    && bhr.getBlockPos().equals(activeAction.targetPos())
+                    && ReachCheck.isLiveHitWithinReach(player, mc.level, bhr, true)) {
                 if (mc.crosshairPickEntity != null) {
                     releaseAttackKey(mc);
                     isBreakingActive = false;
@@ -2284,17 +2387,19 @@ public final class HumanPlacer {
                         || RedstonePlacementRules.isReplaceableObstacle(mc.level, bhr.getBlockPos(), targetActual));
                 if (!isBreakingActive) {
                     int neededSettle = inWater ? 1 : 2;
-                    if (++settleTicks >= neededSettle) {
-                        performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(), true);
-                        isBreakingActive = true;
-                        miningTicks = 0;
+                    boolean stationaryReady = inWater || StationaryGate.isPlacementReady(player, false);
+                    if (stationaryReady && ++settleTicks >= neededSettle) {
+                        if (performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(), true, ClickArbiter.Source.HUMAN_PLACER)) {
+                            isBreakingActive = true;
+                            miningTicks = 0;
+                        }
                     }
                 } else {
                     miningTicks++;
                     // Subtle physiological hand drift while holding left-click prevents frozen 0.000° traces
                     HumanLookController.applyMiningMicroDrift(player, activeAction.hitPoint());
                     // Route both normal and instantBreak continuation through continueDestroyBlock (respects vanilla destroyDelay)
-                    performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(), false);
+                    performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(), false, ClickArbiter.Source.HUMAN_PLACER);
                 }
                 float progressPerTick = mc.level != null
                         ? targetActual.getDestroyProgress(player, mc.level, bhr.getBlockPos()) : 0.05f;
@@ -2646,6 +2751,11 @@ public final class HumanPlacer {
         HitResult hr = mc.hitResult;
         if (hr instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK
                 && bhr.getBlockPos().equals(a.clickedBlockPos())) {
+            boolean isBreak = a.kind() == ActionKind.BREAK_WRONG;
+            if (mc.player != null && mc.level != null
+                    && !ReachCheck.isLiveHitWithinReach(mc.player, mc.level, bhr, isBreak)) {
+                return null;
+            }
             if (a.kind() == ActionKind.CONFIGURE || a.kind() == ActionKind.BREAK_WRONG || a.kind() == ActionKind.WATERLOG) {
                 return bhr;
             }
@@ -2675,7 +2785,10 @@ public final class HumanPlacer {
         boolean bucketFallback = a.kind() == ActionKind.PLACE_WATER
                 || a.kind() == ActionKind.PLACE_LAVA
                 || a.kind() == ActionKind.WATERLOG;
-        InteractionResult result = performLegitUseItemOn(mc, player, realCrosshairHit, bucketFallback, false);
+        ClickArbiter.Source src = (activeActionIsMistake || activeActionIsOrientMistake)
+                ? ClickArbiter.Source.MICRO_MISTAKE
+                : ClickArbiter.Source.HUMAN_PLACER;
+        InteractionResult result = performLegitUseItemOn(mc, player, realCrosshairHit, bucketFallback, false, src);
         return result.consumesAction();
     }
 
@@ -2686,13 +2799,32 @@ public final class HumanPlacer {
      */
     public static InteractionResult performLegitUseItemOn(Minecraft mc, LocalPlayer player, BlockHitResult hit,
                                                           boolean fallbackUseItem, boolean skipInteractiveUseOn) {
+        return performLegitUseItemOn(mc, player, hit, fallbackUseItem, skipInteractiveUseOn, ClickArbiter.Source.HUMAN_PLACER);
+    }
+
+    public static InteractionResult performLegitUseItemOn(Minecraft mc, LocalPlayer player, BlockHitResult hit,
+                                                          boolean fallbackUseItem, boolean skipInteractiveUseOn,
+                                                          ClickArbiter.Source source) {
         if (mc == null || mc.options == null || player == null) return InteractionResult.PASS;
+        if (hit != null && hit.getType() == HitResult.Type.BLOCK && mc.level != null
+                && !ReachCheck.isLiveHitWithinReach(player, mc.level, hit, false)) {
+            return InteractionResult.PASS;
+        }
         ItemStack handStack = player.getMainHandItem();
         if (skipInteractiveUseOn && mc.level != null && !player.isShiftKeyDown()
                 && mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK
                 && RedstonePlacementRules.isInteractiveBlock(mc.level.getBlockState(bhr.getBlockPos()))) {
             return InteractionResult.PASS;
         }
+        String actionDesc = (hit != null)
+                ? ("useOn:" + hit.getBlockPos().toShortString())
+                : (fallbackUseItem ? "useItem" : "use");
+        if (!ClickArbiter.tryAcquireClick(source != null ? source : ClickArbiter.Source.HUMAN_PLACER, actionDesc)) {
+            return InteractionResult.PASS;
+        }
+        // Freeze rotation on click tick and drop any un-flushed mouse counts so packets match crosshair raycast
+        HumanLookController.clearPendingCounts();
+        RotationFreeze.pin(player.getYRot(), player.getXRot());
         lastInteractionClickTick = localTick;
         if (Block.byItem(handStack.getItem()) instanceof SignBlock || handStack.getItem() instanceof HangingSignItem) {
             expectSignGuiUntilTick = localTick + 100;
@@ -2714,8 +2846,24 @@ public final class HumanPlacer {
      * {@code missTime}, {@code destroyDelay}, swing animations, and packet ordering.
      */
     public static boolean performLegitAttackBlock(Minecraft mc, LocalPlayer player, BlockPos pos, Direction face, boolean initialHit) {
+        return performLegitAttackBlock(mc, player, pos, face, initialHit, ClickArbiter.Source.HUMAN_PLACER);
+    }
+
+    public static boolean performLegitAttackBlock(Minecraft mc, LocalPlayer player, BlockPos pos, Direction face,
+                                                  boolean initialHit, ClickArbiter.Source source) {
         if (mc == null || mc.options == null || player == null || pos == null || face == null) return false;
+        if (mc.level != null && mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK
+                && !ReachCheck.isLiveHitWithinReach(player, mc.level, bhr, true)) {
+            releaseAttackKey(mc);
+            return false;
+        }
         if (initialHit) {
+            if (!ClickArbiter.tryAcquireClick(source != null ? source : ClickArbiter.Source.HUMAN_PLACER,
+                    "attack:" + pos.toShortString())) {
+                return false;
+            }
+            HumanLookController.clearPendingCounts();
+            RotationFreeze.pin(player.getYRot(), player.getXRot());
             KeyMapping.click(KeyMappingHelper.getBoundKeyOf(mc.options.keyAttack));
         }
         mc.options.keyAttack.setDown(true);
@@ -2831,7 +2979,8 @@ public final class HumanPlacer {
         int currentSlot = inv.getSelectedSlot();
         boolean hasHeadroom = HumanNavigator.isTraversableBlock(level, HumanNavigator.getPlayerFeetPos(player).above(2));
         boolean allowJump = player.onGround() && !onScaffold && !player.isInWater() && hasHeadroom;
-        double maxDistSq = (BUILD_REACH + 0.5) * (BUILD_REACH + 0.5);
+        double activeReach = Math.max(ReachCheck.getPlaceReach(BUILD_REACH), ReachCheck.getBreakReach(BUILD_REACH));
+        double maxDistSq = (activeReach + 0.5) * (activeReach + 0.5);
         int maxLayerY = computeActiveLayerY(player, level);
         Vec3 gazeDir = player.getViewVector(1.0f);
         boolean hasRunStep = lastPlacedPos != null && prevPlacedPos != null
@@ -2841,7 +2990,7 @@ public final class HumanPlacer {
         int runDz = hasRunStep ? (lastPlacedPos.getZ() - prevPlacedPos.getZ()) : 0;
         ActionCandidate[] best = {null};
 
-        BlueprintManager.forEachBlockNear(eye, BUILD_REACH + 0.5, pb -> {
+        BlueprintManager.forEachBlockNear(eye, activeReach + 0.5, pb -> {
             BlockPos worldPos = pb.worldPos();
             if (worldPos.getY() > maxLayerY || !level.isLoaded(worldPos)) return;
             BlockState expected = pb.expectedState();
@@ -3041,6 +3190,16 @@ public final class HumanPlacer {
             score += (cfg.clusterBuilding && lastPlacedPos != null)
                     ? Math.sqrt(worldPos.distSqr(lastPlacedPos)) * 1.9
                     : Math.sqrt(distSq);
+            // Localized 8x8 spatial chunking: finish one local section/room/pillar before hopping elsewhere
+            if (cfg.clusterBuilding && lastPlacedPos != null) {
+                int sdx = Math.abs((worldPos.getX() >> 3) - (lastPlacedPos.getX() >> 3));
+                int sdz = Math.abs((worldPos.getZ() >> 3) - (lastPlacedPos.getZ() >> 3));
+                if (sdx == 0 && sdz == 0) {
+                    score -= 2.6;
+                } else if (sdx <= 1 && sdz <= 1) {
+                    score -= 0.9;
+                }
+            }
             // Directional wall/row run-continuity: real players sweep straight lines/rows instead of zig-zagging
             if (cfg.clusterBuilding && hasRunStep
                     && (worldPos.getX() - lastPlacedPos.getX()) == runDx
@@ -3167,6 +3326,15 @@ public final class HumanPlacer {
                     + (secondSlab ? -5.5 : 0.0);
             BlockPos anchorGoal = ScaffoldController.getSupportAnchorTarget();
             if (anchorGoal != null && anchorGoal.equals(worldPos)) score -= 15.0;
+            if (cfg.clusterBuilding && lastPlacedPos != null) {
+                int sdx = Math.abs((worldPos.getX() >> 3) - (lastPlacedPos.getX() >> 3));
+                int sdz = Math.abs((worldPos.getZ() >> 3) - (lastPlacedPos.getZ() >> 3));
+                if (sdx == 0 && sdz == 0) {
+                    score -= 3.8;
+                } else if (sdx <= 1 && sdz <= 1) {
+                    score -= 1.2;
+                }
+            }
             if (cfg.clusterBuilding && hotbarSlot == currentSlot) score -= 2.5;
             else if (hotbarSlot >= 0) score -= 1.0;
 
@@ -3250,7 +3418,10 @@ public final class HumanPlacer {
         boolean waterPour = kind == ActionKind.PLACE_WATER;
         boolean lavaPour = kind == ActionKind.PLACE_LAVA;
         BlockPos bpOrigin = BlueprintManager.getOrigin();
-        double maxGeomReachSq = (BUILD_REACH + 0.9) * (BUILD_REACH + 0.9);
+        double plannedReach = (kind == ActionKind.BREAK_WRONG)
+                ? ReachCheck.getBreakReach(BUILD_REACH)
+                : ReachCheck.getPlaceReach(BUILD_REACH);
+        double maxGeomReachSq = (plannedReach + 0.9) * (plannedReach + 0.9);
         Vec3 targetCenter = Vec3.atCenterOf(targetPos);
 
         for (int dy = -5; dy <= 3; dy++) {
@@ -3400,11 +3571,13 @@ public final class HumanPlacer {
         VoxelShape shape = state.getShape(level, blockPos);
         AABB box = shape.isEmpty() ? new AABB(blockPos) : shape.bounds().move(blockPos);
 
+        double maxSelfReach = Math.min(ReachCheck.getPlaceReach(MAX_CLICK_REACH), ReachCheck.getBreakReach(MAX_CLICK_REACH));
         Vec3 center = box.getCenter();
-        if (eye.distanceToSqr(center) <= MAX_CLICK_REACH * MAX_CLICK_REACH) {
+        if (eye.distanceToSqr(center) <= maxSelfReach * maxSelfReach) {
             Vec3 end = center.add(center.subtract(eye).normalize().scale(0.25));
             BlockHitResult clip = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
             if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(blockPos)
+                    && ReachCheck.isPointWithinFaceReach(eye, clip.getLocation(), blockPos, state, level, clip.getDirection(), maxSelfReach)
                     && hasClearRayPastThinAndScaffoldObstacles(level, eye, clip.getLocation(), blockPos, false)) {
                 return new SupportHit(blockPos, clip.getDirection(), clip.getLocation(), false, false);
             }
@@ -3420,10 +3593,11 @@ public final class HumanPlacer {
                 new Vec3(cx, cy, box.minZ), new Vec3(cx, cy, box.maxZ)
         };
         for (Vec3 pt : facePoints) {
-            if (eye.distanceToSqr(pt) > MAX_CLICK_REACH * MAX_CLICK_REACH) continue;
+            if (eye.distanceToSqr(pt) > maxSelfReach * maxSelfReach) continue;
             Vec3 end = pt.add(pt.subtract(eye).normalize().scale(0.18));
             BlockHitResult clip = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
             if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(blockPos)
+                    && ReachCheck.isPointWithinFaceReach(eye, clip.getLocation(), blockPos, state, level, clip.getDirection(), maxSelfReach)
                     && hasClearRayPastThinAndScaffoldObstacles(level, eye, clip.getLocation(), blockPos, false)) {
                 return new SupportHit(blockPos, clip.getDirection(), clip.getLocation(), false, false);
             }
@@ -3464,27 +3638,30 @@ public final class HumanPlacer {
             boolean isVertFace = clickedFace == Direction.UP || clickedFace == Direction.DOWN;
             int attempts = isVertFace ? VERT_FACE_PTS.length : FLUID_HORIZ_HEIGHTS.length;
 
+            double maxPlaceReach = ReachCheck.getPlaceReach(MAX_CLICK_REACH);
             for (int attempt = 0; attempt < attempts; attempt++) {
                 float j = (attempt == 0) ? jitterAmount : 0.0f;
                 Vec3 aimPoint = isVertFace
                         ? computeVerticalFacePoint(supportPos, localBox, clickedFace, VERT_FACE_PTS[attempt][0], VERT_FACE_PTS[attempt][1], j)
                         : computeShapeFacePoint(supportPos, localBox, clickedFace, false, false, j, FLUID_HORIZ_HEIGHTS[attempt]);
-                if (aimPoint == null || testEye.distanceToSqr(aimPoint) > MAX_CLICK_REACH * MAX_CLICK_REACH) continue;
+                if (aimPoint == null || testEye.distanceToSqr(aimPoint) > maxPlaceReach * maxPlaceReach) continue;
 
                 Vec3 rayEnd = aimPoint.add(aimPoint.subtract(testEye).normalize().scale(0.36));
                 BlockHitResult clip = level.clip(new ClipContext(testEye, rayEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
                 if (clip.getType() == HitResult.Type.BLOCK
                         && clip.getBlockPos().equals(supportPos)
                         && clip.getDirection() == clickedFace
+                        && ReachCheck.isPointWithinFaceReach(testEye, clip.getLocation(), supportPos, supportState, level, clickedFace, maxPlaceReach)
                         && hasClearRayPastThinAndScaffoldObstacles(level, testEye, clip.getLocation(), supportPos, true)) {
                     if (sneak && checkScaffoldSneak) {
                         Vec3 sneakEye = eye.subtract(0, SCAFFOLD_SNEAK_EYE_DROP, 0);
-                        if (sneakEye.distanceToSqr(aimPoint) > MAX_CLICK_REACH * MAX_CLICK_REACH) continue;
+                        if (sneakEye.distanceToSqr(aimPoint) > maxPlaceReach * maxPlaceReach) continue;
                         Vec3 sneakEnd = aimPoint.add(aimPoint.subtract(sneakEye).normalize().scale(0.36));
                         BlockHitResult sneakClip = level.clip(new ClipContext(sneakEye, sneakEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
                         if (sneakClip.getType() != HitResult.Type.BLOCK
                                 || !sneakClip.getBlockPos().equals(supportPos)
                                 || sneakClip.getDirection() != clickedFace
+                                || !ReachCheck.isPointWithinFaceReach(sneakEye, sneakClip.getLocation(), supportPos, supportState, level, clickedFace, maxPlaceReach)
                                 || !hasClearRayPastThinAndScaffoldObstacles(level, sneakEye, sneakClip.getLocation(), supportPos, true)) {
                             continue;
                         }
@@ -3524,10 +3701,12 @@ public final class HumanPlacer {
                     innerY,
                     Mth.lerp(fracZ, box.minZ, box.maxZ)
             );
-            if (eye.distanceToSqr(aimPoint) > MAX_CLICK_REACH * MAX_CLICK_REACH) continue;
+            double maxPlaceReach = ReachCheck.getPlaceReach(MAX_CLICK_REACH);
+            if (eye.distanceToSqr(aimPoint) > maxPlaceReach * maxPlaceReach) continue;
             Vec3 rayEnd = aimPoint.add(aimPoint.subtract(eye).normalize().scale(0.25));
             BlockHitResult clip = level.clip(new ClipContext(eye, rayEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
             if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(slabPos) && clip.getDirection() == innerFace
+                    && ReachCheck.isPointWithinFaceReach(eye, clip.getLocation(), slabPos, actualSlab, level, innerFace, maxPlaceReach)
                     && hasClearRayPastThinAndScaffoldObstacles(level, eye, clip.getLocation(), slabPos, false)) {
                 return new SupportHit(slabPos, innerFace, clip.getLocation(), false, false);
             }
@@ -3635,7 +3814,8 @@ public final class HumanPlacer {
                         aimPoint = computeShapeFacePoint(supportPos, localBox, clickedFace, wantsTopHalf, wantsBottomHalf, j,
                                 HORIZ_FACE_PTS[attempt][0], HORIZ_FACE_PTS[attempt][1]);
                     }
-                    if (aimPoint == null || testEye.distanceToSqr(aimPoint) > MAX_CLICK_REACH * MAX_CLICK_REACH) continue;
+                    double maxPlaceReach = ReachCheck.getPlaceReach(MAX_CLICK_REACH);
+                    if (aimPoint == null || testEye.distanceToSqr(aimPoint) > maxPlaceReach * maxPlaceReach) continue;
 
                     if (!partnerChestMerge && !RedstonePlacementRules.matchesPlacementRule(
                             level, targetPos, supportState, expected, clickedFace, testEye, aimPoint)) {
@@ -3646,7 +3826,8 @@ public final class HumanPlacer {
                     BlockHitResult clip = level.clip(new ClipContext(testEye, rayEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
                     if (clip.getType() == HitResult.Type.BLOCK
                             && clip.getBlockPos().equals(supportPos)
-                            && clip.getDirection() == clickedFace) {
+                            && clip.getDirection() == clickedFace
+                            && ReachCheck.isPointWithinFaceReach(testEye, clip.getLocation(), supportPos, supportState, level, clickedFace, maxPlaceReach)) {
                         if (clickedFace.getAxis().isHorizontal()) {
                             double hitFracY = clip.getLocation().y - supportPos.getY();
                             if (wantsTopHalf && hitFracY <= 0.505) continue;
@@ -3657,7 +3838,7 @@ public final class HumanPlacer {
                         }
                         if (sneak && checkScaffoldSneak && !jumping) {
                             Vec3 sneakEye = baseEye.subtract(0, SCAFFOLD_SNEAK_EYE_DROP, 0);
-                            if (sneakEye.distanceToSqr(aimPoint) > MAX_CLICK_REACH * MAX_CLICK_REACH) continue;
+                            if (sneakEye.distanceToSqr(aimPoint) > maxPlaceReach * maxPlaceReach) continue;
                             if (!partnerChestMerge && !RedstonePlacementRules.matchesPlacementRule(
                                     level, targetPos, supportState, expected, clickedFace, sneakEye, aimPoint)) {
                                 continue;
@@ -3666,7 +3847,8 @@ public final class HumanPlacer {
                             BlockHitResult sneakClip = level.clip(new ClipContext(sneakEye, sneakEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
                             if (sneakClip.getType() != HitResult.Type.BLOCK
                                     || !sneakClip.getBlockPos().equals(supportPos)
-                                    || sneakClip.getDirection() != clickedFace) {
+                                    || sneakClip.getDirection() != clickedFace
+                                    || !ReachCheck.isPointWithinFaceReach(sneakEye, sneakClip.getLocation(), supportPos, supportState, level, clickedFace, maxPlaceReach)) {
                                 continue;
                             }
                             if (clickedFace.getAxis().isHorizontal()) {
@@ -3908,8 +4090,9 @@ public final class HumanPlacer {
             double ry = (face.getAxis() == Direction.Axis.Y) ? 0.0 : (RNG.nextBoolean() ? 1 : -1) * (0.62 + RNG.nextDouble() * 0.22);
             double rz = (face.getAxis() == Direction.Axis.Z) ? 0.0 : (RNG.nextBoolean() ? 1 : -1) * (0.62 + RNG.nextDouble() * 0.22);
             Vec3 cand = center.add(rx, ry, rz);
-            if (eye.distanceToSqr(cand) > BUILD_REACH * BUILD_REACH) continue;
-            Vec3 rayEnd = eye.add(cand.subtract(eye).normalize().scale(4.5));
+            double maxMissReach = ReachCheck.getPlaceReach(BUILD_REACH);
+            if (eye.distanceToSqr(cand) > maxMissReach * maxMissReach) continue;
+            Vec3 rayEnd = eye.add(cand.subtract(eye).normalize().scale(maxMissReach));
             HitResult hr = level.clip(new ClipContext(eye, rayEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
             if (hr.getType() == HitResult.Type.MISS) {
                 return cand;
@@ -4052,6 +4235,7 @@ public final class HumanPlacer {
         walkingToSpot = null;
         lastObservedPlayerPos = null;
         lastObservedTimeMs = 0L;
+        StaffSafetyGuard.reset();
         mc.gui.hud.setOverlayMessage(Component.literal(message), false);
     }
 }

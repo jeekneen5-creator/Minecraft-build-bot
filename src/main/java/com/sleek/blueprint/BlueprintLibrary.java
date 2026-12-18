@@ -44,8 +44,9 @@ public class BlueprintLibrary {
             stream.filter(Files::isRegularFile).forEach(path -> {
                 String fileName = path.getFileName().toString();
                 String lower = fileName.toLowerCase(Locale.ROOT);
-                if (lower.endsWith(".litematic") || lower.endsWith(".schem")) {
-                    String format = lower.endsWith(".litematic") ? "LITEMATIC" : "SCHEM";
+                if (lower.endsWith(".litematic") || lower.endsWith(".schem") || lower.endsWith(".nbt")) {
+                    String format = lower.endsWith(".litematic") ? "LITEMATIC"
+                            : (lower.endsWith(".schem") ? "SCHEM" : "NBT");
                     String cleanName = fileName.substring(0, fileName.lastIndexOf('.'));
                     long size = 0;
                     try {

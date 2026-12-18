@@ -1,6 +1,8 @@
 package com.sleek.human;
 
 import com.sleek.config.SleekConfig;
+import com.sleek.conformance.ClickArbiter;
+import com.sleek.conformance.StationaryGate;
 import com.sleek.survival.SurvivalSupplyManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -262,21 +264,31 @@ public final class XpBottleRepairController {
                 && RedstonePlacementRules.isInteractiveBlock(level.getBlockState(bhr.getBlockPos()));
         mc.options.keyShift.setDown(lookingAtInteractive);
 
-        HumanLookController.tick(player);
-        if (actionCooldown > 0) return;
+        if (actionCooldown > 0) {
+            HumanLookController.tick(player);
+            return;
+        }
 
         // Ensure gaze is genuinely pitched downward before throwing
         if (player.getXRot() < 62.0f) {
             aimDownAtFeet(player);
+            HumanLookController.tick(player);
             return;
         }
 
-        InteractionResult res = HumanPlacer.performLegitUseItemOn(mc, player, null, true, false);
+        if (!StationaryGate.isPlacementReady(player, false) || HumanLookController.hasPendingCounts()) {
+            HumanLookController.tick(player);
+            return;
+        }
+
+        InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                mc, player, null, true, false, ClickArbiter.Source.XP_REPAIR);
         if (res.consumesAction()) {
             bottlesLeftInBurst--;
             HumanRhythmEngine.recordAction(true);
-            HumanLookController.applyClickMicroRecoil(player);
             actionCooldown = HumanRhythmEngine.exGaussianTicks(3.2, 0.85, 1.2, 2, 7);
+        } else {
+            HumanLookController.tick(player);
         }
     }
 
@@ -292,6 +304,10 @@ public final class XpBottleRepairController {
             float slightYaw = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 14.0f;
             float slightPitch = Mth.clamp(player.getXRot() - (4.0f + RNG.nextFloat() * 10.0f), 48.0f, 82.0f);
             HumanLookController.steerSmooth(player, slightYaw, slightPitch, 4.0f, 4.5f);
+        } else if (phaseTicks == 16 && RNG.nextFloat() < 0.45f) {
+            float slightYaw = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 9.0f;
+            float slightPitch = Mth.clamp(player.getXRot() - (3.0f + RNG.nextFloat() * 8.0f), 32.0f, 74.0f);
+            HumanLookController.steerSmooth(player, slightYaw, slightPitch, 3.2f, 4.0f);
         }
 
         // Check if repaired early!
@@ -347,6 +363,7 @@ public final class XpBottleRepairController {
         phase = Phase.FINISH;
         phaseTicks = 0;
         finishTicks = HumanRhythmEngine.exGaussianTicks(5.2, 1.2, 1.8, 3, 11);
+        HumanRhythmEngine.recordRestTicks(finishTicks);
         liftYaw = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 14.0f;
         liftPitch = 6.0f + RNG.nextFloat() * 14.0f;
         HumanLookController.clear();
@@ -369,6 +386,6 @@ public final class XpBottleRepairController {
             offX = Math.copySign(0.14 + RNG.nextDouble() * 0.12, RNG.nextBoolean() ? 1.0 : -1.0);
         }
         Vec3 footTarget = new Vec3(player.getX() + offX, player.getY() + 0.02, player.getZ() + offZ);
-        HumanLookController.aimAt(footTarget);
+        HumanLookController.aimAt(footTarget, 0.38);
     }
 }

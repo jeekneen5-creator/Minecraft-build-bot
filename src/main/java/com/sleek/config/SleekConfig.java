@@ -50,6 +50,10 @@ public class SleekConfig {
     public boolean pauseOnManualInput = true; // Touch WASD = instant pause
     public boolean autoEat = true;
     public boolean pauseOnDamage = true;
+    public boolean pauseOnTeleport = true;         // Pause on server-forced teleports or sudden position nudges
+    public boolean pauseOnServerPrompt = true;     // Pause on DMs, mentions, titles, captcha/AFK/staff checks
+    public boolean pauseOnNearbyPlayer = false;    // Optional pause when another player enters radius
+    public double nearbyPlayerPauseRadius = 18.0;  // Radius (blocks) for pauseOnNearbyPlayer
     public boolean ignoreMinorFallDamage = true;  // Ignore tiny <=2 heart fall scrapes (always pause for mobs/players)
     public boolean waterBucketClutch = true;       // Planned safe ledge/roof descents using a water bucket
     public boolean emergencyWaterClutch = false;   // Unplanned mid-air emergency MLG reflex (off = more human)
@@ -87,14 +91,17 @@ public class SleekConfig {
         // Commit 6: ±180° Yaw Unwrap + Walk-Blend Continuity
         public boolean unwrapYawTurns = true;           // Continuous yaw unwrapping + per-tick speed cap + walk-blend tick
 
-        // Commit 7: Vanilla Brand & Plugin Channel Filter
-        public boolean spoofVanillaBrand = true;        // Force "vanilla" brand once in CONFIGURATION after login ack
-        public boolean filterRegisterChannels = true;   // Filter outbound minecraft:register & mod custom payloads
-        public List<String> registerChannelWhitelist = new ArrayList<>(); // Empty default = 0 plugin channels (vanilla)
+        // Commit 7: Brand & Plugin Channel Filter
+        // Default false = honest "fabric" brand (avoids vanilla-vs-Fabric probe contradiction on modern SMPs).
+        // When set to true, forces "vanilla" brand, drops non-whitelisted channels, AND suppresses all non-vanilla translation keys.
+        public boolean spoofVanillaBrand = false;
+        public boolean filterRegisterChannels = true;   // Drop sleek channels (or all non-whitelisted when spoofVanillaBrand=true)
+        public List<String> registerChannelWhitelist = new ArrayList<>(); // Empty default = 0 plugin channels when spoofing vanilla
 
-        // Commit 8: Sign & Anvil Translation Suppression (MC-265322)
-        public boolean suppressModTranslationsInProbes = true; // Suppress mod keys in Sign & Anvil paths; vanilla intact
-        public List<String> suppressedTranslationPrefixes = new ArrayList<>(List.of("key.sleek.", "sleek."));
+        // Commit 8: Sign, Anvil & Book Translation Suppression (MC-265322)
+        public boolean suppressModTranslationsInProbes = true; // Suppress mod keys in Sign/Anvil/Book probe paths
+        public boolean suppressAllNonVanillaTranslationsInProbes = true; // When spoofVanillaBrand=true, hide ALL mod/Fabric keys
+        public List<String> suppressedTranslationPrefixes = new ArrayList<>(List.of("key.sleek.", "sleek.", "key.category.sleek."));
 
         // Commit 9: Scaffold Pacing
         public boolean throttleScaffoldCadence = true;  // Pace tower/bridge/temp clicks to human survival intervals
@@ -109,7 +116,9 @@ public class SleekConfig {
             this.maxBreakReach = Math.clamp(Double.isFinite(this.maxBreakReach) ? this.maxBreakReach : 3.0, 2.5, 4.5);
             if (this.registerChannelWhitelist == null) this.registerChannelWhitelist = new ArrayList<>();
             if (this.suppressedTranslationPrefixes == null) {
-                this.suppressedTranslationPrefixes = new ArrayList<>(List.of("key.sleek.", "sleek."));
+                this.suppressedTranslationPrefixes = new ArrayList<>(List.of("key.sleek.", "sleek.", "key.category.sleek."));
+            } else if (!this.suppressedTranslationPrefixes.contains("key.category.sleek.")) {
+                this.suppressedTranslationPrefixes.add("key.category.sleek.");
             }
             this.minScaffoldClickDelayTicks = Math.clamp(this.minScaffoldClickDelayTicks, 2, 40);
             this.maxScaffoldClickDelayTicks = Math.clamp(this.maxScaffoldClickDelayTicks, this.minScaffoldClickDelayTicks, 60);
@@ -144,6 +153,7 @@ public class SleekConfig {
         this.restockThreshold = Math.clamp(Float.isFinite(this.restockThreshold) ? this.restockThreshold : 0.20f, 0.05f, 0.50f);
         this.xpRepairThreshold = Math.clamp(Float.isFinite(this.xpRepairThreshold) ? this.xpRepairThreshold : 0.22f, 0.08f, 0.65f);
         this.minHealthHearts = Math.clamp(Float.isFinite(this.minHealthHearts) ? this.minHealthHearts : 6.0f, 2.0f, 9.5f);
+        this.nearbyPlayerPauseRadius = Math.clamp(Double.isFinite(this.nearbyPlayerPauseRadius) ? this.nearbyPlayerPauseRadius : 18.0, 4.0, 64.0);
         if (this.preset == null || this.preset.isBlank()) this.preset = "Hyper-Realistic";
         if (this.vanillaParity == null) this.vanillaParity = new VanillaParityConfig();
         this.vanillaParity.clamp();

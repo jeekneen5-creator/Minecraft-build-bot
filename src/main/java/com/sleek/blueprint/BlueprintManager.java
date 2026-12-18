@@ -1210,6 +1210,22 @@ public final class BlueprintManager {
                 }
             }
 
+            // Architectural & redstone topological phasing: structural skeleton -> shapes -> conductors -> mechanisms -> fragile/triggers
+            int buildPhase = RedstonePlacementRules.getBuildPhasePriority(st);
+            if (buildPhase == 0) {
+                bias -= 1.8;
+                // Load-bearing structural pillars / columns (blocks supporting upper structure) go in early
+                if (worldMap.containsKey(pos.above()) && worldMap.containsKey(pos.below())) {
+                    bias -= 1.4;
+                }
+            } else if (buildPhase == 2) {
+                bias += 1.6;
+            } else if (buildPhase == 3) {
+                bias += 2.8;
+            } else if (buildPhase == 4) {
+                bias += 4.2;
+            }
+
             if (dependedUpon.contains(pos)) bias -= 3.2;
             if (RedstonePlacementRules.isFragileOrDependent(st)) bias += 1.4;
             if (RedstonePlacementRules.requiresSideOrCeilingFaceForLook(st)) bias += 1.5;

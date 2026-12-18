@@ -63,6 +63,7 @@ public final class ProtocolTrace {
         }
         PENDING_SEQ_POS.clear();
         UNCONFIRMED_SUPPORT_EXPIRES.clear();
+        StaffSafetyGuard.reset();
     }
 
     public static boolean isUnconfirmedSupport(BlockPos supportPos) {
@@ -86,6 +87,7 @@ public final class ProtocolTrace {
                 BlockPos placedCandidate = hr.getBlockPos().relative(hr.getDirection()).immutable();
                 PENDING_SEQ_POS.put(use.sequence(), placedCandidate);
                 UNCONFIRMED_SUPPORT_EXPIRES.put(placedCandidate, tick + 20L);
+                StaffSafetyGuard.recordOwnPlacedPos(placedCandidate);
             }
         }
 
@@ -123,6 +125,8 @@ public final class ProtocolTrace {
         } else if (packet instanceof ClientboundLoginDisconnectPacket ldc) {
             onDisconnect("ClientboundLoginDisconnect: " + ldc.toString());
         }
+
+        StaffSafetyGuard.onInboundPacket(packet);
 
         SleekConfig.VanillaParityConfig vp = SleekConfig.get().vanillaParity;
         if (!vp.traceMode) return;
