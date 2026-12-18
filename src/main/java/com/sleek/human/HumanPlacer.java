@@ -394,6 +394,7 @@ public final class HumanPlacer {
         HumanNavigator.stop(mc);
         ScaffoldController.reset(mc);
         WaterClutchController.stop(mc);
+        EnderPearlEscapeController.stop(mc);
         SurvivalSupplyManager.stop(mc);
         XpBottleRepairController.reset(mc);
         statusText = "IDLE";
@@ -587,6 +588,7 @@ public final class HumanPlacer {
     public static String getStatusText() {
         if (SleekClient.isPaused()) return "PAUSED";
         if (WaterClutchController.isBusy()) return WaterClutchController.getStatusText();
+        if (EnderPearlEscapeController.isBusy()) return EnderPearlEscapeController.getStatusText();
         if (XpBottleRepairController.isActive()) return XpBottleRepairController.getStatusText();
         if (SurvivalSupplyManager.isBusy()) return SurvivalSupplyManager.getStatusText();
         if (ScaffoldController.isBusy()) return ScaffoldController.getStatusText();
@@ -678,6 +680,7 @@ public final class HumanPlacer {
         sessionBuildTicks++;
         ScaffoldController.tickClock();
         WaterClutchController.tickClock();
+        EnderPearlEscapeController.tickClock();
 
         // Always halt cleanly on death/dying regardless of pauseOnDamage config
         if (!player.isAlive() || player.getHealth() <= 0.0f) {
@@ -691,6 +694,7 @@ public final class HumanPlacer {
             HumanNavigator.stop(mc);
             ScaffoldController.pause(mc);
             WaterClutchController.stop(mc);
+            EnderPearlEscapeController.stop(mc);
             SurvivalSupplyManager.stop(mc);
             XpBottleRepairController.reset(mc);
             walkingForTarget = null;
@@ -784,7 +788,8 @@ public final class HumanPlacer {
         Vec3 livePos = player.position();
         long nowMs = System.currentTimeMillis();
         int curPlayerId = player.getId();
-        if (cfg.pauseOnTeleport && lastObservedPlayerPos != null && lastObservedPlayerId == curPlayerId) {
+        if (cfg.pauseOnTeleport && !EnderPearlEscapeController.isExpectedPearlWindowActive()
+                && lastObservedPlayerPos != null && lastObservedPlayerId == curPlayerId) {
             long dtMs = Math.max(50L, nowMs - lastObservedTimeMs);
             double dtTicks = Math.min(20.0, dtMs / 50.0);
             double dx = livePos.x - lastObservedPlayerPos.x;
@@ -900,10 +905,18 @@ public final class HumanPlacer {
                             && hp >= cfg.minHealthHearts * 2.0f + 1.0f
                             && (localTick - lastIgnoredFallTick) > 160L;
 
-                    if (isMinorIsolatedFall) {
-                        lastIgnoredFallTick = localTick;
-                        SleekClient.debugLog("[Sleek] Ignored minor fall scrape (-{} HP, now {} HP)",
-                                String.format(Locale.US, "%.1f", lostHp), String.format(Locale.US, "%.1f", hp));
+                    boolean isExpectedPearlHit = EnderPearlEscapeController.tryConsumeExpectedPearlDamage(
+                            lostHp, hp, attackerHit);
+
+                    if (isMinorIsolatedFall || isExpectedPearlHit) {
+                        if (isMinorIsolatedFall) {
+                            lastIgnoredFallTick = localTick;
+                            SleekClient.debugLog("[Sleek] Ignored minor fall scrape (-{} HP, now {} HP)",
+                                    String.format(Locale.US, "%.1f", lostHp), String.format(Locale.US, "%.1f", hp));
+                        } else {
+                            SleekClient.debugLog("[Sleek] Ignored own Ender Pearl landing damage (-{} HP, now {} HP)",
+                                    String.format(Locale.US, "%.1f", lostHp), String.format(Locale.US, "%.1f", hp));
+                        }
                         if (HumanNavigator.isMoving()) {
                             HumanNavigator.softReset(mc);
                             walkingForTarget = null;
@@ -989,6 +1002,20 @@ public final class HumanPlacer {
         if (SurvivalSupplyManager.isBusy()) {
             statusText = SurvivalSupplyManager.getStatusText();
             SurvivalSupplyManager.tick(mc);
+            return;
+        }
+
+        if (EnderPearlEscapeController.isBusy()) {
+            if (activeAction != null) clearActiveAim(mc);
+            if (ScaffoldController.hasActiveTower() || ScaffoldController.isBusy()) {
+                ScaffoldController.reset(mc);
+            }
+            walkingForTarget = null;
+            walkingToSpot = null;
+            justArrivedForTarget = null;
+            EnderPearlEscapeController.tick(mc);
+            statusText = EnderPearlEscapeController.getStatusText();
+            invalidateReachableCache();
             return;
         }
 
@@ -1997,6 +2024,13 @@ public final class HumanPlacer {
                     statusText = ScaffoldController.getStatusText();
                     return;
                 }
+                if (EnderPearlEscapeController.tryPlanEscape(mc, player, level, playerReachable, reachableComplete, BlueprintManager.getOrigin())) {
+                    ScaffoldController.clearCleanupBlacklist();
+                    statusText = EnderPearlEscapeController.isBusy()
+                            ? EnderPearlEscapeController.getStatusText()
+                            : SurvivalSupplyManager.getStatusText();
+                    return;
+                }
                 SleekClient.debugLog("[Sleek] Final scaffolding cleanup complete ({} unreachable scaffolding left)",
                         ScaffoldController.getPlacedTowerBases().size());
             }
@@ -2298,6 +2332,18 @@ public final class HumanPlacer {
             return;
         }
 
+        // Last resort: if completely trapped with no walkable, scaffolding, water-descent, or restock path out,
+        // use an inventory Ender Pearl to escape to open ground!
+        BlockPos pearlFocus = !highTargets.isEmpty()
+                ? highTargets.getFirst().worldPos()
+                : (!floatingTargets.isEmpty() ? floatingTargets.getFirst().worldPos() : BlueprintManager.getOrigin());
+        if (EnderPearlEscapeController.tryPlanEscape(mc, player, level, playerReachable, reachableComplete, pearlFocus)) {
+            statusText = EnderPearlEscapeController.isBusy()
+                    ? EnderPearlEscapeController.getStatusText()
+                    : SurvivalSupplyManager.getStatusText();
+            return;
+        }
+
         skippedUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
         badVantageUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
 
@@ -2345,6 +2391,7 @@ public final class HumanPlacer {
         HumanNavigator.softReset(mc);
         ScaffoldController.clearAllStallBlacklists();
         WaterClutchController.clearBlacklists();
+        EnderPearlEscapeController.clearBlacklists();
         BlueprintManager.markStatsDirty();
         MaterialTracker.invalidateCache();
         statusText = "RECALCULATING...";
@@ -4414,6 +4461,7 @@ public final class HumanPlacer {
         HumanNavigator.stop(mc);
         ScaffoldController.pause(mc);
         WaterClutchController.stop(mc);
+        EnderPearlEscapeController.stop(mc);
         SurvivalSupplyManager.stop(mc);
         walkingForTarget = null;
         walkingToSpot = null;

@@ -1138,6 +1138,8 @@ public class SleekDashboardScreen extends Screen {
                         () -> cfg.waterBucketClutch, v -> cfg.waterBucketClutch = v),
                 new ToggleRow("emerg_clutch", "Emergency MLG Clutch", "Auto-reflex water clutch on unplanned falls (off = human)",
                         () -> cfg.emergencyWaterClutch, v -> cfg.emergencyWaterClutch = v),
+                new ToggleRow("pearl_escape", "Ender Pearl Escape", "Throw an inventory Ender Pearl when trapped with no way out",
+                        () -> cfg.enderPearlEscape, v -> cfg.enderPearlEscape = v),
                 new ToggleRow("hud", "Show Minimal Corner HUD", "Display Sleek status pill while playing",
                         () -> cfg.showHud, v -> cfg.showHud = v),
                 new ToggleRow("next_block", "Next Block Target Pill", "Show next target block underneath top HUD bar",

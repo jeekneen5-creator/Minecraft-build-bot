@@ -57,6 +57,7 @@ public class SleekConfig {
     public boolean ignoreMinorFallDamage = true;  // Ignore tiny <=2 heart fall scrapes (always pause for mobs/players)
     public boolean waterBucketClutch = true;       // Planned safe ledge/roof descents using a water bucket
     public boolean emergencyWaterClutch = false;   // Unplanned mid-air emergency MLG reflex (off = more human)
+    public boolean enderPearlEscape = true;        // Last-resort Ender Pearl escape when trapped with no other way out
     public float minHealthHearts = 6.0f;           // Pause if health drops below 6 hearts
     public boolean showHud = true;
     public boolean showBlockRequirementsHud = false; // Step-by-step on-screen HUD tab for chest material requirements

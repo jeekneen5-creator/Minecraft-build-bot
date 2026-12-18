@@ -16,6 +16,7 @@ import com.sleek.conformance.StaffSafetyGuard;
 import com.sleek.conformance.StationaryGate;
 import com.sleek.conformance.TranslationProbeGuard;
 import com.sleek.human.AutoDigController;
+import com.sleek.human.EnderPearlEscapeController;
 import com.sleek.human.HumanLookController;
 import com.sleek.human.HumanPlacer;
 import com.sleek.human.XpBottleRepairController;
@@ -73,6 +74,7 @@ public class SleekClient implements ClientModInitializer {
             }
             HumanPlacer.stop();
             AutoDigController.stop();
+            EnderPearlEscapeController.resetAll(client);
             XpBottleRepairController.reset(client);
             XpBottleRepairController.clearHistory();
             HumanLookController.resetAll();
@@ -137,7 +139,8 @@ public class SleekClient implements ClientModInitializer {
             if (client.player != null && !client.isPaused()) {
                 boolean flushed = HumanLookController.flushPendingFrameStep(client.player);
                 if ((flushed || HumanPlacer.isSessionActive() || AutoDigController.isSessionActive()
-                        || XpBottleRepairController.isActive()) && client.level != null) {
+                        || XpBottleRepairController.isActive()
+                        || EnderPearlEscapeController.isBusy()) && client.level != null) {
                     refreshCrosshairHitResult(client);
                 }
                 StationaryGate.tick(client.player);
@@ -162,6 +165,7 @@ public class SleekClient implements ClientModInitializer {
                     StationaryGate.reset();
                     StaffSafetyGuard.reset();
                     ScaffoldController.clearPlacedHistory();
+                    EnderPearlEscapeController.resetAll(client);
                     XpBottleRepairController.reset(client);
                     boolean wasActive = HumanPlacer.isSessionActive() || AutoDigController.isSessionActive();
                     if (wasActive) {

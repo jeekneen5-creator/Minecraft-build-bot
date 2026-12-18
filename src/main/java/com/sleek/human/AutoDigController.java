@@ -190,6 +190,7 @@ public final class AutoDigController {
         HumanPlacer.releaseAttackKey(mc);
         HumanNavigator.stop(mc);
         HumanLookController.clear();
+        EnderPearlEscapeController.stop(mc);
         XpBottleRepairController.reset(mc);
     }
 
@@ -198,6 +199,7 @@ public final class AutoDigController {
         HumanPlacer.releaseAttackKey(mc);
         HumanNavigator.stop(mc);
         HumanLookController.clear();
+        EnderPearlEscapeController.stop(mc);
         XpBottleRepairController.reset(mc);
         activeTarget = null;
         isBreakingActive = false;
@@ -214,6 +216,7 @@ public final class AutoDigController {
     public static void tick(Minecraft mc) {
         localTick++;
         XpBottleRepairController.tickClock();
+        EnderPearlEscapeController.tickClock();
         if (!running) return;
 
         if (mc == null || mc.player == null || mc.level == null || !BlueprintManager.hasPlacement()) {
@@ -231,6 +234,7 @@ public final class AutoDigController {
                 HumanPlacer.releaseAttackKey(mc);
                 HumanNavigator.stop(mc);
                 HumanLookController.clear();
+                EnderPearlEscapeController.stop(mc);
                 XpBottleRepairController.reset(mc);
                 activeTarget = null;
                 isBreakingActive = false;
@@ -250,9 +254,14 @@ public final class AutoDigController {
         float hp = player.getHealth();
         if (cfg.pauseOnDamage && lastKnownHealth > 0f && hp < lastKnownHealth - 0.1f) {
             float dmg = lastKnownHealth - hp;
-            boolean minorFall = cfg.ignoreMinorFallDamage && dmg <= 4.0f && player.getLastDamageSource() != null
-                    && "fall".equals(player.getLastDamageSource().getMsgId());
-            if (!minorFall) {
+            var dmgSrc = player.getLastDamageSource();
+            boolean hasAttacker = (dmgSrc != null && (dmgSrc.getEntity() != null || dmgSrc.getDirectEntity() != null))
+                    || player.getLastHurtByPlayer() != null
+                    || player.getLastHurtByMob() != null;
+            boolean minorFall = cfg.ignoreMinorFallDamage && !hasAttacker && dmg <= 4.0f && dmgSrc != null
+                    && "fall".equals(dmgSrc.getMsgId());
+            boolean expectedPearlHit = EnderPearlEscapeController.tryConsumeExpectedPearlDamage(dmg, hp, hasAttacker);
+            if (!minorFall && !expectedPearlHit) {
                 lastKnownHealth = hp;
                 pauseDigWithNotice(mc, "§c[Sleek] Digger paused — damage taken!");
                 return;
@@ -310,7 +319,8 @@ public final class AutoDigController {
         Vec3 currentPos = player.position();
         int playerId = player.getId();
         long nowMs = System.currentTimeMillis();
-        if (cfg.pauseOnTeleport && lastObservedPlayerPos != null && lastObservedPlayerId == playerId) {
+        if (cfg.pauseOnTeleport && !EnderPearlEscapeController.isExpectedPearlWindowActive()
+                && lastObservedPlayerPos != null && lastObservedPlayerId == playerId) {
             double dtTicks = Math.max(1.0, (nowMs - lastObservedTimeMs) / 50.0);
             double horizJump = Math.hypot(currentPos.x - lastObservedPlayerPos.x, currentPos.z - lastObservedPlayerPos.z);
             double vertDelta = currentPos.y - lastObservedPlayerPos.y;
@@ -339,6 +349,16 @@ public final class AutoDigController {
             sweepCarryAttack = false;
             SurvivalSupplyManager.tick(mc);
             statusText = SurvivalSupplyManager.getStatusText();
+            return;
+        }
+
+        // Handle active Ender Pearl unstuck escape
+        if (EnderPearlEscapeController.isBusy()) {
+            HumanPlacer.releaseAttackKey(mc);
+            isBreakingActive = false;
+            sweepCarryAttack = false;
+            EnderPearlEscapeController.tick(mc);
+            statusText = EnderPearlEscapeController.getStatusText();
             return;
         }
 
@@ -534,6 +554,14 @@ public final class AutoDigController {
             } else {
                 mc.gui.hud.setOverlayMessage(Component.literal("§a[Sleek] Underground area cleared!"), false);
             }
+            return;
+        }
+
+        // Last-resort Ender Pearl escape if trapped in a pit with remaining excavation work
+        if (EnderPearlEscapeController.tryPlanEscape(mc, player, level, null, false, BlueprintManager.getOrigin())) {
+            statusText = EnderPearlEscapeController.isBusy()
+                    ? EnderPearlEscapeController.getStatusText()
+                    : SurvivalSupplyManager.getStatusText();
             return;
         }
 

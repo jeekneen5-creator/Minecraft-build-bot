@@ -3566,6 +3566,7 @@ public final class SurvivalSupplyManager {
         boolean needsWater = mc != null && mc.level != null && BlueprintManager.hasRemainingWaterWork(mc.level);
         boolean needsLava = mc != null && mc.level != null && BlueprintManager.hasRemainingLavaWork(mc.level);
         if (stack.is(Items.WATER_BUCKET) && (SleekConfig.get().waterBucketClutch || needsWater)) return true;
+        if (stack.is(Items.ENDER_PEARL) && SleekConfig.get().enderPearlEscape) return true;
         if (stack.is(Items.LAVA_BUCKET) && needsLava) return true;
         if (stack.is(Items.BUCKET) && (needsWater || needsLava)) return true;
         return isToolOrWeaponGear(stack);

@@ -32,6 +32,7 @@ public final class StaffSafetyGuard {
     private static final AtomicReference<String> pendingObstructionNotice = new AtomicReference<>(null);
     private static final ConcurrentHashMap<BlockPos, Long> ownRecentPlacedUntilMs = new ConcurrentHashMap<>();
     private static volatile long lastWorldJoinOrSessionResetMs = 0L;
+    private static volatile long expectedPearlTeleportUntilMs = 0L;
 
     private static final String[] PROMPT_KEYWORDS = {
             "captcha", "verify", "verification", "afk check", "macro check", "bot check",
@@ -53,6 +54,11 @@ public final class StaffSafetyGuard {
         pendingObstructionNotice.set(null);
         ownRecentPlacedUntilMs.clear();
         lastWorldJoinOrSessionResetMs = System.currentTimeMillis();
+        expectedPearlTeleportUntilMs = 0L;
+    }
+
+    public static void allowExpectedPearlTeleport(long durationMs) {
+        expectedPearlTeleportUntilMs = System.currentTimeMillis() + Math.max(0L, durationMs);
     }
 
     public static void recordOwnPlacedPos(BlockPos pos) {
@@ -93,6 +99,10 @@ public final class StaffSafetyGuard {
 
         // 1. Server-forced teleport / position sync (catches even 1–12 block moderator teleports & nudges!)
         if (cfg.pauseOnTeleport && simple.contains("PlayerPosition")) {
+            if (now <= expectedPearlTeleportUntilMs) {
+                expectedPearlTeleportUntilMs = 0L;
+                return;
+            }
             pendingTeleportNotice.compareAndSet(null,
                     "§e[Sleek] Paused — server teleport / position sync detected!");
             return;
