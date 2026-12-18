@@ -1,7 +1,10 @@
 package com.sleek.ui;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.sounds.SoundEvents;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -62,6 +65,26 @@ public final class SleekTheme {
     public static float easeInOutSine(float t) {
         float c = Math.clamp(t, 0f, 1f);
         return (float) (-(Math.cos(Math.PI * c) - 1.0) * 0.5);
+    }
+
+    public static float easeInOutCubic(float t) {
+        float c = Math.clamp(t, 0f, 1f);
+        if (c < 0.5f) {
+            return 4f * c * c * c;
+        }
+        float inv = -2f * c + 2f;
+        return 1f - (inv * inv * inv) * 0.5f;
+    }
+
+    /**
+     * Plays a crisp vanilla Minecraft UI click sound at the given pitch (safe no-op if unavailable).
+     */
+    public static void playClickSound(Minecraft mc, float pitch) {
+        if (mc == null) return;
+        try {
+            mc.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, pitch));
+        } catch (Throwable ignored) {
+        }
     }
 
     /**

@@ -44,6 +44,10 @@ public class SleekDashboardScreen extends Screen {
                              Supplier<Float> getter, Consumer<Float> setter,
                              java.util.function.Function<Float, String> formatter) {}
 
+    private static final String BRAND_WORD = "SLEEK";
+    private static final float[] TYPE_CLICK_PITCHES = {0.95f, 1.04f, 1.13f, 1.22f, 1.32f};
+    private static boolean bootSplashPlayedThisLaunch = false;
+
     private final Screen parent;
     private Tab activeTab = Tab.BLUEPRINTS;
 
@@ -53,6 +57,12 @@ public class SleekDashboardScreen extends Screen {
     private float tabTransition = 1f;
     private float sidebarIndicatorY = -1f;
     private float displayBuildProgress = 0f;
+
+    private boolean playingBootSplash = false;
+    private float bootTime = 0f;
+    private int bootTypedLetters = 0;
+    private boolean bootPlayedDockSound = false;
+    private float currentUiAlpha = 1f;
 
     private final Map<String, Float> toggleAnim = new HashMap<>();
     private final Map<String, Float> hoverAnim = new HashMap<>();
@@ -80,6 +90,14 @@ public class SleekDashboardScreen extends Screen {
         super(Component.literal("Sleek Client"));
         this.parent = parent;
         this.displayBuildProgress = BlueprintManager.getProgress();
+        if (!bootSplashPlayedThisLaunch) {
+            bootSplashPlayedThisLaunch = true;
+            this.playingBootSplash = true;
+            this.bootTime = 0f;
+            this.bootTypedLetters = 0;
+            this.bootPlayedDockSound = false;
+            this.currentUiAlpha = 0f;
+        }
         BlueprintLibrary.refresh();
     }
 
@@ -100,6 +118,7 @@ public class SleekDashboardScreen extends Screen {
         if (target == activeTab) return;
         activeTab = target;
         tabTransition = 0f;
+        SleekTheme.playClickSound(this.minecraft, 1.08f);
     }
 
     private float updateHover(String key, boolean hovered, float dt) {
@@ -121,7 +140,7 @@ public class SleekDashboardScreen extends Screen {
         lastFrameNanos = now;
 
         animTime += dt;
-        openProgress = Math.min(1f, openProgress + dt * 5.2f);
+        openProgress = Math.min(1f, openProgress + dt * (playingBootSplash ? 4.8f : 5.2f));
         tabTransition = Math.min(1f, tabTransition + dt * 6.0f);
         float easedOpen = SleekTheme.easeOutQuint(openProgress);
         float tabEase = SleekTheme.easeOutQuint(tabTransition);
@@ -139,7 +158,7 @@ public class SleekDashboardScreen extends Screen {
         int slideOffset = Math.round((1f - easedOpen) * 14f);
         winY = (this.height - winH) / 2 + slideOffset;
 
-        // Soft floating shadow + deep obsidian glass window
+        // Soft floating shadow + deep obsidian glass window (starts blank during boot splash)
         SleekTheme.drawShadow(g, winX, winY, winW, winH, 8, 4, easedOpen);
         SleekTheme.fillRoundedVerticalGradient(g, winX, winY, winW, winH, 8,
                 SleekTheme.withAlpha(SleekTheme.WINDOW_BG_TOP, easedOpen),
@@ -148,32 +167,130 @@ public class SleekDashboardScreen extends Screen {
         SleekTheme.drawShimmerBar(g, winX + 12, winY, winW - 24, 2,
                 SleekTheme.ACCENT_CYAN, SleekTheme.ACCENT_INDIGO, animTime, easedOpen);
 
-        drawSidebar(g, mouseX, mouseY, dt, easedOpen);
+        // Compute UI fade-in alpha (0 while blank & typing, fades in as SLEEK docks top-left)
+        float uiAlpha = easedOpen;
+        if (playingBootSplash) {
+            bootTime += dt;
+            float fadeStart = 1.72f;
+            float fadeDuration = 0.62f;
+            float fadeRaw = Math.clamp((bootTime - fadeStart) / fadeDuration, 0f, 1f);
+            uiAlpha = easedOpen * SleekTheme.easeOutCubic(fadeRaw);
+            if (bootTime >= fadeStart + fadeDuration + 0.05f) {
+                playingBootSplash = false;
+                uiAlpha = easedOpen;
+            }
+        }
+        currentUiAlpha = uiAlpha;
 
-        int contentX = winX + SIDEBAR_W + 14;
-        int contentY = winY + 14;
-        int contentW = winW - SIDEBAR_W - 28;
-        int contentH = winH - 28;
+        if (uiAlpha > 0.015f) {
+            drawSidebar(g, mouseX, mouseY, dt, uiAlpha, !playingBootSplash);
 
-        drawHeader(g, contentX, contentY, contentW, mouseX, mouseY, dt, easedOpen, tabEase);
+            int contentX = winX + SIDEBAR_W + 14;
+            int contentY = winY + 14;
+            int contentW = winW - SIDEBAR_W - 28;
+            int contentH = winH - 28;
 
-        int bodyY = contentY + 38;
-        int bodyH = contentH - 38;
-        int tabOffsetY = Math.round((1f - tabEase) * 8f);
-        float bodyAlpha = easedOpen * SleekTheme.easeOutCubic(Math.min(1f, tabTransition * 1.35f));
+            drawHeader(g, contentX, contentY, contentW, mouseX, mouseY, dt, uiAlpha, tabEase);
 
-        switch (activeTab) {
-            case BLUEPRINTS -> drawBlueprintsTab(g, contentX, bodyY + tabOffsetY, contentW, bodyH, mouseX, mouseY, dt, bodyAlpha);
-            case HUMANIZER  -> drawHumanizerTab(g, contentX, bodyY + tabOffsetY, contentW, bodyH, mouseX, mouseY, dt, bodyAlpha);
-            case SURVIVAL   -> drawSurvivalTab(g, contentX, bodyY + tabOffsetY, contentW, bodyH, mouseX, mouseY, dt, bodyAlpha);
-            case SAFETY     -> drawSafetyTab(g, contentX, bodyY + tabOffsetY, contentW, bodyH, mouseX, mouseY, dt, bodyAlpha);
-            case MATERIALS  -> MaterialsPanel.render(g, this.font, contentX, bodyY + tabOffsetY, contentW, bodyH,
-                    mouseX, mouseY, dt, bodyAlpha,
-                    (cx, cy, cw, ch, action) -> clickZones.add(new ClickZone(cx, cy, cw, ch, action)));
+            int bodyY = contentY + 38;
+            int bodyH = contentH - 38;
+            int tabOffsetY = Math.round((1f - tabEase) * 8f);
+            float bodyAlpha = uiAlpha * SleekTheme.easeOutCubic(Math.min(1f, tabTransition * 1.35f));
+
+            switch (activeTab) {
+                case BLUEPRINTS -> drawBlueprintsTab(g, contentX, bodyY + tabOffsetY, contentW, bodyH, mouseX, mouseY, dt, bodyAlpha);
+                case HUMANIZER  -> drawHumanizerTab(g, contentX, bodyY + tabOffsetY, contentW, bodyH, mouseX, mouseY, dt, bodyAlpha);
+                case SURVIVAL   -> drawSurvivalTab(g, contentX, bodyY + tabOffsetY, contentW, bodyH, mouseX, mouseY, dt, bodyAlpha);
+                case SAFETY     -> drawSafetyTab(g, contentX, bodyY + tabOffsetY, contentW, bodyH, mouseX, mouseY, dt, bodyAlpha);
+                case MATERIALS  -> MaterialsPanel.render(g, this.font, contentX, bodyY + tabOffsetY, contentW, bodyH,
+                        mouseX, mouseY, dt, bodyAlpha,
+                        (cx, cy, cw, ch, action) -> clickZones.add(new ClickZone(cx, cy, cw, ch, action)));
+            }
+        }
+
+        if (playingBootSplash) {
+            drawBootSplashWord(g, easedOpen);
         }
     }
 
-    private void drawSidebar(GuiGraphicsExtractor g, int mouseX, int mouseY, float dt, float alpha) {
+    /**
+     * Renders the launch-once blank-UI splash: types "SLEEK" center-screen with Minecraft UI click sounds,
+     * then slowly glides and shrinks it into the exact top-left sidebar position as the rest of the UI fades in.
+     */
+    private void drawBootSplashWord(GuiGraphicsExtractor g, float windowAlpha) {
+        final float typeStart = 0.24f;
+        final float letterStep = 0.125f;
+        final float moveStart = 1.12f;
+        final float moveDuration = 0.86f;
+
+        // Reveal letters one by one with ascending Minecraft UI click sounds
+        int targetLetters = 0;
+        if (bootTime >= typeStart) {
+            targetLetters = Math.min(BRAND_WORD.length(), 1 + (int) ((bootTime - typeStart) / letterStep));
+        }
+        while (bootTypedLetters < targetLetters) {
+            float pitch = TYPE_CLICK_PITCHES[Math.min(bootTypedLetters, TYPE_CLICK_PITCHES.length - 1)];
+            SleekTheme.playClickSound(this.minecraft, pitch);
+            bootTypedLetters++;
+        }
+
+        if (bootTypedLetters <= 0) return;
+
+        String visible = BRAND_WORD.substring(0, bootTypedLetters);
+        float moveRaw = Math.clamp((bootTime - moveStart) / moveDuration, 0f, 1f);
+        float moveEase = SleekTheme.easeInOutCubic(moveRaw);
+
+        if (moveRaw >= 0.96f && !bootPlayedDockSound) {
+            bootPlayedDockSound = true;
+            SleekTheme.playClickSound(this.minecraft, 0.84f);
+        }
+
+        float startScale = 3.2f;
+        float fullWordW = this.font.width(BRAND_WORD);
+        float wordH = 8f;
+
+        float startX = winX + (winW - fullWordW * startScale) * 0.5f;
+        float startY = winY + (winH - wordH * startScale) * 0.5f;
+
+        // Exact top-left target pixel of "SLEEK" in drawSidebar (bx + 12, by + 1)
+        float targetX = winX + 26f;
+        float targetY = winY + 16f;
+
+        float curScale = startScale + (1.0f - startScale) * moveEase;
+        float curX = startX + (targetX - startX) * moveEase;
+        float curY = startY + (targetY - startY) * moveEase;
+
+        // Soft ambient cyan halo behind the large centered word that fades out as it glides to top-left
+        float glowFade = (1f - moveEase) * windowAlpha * Math.min(1f, bootTypedLetters / 2f);
+        if (glowFade > 0.02f) {
+            int gw = Math.round(fullWordW * curScale + 44f);
+            int gh = Math.round(wordH * curScale + 26f);
+            int gx = Math.round(curX + (fullWordW * curScale - gw) * 0.5f);
+            int gy = Math.round(curY + (wordH * curScale - gh) * 0.5f);
+            SleekTheme.fillRounded(g, gx, gy, gw, gh, 14,
+                    SleekTheme.setAlpha(SleekTheme.ACCENT_CYAN, Math.round(24f * glowFade)));
+        }
+
+        // Blinking cyan typewriter cursor that fades out smoothly before movement begins
+        float cursorFade = 1f - Math.clamp((bootTime - (moveStart - 0.16f)) / 0.16f, 0f, 1f);
+        float cursorBlink = (bootTypedLetters < BRAND_WORD.length())
+                ? 1f
+                : (0.45f + 0.55f * (float) Math.sin((bootTime - typeStart) * 12f));
+        float cursorAlpha = cursorFade * cursorBlink * windowAlpha;
+
+        var pose = g.pose();
+        pose.pushMatrix();
+        pose.translate(curX, curY);
+        pose.scale(curScale, curScale);
+        g.text(this.font, visible, 0, 0, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, windowAlpha), false);
+        if (cursorAlpha > 0.02f) {
+            int cursorX = this.font.width(visible) + 1;
+            g.fill(cursorX, -1, cursorX + 2, 8, SleekTheme.withAlpha(SleekTheme.ACCENT_CYAN, cursorAlpha));
+        }
+        pose.popMatrix();
+    }
+
+    private void drawSidebar(GuiGraphicsExtractor g, int mouseX, int mouseY, float dt, float alpha, boolean drawBrandWord) {
         SleekTheme.fillRoundedVerticalGradient(g, winX + 1, winY + 2, SIDEBAR_W, winH - 3, 7,
                 SleekTheme.withAlpha(SleekTheme.SIDEBAR_BG_TOP, alpha),
                 SleekTheme.withAlpha(SleekTheme.SIDEBAR_BG, alpha));
@@ -183,7 +300,9 @@ public class SleekDashboardScreen extends Screen {
         int bx = winX + 14;
         int by = winY + 15;
         SleekTheme.drawGlowDot(g, bx + 1, by + 3, 6, SleekTheme.ACCENT_CYAN, animTime, alpha);
-        g.text(this.font, "SLEEK", bx + 12, by + 1, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
+        if (drawBrandWord) {
+            g.text(this.font, BRAND_WORD, bx + 12, by + 1, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
+        }
         SleekTheme.drawBadge(g, this.font, "CLIENT", bx + 52, by - 1,
                 SleekTheme.withAlpha(0x2838BDF8, alpha), SleekTheme.withAlpha(SleekTheme.ACCENT_CYAN, alpha));
         g.text(this.font, "v1.0  MC 26.3", bx, by + 14, SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
@@ -782,6 +901,9 @@ public class SleekDashboardScreen extends Screen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
+        if (currentUiAlpha < 0.7f) {
+            return true;
+        }
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
             for (SliderHitbox box : sliderHitboxes) {
                 if (SleekTheme.isHovered(event.x(), event.y(), box.x(), box.y(), box.w(), box.h())) {

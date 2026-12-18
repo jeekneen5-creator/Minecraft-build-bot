@@ -95,7 +95,11 @@ public class SleekIntroScreen extends Screen {
     private void openDashboardAndFinish() {
         markSeen();
         if (this.minecraft != null) {
-            this.minecraft.gui.setScreen(new SleekDashboardScreen(null));
+            if (this.parent instanceof SleekDashboardScreen) {
+                this.minecraft.gui.setScreen(this.parent);
+            } else {
+                this.minecraft.gui.setScreen(new SleekDashboardScreen(null));
+            }
         }
     }
 
@@ -105,6 +109,7 @@ public class SleekIntroScreen extends Screen {
         slideDirection = clamped > currentSlide ? 1 : -1;
         currentSlide = clamped;
         slideTime = 0f;
+        SleekTheme.playClickSound(this.minecraft, slideDirection > 0 ? 1.08f : 0.94f);
     }
 
     @Override
@@ -495,17 +500,26 @@ public class SleekIntroScreen extends Screen {
                         () -> goToSlide(currentSlide - 1));
             }
         } else {
-            int openW = 104;
+            boolean replaying = this.parent instanceof SleekDashboardScreen;
+            int openW = replaying ? 98 : 108;
             int playW = 84;
             int backW = 58;
             int openX = x + w - openW;
             int playX = openX - playW - 6;
-            int backX = playX - backW - 6;
+            int backX = replaying ? (openX - backW - 6) : (playX - backW - 6);
 
-            drawButton(g, "intro_open_dash", openX, y, openW, btnH, "Open Dashboard", true, mouseX, mouseY, dt, alpha,
-                    this::openDashboardAndFinish);
-            drawButton(g, "intro_play", playX, y, playW, btnH, "Start Playing", false, mouseX, mouseY, dt, alpha,
-                    this::onClose);
+            drawButton(g, "intro_open_dash", openX, y, openW, btnH, replaying ? "Back to Menu" : "Finish & Open", true, mouseX, mouseY, dt, alpha,
+                    () -> {
+                        SleekTheme.playClickSound(this.minecraft, 1.15f);
+                        openDashboardAndFinish();
+                    });
+            if (!replaying) {
+                drawButton(g, "intro_play", playX, y, playW, btnH, "Start Playing", false, mouseX, mouseY, dt, alpha,
+                        () -> {
+                            SleekTheme.playClickSound(this.minecraft, 1.0f);
+                            onClose();
+                        });
+            }
             drawButton(g, "intro_back", backX, y, backW, btnH, "< Back", false, mouseX, mouseY, dt, alpha,
                     () -> goToSlide(currentSlide - 1));
         }
