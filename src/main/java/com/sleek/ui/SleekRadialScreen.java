@@ -457,20 +457,20 @@ public class SleekRadialScreen extends Screen {
                 notifyOverlay("§e[Sleek] Auto-Dig stopped");
             });
         } else if (hasPlacement) {
-            digSlice = new RadialSlice("Auto-Dig", SleekConfig.get().autoDigUse3x3Pickaxe ? "3x3 Excavate" : "1x1 Excavate",
+            digSlice = new RadialSlice("Auto-Dig", SleekConfig.get().dig3x3Mode ? "3x3 Excavate" : "1x1 Excavate",
                     new ItemStack(Items.DIAMOND_PICKAXE), SleekTheme.ACCENT_AMBER, () -> {
                 SleekClient.setPaused(false);
                 AutoDigController.start(false);
                 notifyOverlay("§e[Sleek] Auto-Dig started");
             });
         } else {
-            boolean is3x3 = SleekConfig.get().autoDigUse3x3Pickaxe;
+            boolean is3x3 = SleekConfig.get().dig3x3Mode;
             digSlice = new RadialSlice(is3x3 ? "3x3 Pick" : "1x1 Pick", "Toggle dig",
                     new ItemStack(Items.NETHERITE_PICKAXE), SleekTheme.ACCENT_AMBER, () -> {
                 SleekConfig cfg = SleekConfig.get();
-                cfg.autoDigUse3x3Pickaxe = !cfg.autoDigUse3x3Pickaxe;
+                cfg.dig3x3Mode = !cfg.dig3x3Mode;
                 SleekConfig.save();
-                notifyOverlay("§e[Sleek] Auto-Dig mode: " + (cfg.autoDigUse3x3Pickaxe ? "3x3 Pickaxe" : "1x1 Normal"));
+                notifyOverlay("§e[Sleek] Auto-Dig mode: " + (cfg.dig3x3Mode ? "3x3 Pickaxe" : "1x1 Normal"));
             });
         }
 
