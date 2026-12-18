@@ -81,10 +81,10 @@ public final class ProtocolTrace {
         long tick = CLIENT_TICK.get();
 
         if (packet instanceof ServerboundUseItemOnPacket use) {
-            BlockHitResult hr = use.getHitResult();
+            BlockHitResult hr = use.hitResult();
             if (hr != null) {
                 BlockPos placedCandidate = hr.getBlockPos().relative(hr.getDirection()).immutable();
-                PENDING_SEQ_POS.put(use.getSequence(), placedCandidate);
+                PENDING_SEQ_POS.put(use.sequence(), placedCandidate);
                 UNCONFIRMED_SUPPORT_EXPIRES.put(placedCandidate, tick + 20L);
             }
         }
@@ -177,9 +177,9 @@ public final class ProtocolTrace {
                     mp.getYRot(0f), mp.getXRot(0f), mp.isOnGround());
         }
         if (packet instanceof ServerboundUseItemOnPacket use) {
-            BlockHitResult hr = use.getHitResult();
+            BlockHitResult hr = use.hitResult();
             return String.format(Locale.US, "%s(hand=%s,seq=%d,pos=%s,face=%s,loc=[%.3f,%.3f,%.3f])",
-                    name, use.getHand(), use.getSequence(),
+                    name, use.hand(), use.sequence(),
                     hr.getBlockPos().toShortString(), hr.getDirection(),
                     hr.getLocation().x, hr.getLocation().y, hr.getLocation().z);
         }
@@ -190,7 +190,7 @@ public final class ProtocolTrace {
             return name + "(" + cp.payload().type().id() + ")";
         }
         if (packet instanceof ServerboundSignUpdatePacket su) {
-            return name + "(pos=" + su.getPos().toShortString() + ",lines=" + String.join("|", su.getLines()) + ")";
+            return name + "(pos=" + su.pos().toShortString() + ",lines=" + String.join("|", su.lines()) + ")";
         }
         if (packet instanceof ServerboundRenameItemPacket ri) {
             return name + "(name=\"" + ri.getName() + "\")";

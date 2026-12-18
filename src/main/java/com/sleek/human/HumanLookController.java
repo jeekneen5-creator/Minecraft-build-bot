@@ -17,8 +17,6 @@ public final class HumanLookController {
     private static float startYaw, startPitch;
     private static float targetYaw, targetPitch;
     private static float plannedDeltaYaw = 0f;
-    private static float plannedDeltaYaw = 0f;
-    private static float plannedDeltaYaw = 0f;
     private static float arcYawBow = 0f;
     private static float arcPitchBow = 0f;
     private static float overshootYaw = 0f;
