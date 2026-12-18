@@ -603,7 +603,7 @@ public final class SleekTheme {
                 int cw = font.width(ns);
                 float t = (i < slotAnim.length) ? slotAnim[i] : 1f;
 
-                if (t >= 0.995f || !Character.isDigit(nc)) {
+                if (t >= 0.995f || !Character.isDigit(nc) || cw <= 0) {
                     g.text(font, ns, curX, y, withAlpha(color, alphaMult), false);
                 } else {
                     int oi = i + offset;

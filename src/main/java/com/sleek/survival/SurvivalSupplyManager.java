@@ -136,6 +136,8 @@ public final class SurvivalSupplyManager {
     private static final float SESSION_DRAG_SWAP_PROB = RNG.nextBoolean() ? 0.78f : 0.22f;
     private static int lootNoChangeTicks = 0;
     private static long lootPrevFingerprint = 0L;
+    private static long cachedTagRefreshMs = 0L;
+    private static final Map<BlockPos, ChestTagInfo> cachedChestTags = new HashMap<>();
 
     // Stationary hotbar sort state (0=open inv, 1=swap, 2=close inv, 3=select slot)
         private static int pendingSwapBagSlot = -1;
@@ -462,6 +464,8 @@ public final class SurvivalSupplyManager {
         sameItemClickStreak = 0;
         lootBlockedDepositSlots.clear();
         noExtraWaterChestRetryUntilTick = -400;
+        cachedTagRefreshMs = 0L;
+        cachedChestTags.clear();
         stop(Minecraft.getInstance());
     }
 
@@ -3025,6 +3029,8 @@ public final class SurvivalSupplyManager {
         }
         currentChestMemory().put(chestPos, contents);
         chestMemorySavedAtTick.put(chestPos.immutable(), localTick);
+        cachedTagRefreshMs = 0L;
+        cachedChestTags.remove(chestPos);
         if (phase == Phase.IDLE) {
             passiveChestMemoryDirty = true;
         }
@@ -3103,33 +3109,56 @@ public final class SurvivalSupplyManager {
         if (level == null || chestPos == null) return null;
         boolean isActive = targetChest != null && targetChest.equals(chestPos)
                 && (phase == Phase.WALK_TO_CHEST || phase == Phase.OPEN_CHEST || phase == Phase.LOOT_CHEST);
-        Map<Item, Integer> mem = currentChestMemory().get(chestPos);
-        if (mem == null) {
-            return new ChestTagInfo("CHEST · UNSCANNED", isActive ? 0xFF38BDF8 : 0xCC94A3B8, isActive);
-        }
-        int matchedNeeded = 0;
-        int totalStored = 0;
-        for (int c : mem.values()) totalStored += c;
-        if (player != null) {
-            Map<Item, Integer> needed = buildShoppingList(player, false);
-            boolean wantsFood = needsFoodRestock(player);
-            for (Map.Entry<Item, Integer> e : mem.entrySet()) {
-                int stock = e.getValue();
-                if (stock <= 0) continue;
-                if (needed.getOrDefault(e.getKey(), 0) > 0) {
-                    matchedNeeded += Math.min(stock, needed.get(e.getKey()));
-                } else if (wantsFood && isSafeFood(new ItemStack(e.getKey()))) {
-                    matchedNeeded += stock;
+
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - cachedTagRefreshMs >= 220L) {
+            cachedTagRefreshMs = nowMs;
+            cachedChestTags.clear();
+            Map<BlockPos, Map<Item, Integer>> memMap = currentChestMemory();
+            if (!memMap.isEmpty()) {
+                Map<Item, Integer> needed = player != null ? buildShoppingList(player, false) : Map.of();
+                boolean wantsFood = player != null && needsFoodRestock(player);
+                for (Map.Entry<BlockPos, Map<Item, Integer>> entry : memMap.entrySet()) {
+                    Map<Item, Integer> mem = entry.getValue();
+                    int matchedNeeded = 0;
+                    int totalStored = 0;
+                    for (Map.Entry<Item, Integer> itemEntry : mem.entrySet()) {
+                        int stock = itemEntry.getValue();
+                        if (stock <= 0) continue;
+                        totalStored += stock;
+                        int req = needed.getOrDefault(itemEntry.getKey(), 0);
+                        if (req > 0) {
+                            matchedNeeded += Math.min(stock, req);
+                        } else if (wantsFood && isSafeFood(new ItemStack(itemEntry.getKey()))) {
+                            matchedNeeded += stock;
+                        }
+                    }
+                    ChestTagInfo baseTag;
+                    if (matchedNeeded > 0) {
+                        baseTag = new ChestTagInfo("+" + matchedNeeded + " NEEDED", 0xEE34D399, false);
+                    } else if (totalStored > 0) {
+                        baseTag = new ChestTagInfo(totalStored + " STORED", 0xBB94A3B8, false);
+                    } else {
+                        baseTag = new ChestTagInfo("EMPTY", 0x9964748B, false);
+                    }
+                    cachedChestTags.put(entry.getKey(), baseTag);
                 }
             }
         }
-        if (matchedNeeded > 0) {
-            return new ChestTagInfo("+" + matchedNeeded + " NEEDED", isActive ? 0xFF34D399 : 0xEE34D399, isActive);
+
+        ChestTagInfo cached = cachedChestTags.get(chestPos);
+        if (cached == null) {
+            Map<Item, Integer> mem = currentChestMemory().get(chestPos);
+            if (mem == null) {
+                return new ChestTagInfo("CHEST · UNSCANNED", isActive ? 0xFF38BDF8 : 0xCC94A3B8, isActive);
+            }
+            return new ChestTagInfo("EMPTY", isActive ? 0xFF38BDF8 : 0x9964748B, isActive);
         }
-        if (totalStored > 0) {
-            return new ChestTagInfo(totalStored + " STORED", isActive ? 0xFF38BDF8 : 0xBB94A3B8, isActive);
+        if (isActive && !cached.activeTarget()) {
+            int activeCol = cached.label().startsWith("+") ? 0xFF34D399 : 0xFF38BDF8;
+            return new ChestTagInfo(cached.label(), activeCol, true);
         }
-        return new ChestTagInfo("EMPTY", 0x9964748B, isActive);
+        return cached;
     }
 
     private static boolean containsAnyNeeded(Map<Item, Integer> chestContents, Map<Item, Integer> needed, boolean wantsFood) {

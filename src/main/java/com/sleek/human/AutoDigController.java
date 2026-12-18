@@ -555,6 +555,7 @@ public final class AutoDigController {
             activeTarget = null;
             isBreakingActive = false;
             miningTicks = 0;
+            BlueprintManager.recordBreakEcho(pos, null);
             BlueprintManager.markStatsDirty();
             recomputeDigStats(level, false);
 

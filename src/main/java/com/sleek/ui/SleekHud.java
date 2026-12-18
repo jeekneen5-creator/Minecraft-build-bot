@@ -41,7 +41,8 @@ public final class SleekHud {
     private static float visorOffsetY = 0f;
 
     // Mechanical rolling odometer readouts
-    private static final SleekTheme.OdometerText mainStatusOdometer = new SleekTheme.OdometerText();
+    private static final SleekTheme.OdometerText mainLayerOdometer = new SleekTheme.OdometerText();
+    private static final SleekTheme.OdometerText mainPctOdometer = new SleekTheme.OdometerText();
     private static final SleekTheme.OdometerText reqChipOdometer = new SleekTheme.OdometerText();
     private static final SleekTheme.OdometerText reqCountOdometer = new SleekTheme.OdometerText();
 
@@ -76,7 +77,10 @@ public final class SleekHud {
         prevPlayerPitch = Float.NaN;
         visorOffsetX = 0f;
         visorOffsetY = 0f;
-        mainStatusOdometer.reset();
+        displayAccentColor = SleekTheme.ACCENT_CYAN;
+        displayChameleonColor = SleekTheme.ACCENT_INDIGO;
+        mainLayerOdometer.reset();
+        mainPctOdometer.reset();
         SleekHologramCard.reset();
         resetRequirementTracker();
         lastFrameNanos = System.nanoTime();
@@ -157,7 +161,9 @@ public final class SleekHud {
             if (holoAlpha > 0.01f && graphics.guiHeight() >= nextTopY + 120) {
                 int slideHoloX = baseX + Math.round((1f - SleekTheme.easeOutQuint(holoFadeAlpha)) * -8f);
                 int holoH = SleekHologramCard.render(graphics, mc, font, slideHoloX, nextTopY,
-                        displayAccentColor, displayChameleonColor, animTime, dt, holoAlpha);
+                        displayAccentColor, displayChameleonColor,
+                        visorOffsetX * 0.35f, visorOffsetY * 0.35f,
+                        animTime, dt, holoAlpha);
                 if (holoH > 0) {
                     nextTopY += holoH + 7;
                 }
@@ -238,21 +244,21 @@ public final class SleekHud {
             int layerNum = BlueprintManager.getDisplayLayerNumber();
             int totalLayers = BlueprintManager.getActiveBlueprint().height();
             if (layerNum > 0 && totalLayers > 0) {
-                layerTag = "  L" + layerNum + "/" + totalLayers;
+                layerTag = "L" + layerNum + "/" + totalLayers;
             }
         }
 
         String statusPrefix;
-        String odometerSuffix;
+        String layerText = "";
+        String pctText = "";
         int baseStatusAccent;
         if (SleekClient.isPaused()) {
             statusPrefix = "PAUSED  [P]";
-            odometerSuffix = "";
             baseStatusAccent = SleekTheme.STATUS_AMBER;
         } else if (AutoDigController.isRunning()) {
             String live = AutoDigController.getStatusText();
-            statusPrefix = live + "  ";
-            odometerSuffix = pct + "%";
+            statusPrefix = live;
+            pctText = pct + "%";
             boolean stalled = live.startsWith("LOW ")
                     || live.startsWith("NO ")
                     || live.startsWith("CANT ")
@@ -262,7 +268,8 @@ public final class SleekHud {
         } else if (HumanPlacer.isRunning()) {
             String live = HumanPlacer.getStatusText();
             statusPrefix = live;
-            odometerSuffix = layerTag + "  " + pct + "%";
+            layerText = layerTag;
+            pctText = pct + "%";
             boolean stalled = live.startsWith("NEED:")
                     || live.startsWith("CANT REACH:")
                     || live.startsWith("FLOATING:")
@@ -273,15 +280,16 @@ public final class SleekHud {
         } else if (hasBp) {
             String bpName = SleekTheme.trimText(font, BlueprintManager.getActiveBlueprint().name(), 95);
             statusPrefix = bpName;
-            odometerSuffix = layerTag + "  " + pct + "%";
+            layerText = layerTag;
+            pctText = pct + "%";
             baseStatusAccent = SleekTheme.ACCENT_CYAN;
         } else {
             statusPrefix = "IDLE  [RSHIFT]";
-            odometerSuffix = "";
             baseStatusAccent = SleekTheme.STATUS_GREEN;
         }
 
-        mainStatusOdometer.update(odometerSuffix, dt);
+        mainLayerOdometer.update(layerText, dt);
+        mainPctOdometer.update(pctText, dt);
 
         int rawChameleon = resolveChameleonTarget(mc, baseStatusAccent);
         int targetAccent = (SleekConfig.get().chameleonHud && baseStatusAccent != SleekTheme.STATUS_AMBER)
@@ -295,7 +303,10 @@ public final class SleekHud {
 
         String title = "SLEEK";
         int titleW = font.width(title);
-        int statusW = font.width(statusPrefix) + mainStatusOdometer.width(font);
+        int gapW = font.width("  ");
+        int layerW = layerText.isEmpty() ? 0 : gapW + Math.max(font.width(layerText), mainLayerOdometer.width(font));
+        int pctW = pctText.isEmpty() ? 0 : gapW + Math.max(font.width(pctText), mainPctOdometer.width(font));
+        int statusW = font.width(statusPrefix) + layerW + pctW;
         float targetBoxW = Math.max(138, 19 + titleW + 10 + statusW + 11);
         float targetBoxH = hasBp ? 29f : 23f;
 
@@ -335,12 +346,18 @@ public final class SleekHud {
         graphics.text(font, title, textX, y + 7, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, easedAlpha), false);
         graphics.fill(textX + titleW + 5, y + 6, textX + titleW + 6, y + 16,
                 SleekTheme.withAlpha(SleekTheme.BORDER_HIGHLIGHT, easedAlpha));
-        int prefixX = textX + titleW + 10;
-        graphics.text(font, statusPrefix, prefixX, y + 7,
+        int drawX = textX + titleW + 10;
+        graphics.text(font, statusPrefix, drawX, y + 7,
                 SleekTheme.withAlpha(SleekTheme.TEXT_SECONDARY, easedAlpha), false);
-        if (!odometerSuffix.isEmpty()) {
-            mainStatusOdometer.draw(graphics, font, prefixX + font.width(statusPrefix), y + 7,
-                    SleekTheme.TEXT_SECONDARY, easedAlpha);
+        drawX += font.width(statusPrefix);
+        if (!layerText.isEmpty()) {
+            drawX += gapW;
+            mainLayerOdometer.draw(graphics, font, drawX, y + 7, SleekTheme.TEXT_SECONDARY, easedAlpha);
+            drawX += mainLayerOdometer.width(font);
+        }
+        if (!pctText.isEmpty()) {
+            drawX += gapW;
+            mainPctOdometer.draw(graphics, font, drawX, y + 7, SleekTheme.TEXT_SECONDARY, easedAlpha);
         }
 
         if (barReveal > 0.03f) {
@@ -477,25 +494,26 @@ public final class SleekHud {
         int markedChests = SurvivalSupplyManager.getMarkedStorageCount();
         String headerLabel = celebrating ? "COMPLETED!" : "NEXT REQUIREMENT";
         String progressChip = doneTypes + "/" + totalTypes;
-        String countRight;
+        String countMain;
+        String stackSuffix = "";
         if (celebrating) {
-            countRight = "COMPLETED";
+            countMain = "COMPLETED";
         } else {
+            countMain = reqTrackedStocked + "/" + reqTrackedNeeded;
             int remToStock = Math.max(0, reqTrackedNeeded - reqTrackedStocked);
             int maxStack = Math.max(1, reqTrackedIcon.getMaxStackSize());
             if (remToStock >= maxStack && maxStack > 1) {
                 int stacks = remToStock / maxStack;
                 int rem = remToStock % maxStack;
                 String stackHint = rem == 0 ? (stacks + "s") : (stacks + "s+" + rem);
-                countRight = reqTrackedStocked + "/" + reqTrackedNeeded + " (" + stackHint + ")";
-            } else {
-                countRight = reqTrackedStocked + "/" + reqTrackedNeeded;
+                stackSuffix = " (" + stackHint + ")";
             }
         }
         reqChipOdometer.update(progressChip, dt);
-        reqCountOdometer.update(countRight, dt);
+        reqCountOdometer.update(countMain, dt);
 
-        int countBadgeW = Math.max(font.width(countRight), reqCountOdometer.width(font)) + 10;
+        int badgeTextW = Math.max(font.width(countMain), reqCountOdometer.width(font)) + font.width(stackSuffix);
+        int countBadgeW = badgeTextW + 10;
         String trimmedName = SleekTheme.trimText(font, reqTrackedName, 118);
         int neededRowW = 30 + font.width(trimmedName) + 10 + countBadgeW + 10;
         int neededTopW = 20 + font.width(headerLabel) + 14 + font.width(progressChip) + 18;
@@ -549,6 +567,10 @@ public final class SleekHud {
         int badgeX = x + boxW - countBadgeW - 8;
         SleekTheme.fillRounded(graphics, badgeX, rowY, countBadgeW, 13, 3, SleekTheme.withAlpha(badgeBg, rowAlpha));
         reqCountOdometer.draw(graphics, font, badgeX + 5, rowY + 3, badgeFg, rowAlpha);
+        if (!stackSuffix.isEmpty()) {
+            graphics.text(font, stackSuffix, badgeX + 5 + reqCountOdometer.width(font), rowY + 3,
+                    SleekTheme.withAlpha(SleekTheme.TEXT_SECONDARY, rowAlpha * 0.9f), false);
+        }
 
         if (markedChests == 0 && !celebrating) {
             String hint = SleekTheme.trimText(font, "Mark storage chests in Survival tab", boxW - 20);

@@ -54,9 +54,12 @@ public final class BlueprintManager {
     private enum GizmoKind { MISSING, WRONG, WATER, LAVA }
     private record GizmoBlock(BlockPos pos, GizmoKind kind) {}
     private record TowerOutline(BlockPos base, int topY) {}
-    private record PlacementEcho(BlockPos pos, long createdNanos, int accentColor) {}
+    private record PlacementEcho(BlockPos pos, long createdNanos, int accentColor, boolean isBreak) {}
 
-    private static final List<PlacementEcho> placementEchoes = new ArrayList<>(12);
+    private static final List<PlacementEcho> placementEchoes = new ArrayList<>(14);
+    private static BlockPos lastEchoPos = null;
+    private static long lastEchoNanos = 0L;
+    private static int lastEchoColor = 0xFF34D399;
 
     private static final GizmoStyle STYLE_CHEST = GizmoStyle.strokeAndFill(0xCC34D399, 1.8f, 0x1E34D399);
     private static final GizmoStyle STYLE_WATER_TAG = GizmoStyle.strokeAndFill(0xCC06B6D4, 1.8f, 0x2606B6D4);
@@ -220,6 +223,8 @@ public final class BlueprintManager {
         cachedGizmos = List.of();
         cachedTowerOutlines = List.of();
         placementEchoes.clear();
+        lastEchoPos = null;
+        lastEchoNanos = 0L;
         MaterialTracker.invalidateCache();
         placedCount = 0;
         wrongCount = 0;
@@ -1461,10 +1466,45 @@ public final class BlueprintManager {
         if (worldPos == null || !SleekConfig.get().diegetic3dFx) return;
         Minecraft mc = Minecraft.getInstance();
         int col = SleekTheme.deriveChameleonAccent(placedState, mc.level, worldPos, 0xFF34D399);
-        placementEchoes.add(new PlacementEcho(worldPos.immutable(), System.nanoTime(), col));
-        while (placementEchoes.size() > 12) {
+        long now = System.nanoTime();
+        BlockPos imm = worldPos.immutable();
+        placementEchoes.add(new PlacementEcho(imm, now, col, false));
+        lastEchoPos = imm;
+        lastEchoNanos = now;
+        lastEchoColor = col;
+        while (placementEchoes.size() > 14) {
             placementEchoes.remove(0);
         }
+    }
+
+    public static void recordBreakEcho(BlockPos worldPos, BlockState brokenState) {
+        if (worldPos == null || !SleekConfig.get().diegetic3dFx) return;
+        Minecraft mc = Minecraft.getInstance();
+        int col = brokenState != null && !brokenState.isAir()
+                ? SleekTheme.lerpColor(SleekTheme.deriveChameleonAccent(brokenState, mc.level, worldPos, 0xFFF59E0B), 0xFFF59E0B, 0.55f)
+                : 0xFFF59E0B;
+        long now = System.nanoTime();
+        BlockPos imm = worldPos.immutable();
+        placementEchoes.add(new PlacementEcho(imm, now, col, true));
+        lastEchoPos = imm;
+        lastEchoNanos = now;
+        lastEchoColor = col;
+        while (placementEchoes.size() > 14) {
+            placementEchoes.remove(0);
+        }
+    }
+
+    public static BlockPos getLastEchoPos() {
+        return lastEchoPos;
+    }
+
+    public static int getLastEchoColor() {
+        return lastEchoColor;
+    }
+
+    public static float getLastEchoAgeSec() {
+        if (lastEchoPos == null || lastEchoNanos <= 0L) return 999f;
+        return Math.max(0f, (System.nanoTime() - lastEchoNanos) / 1_000_000_000.0f);
     }
 
     public static void emitGizmos() {
@@ -1474,6 +1514,7 @@ public final class BlueprintManager {
 
         boolean fxEnabled = SleekConfig.get().diegetic3dFx;
         long nowNanos = System.nanoTime();
+        double timeSec = nowNanos / 1_000_000_000.0;
 
         try {
             for (BlockPos chestPos : SurvivalSupplyManager.getTaggedChests()) {
@@ -1483,13 +1524,25 @@ public final class BlueprintManager {
                     if (fxEnabled && distSq <= 22 * 22 && (hasPlacement() || SurvivalSupplyManager.isBusy())) {
                         SurvivalSupplyManager.ChestTagInfo tag = SurvivalSupplyManager.getChestTagInfo(level, mc.player, chestPos);
                         if (tag != null) {
-                            double bob = Math.sin((nowNanos / 1_000_000_000.0) * 2.4 + chestPos.getX() * 0.7) * 0.035;
-                            Vec3 anchorBase = Vec3.atCenterOf(chestPos).add(0.0, 0.52, 0.0);
-                            Vec3 tagPos = anchorBase.add(0.0, (tag.activeTarget() ? 0.78 : 0.62) + bob, 0.0);
-                            int lineCol = SleekTheme.withAlpha(tag.color(), tag.activeTarget() ? 0.85f : 0.52f);
-                            Gizmos.line(anchorBase, tagPos.add(0.0, -0.10, 0.0), lineCol, tag.activeTarget() ? 2.2f : 1.4f);
-                            Gizmos.billboardText(tag.label(), tagPos,
-                                    TextGizmo.Style.forColorAndCentered(tag.color()).withScale(tag.activeTarget() ? 0.13f : 0.10f))
+                            double bob = Math.sin(timeSec * 2.4 + chestPos.getX() * 0.7 + chestPos.getZ() * 0.4) * 0.03;
+                            // Slight alternating horizontal stagger prevents stacked chests from colliding tags
+                            int parity = (chestPos.getX() + chestPos.getY() + chestPos.getZ()) & 1;
+                            double armOffsetX = (parity == 0 ? 0.16 : -0.16);
+                            Vec3 anchorBase = Vec3.atCenterOf(chestPos).add(0.0, 0.50, 0.0);
+                            Vec3 elbow = anchorBase.add(0.0, tag.activeTarget() ? 0.44 : 0.34, 0.0);
+                            Vec3 tagBase = elbow.add(armOffsetX, (tag.activeTarget() ? 0.34 : 0.28) + bob, 0.0);
+
+                            int lineCol = SleekTheme.withAlpha(tag.color(), tag.activeTarget() ? 0.90f : 0.56f);
+                            float width = tag.activeTarget() ? 2.2f : 1.4f;
+                            Gizmos.line(anchorBase, elbow, lineCol, width);
+                            Gizmos.line(elbow, tagBase.add(0.0, -0.09, 0.0), lineCol, width);
+                            if (tag.activeTarget()) {
+                                float activePulse = 0.5f + 0.5f * (float) Math.sin(timeSec * 5.0);
+                                Gizmos.cuboid(chestPos, 0.036f + activePulse * 0.035f,
+                                        GizmoStyle.stroke(SleekTheme.withAlpha(tag.color(), 0.75f), 2.0f));
+                            }
+                            Gizmos.billboardText(tag.label(), tagBase,
+                                    TextGizmo.Style.forColorAndCentered(tag.color()).withScale(tag.activeTarget() ? 0.135f : 0.105f))
                                     .setAlwaysOnTop();
                         }
                     }
@@ -1502,24 +1555,37 @@ public final class BlueprintManager {
                 }
             }
 
-            // 3D Placement Impact Echoes (expanding ripple + rising energy filament)
+            // 3D Placement Impact Echoes (expanding cyan/material ripple) & Break Dissolve Echoes (contracting amber ring)
             if (fxEnabled && !placementEchoes.isEmpty()) {
                 for (int i = placementEchoes.size() - 1; i >= 0; i--) {
                     PlacementEcho echo = placementEchoes.get(i);
-                    float t = (nowNanos - echo.createdNanos()) / 580_000_000.0f;
+                    float duration = echo.isBreak() ? 420_000_000.0f : 580_000_000.0f;
+                    float t = (nowNanos - echo.createdNanos()) / duration;
                     if (t >= 1.0f || t < 0f) {
                         placementEchoes.remove(i);
                         continue;
                     }
                     float eased = SleekTheme.easeOutCubic(t);
                     float fade = (1.0f - t) * (1.0f - t);
-                    float inflate = 0.015f + eased * 0.24f;
-                    int strokeCol = SleekTheme.withAlpha(echo.accentColor(), fade * 0.92f);
-                    int fillCol = SleekTheme.withAlpha(echo.accentColor(), fade * 0.24f);
-                    Gizmos.cuboid(echo.pos(), inflate, GizmoStyle.strokeAndFill(strokeCol, 2.0f * (1f - t * 0.5f), fillCol));
-                    Vec3 c = Vec3.atCenterOf(echo.pos());
-                    Gizmos.line(c.add(0, 0.45, 0), c.add(0, 0.45 + eased * 0.55, 0),
-                            SleekTheme.withAlpha(0xFFFFFFFF, fade * 0.65f), 1.6f);
+                    if (echo.isBreak()) {
+                        float inflate = 0.18f * (1.0f - eased) + 0.01f;
+                        int strokeCol = SleekTheme.withAlpha(echo.accentColor(), fade * 0.88f);
+                        int fillCol = SleekTheme.withAlpha(echo.accentColor(), fade * 0.20f);
+                        Gizmos.cuboid(echo.pos(), inflate, GizmoStyle.strokeAndFill(strokeCol, 1.8f, fillCol));
+                        Vec3 c = Vec3.atCenterOf(echo.pos());
+                        double span = 0.14 + eased * 0.36;
+                        int sparkCol = SleekTheme.withAlpha(0xFFFDE68A, fade * 0.72f);
+                        Gizmos.line(c.add(-span * 0.4, 0, 0), c.add(span * 0.4, 0, 0), sparkCol, 1.4f);
+                        Gizmos.line(c.add(0, -span * 0.4, 0), c.add(0, span * 0.4, 0), sparkCol, 1.4f);
+                    } else {
+                        float inflate = 0.015f + eased * 0.24f;
+                        int strokeCol = SleekTheme.withAlpha(echo.accentColor(), fade * 0.92f);
+                        int fillCol = SleekTheme.withAlpha(echo.accentColor(), fade * 0.24f);
+                        Gizmos.cuboid(echo.pos(), inflate, GizmoStyle.strokeAndFill(strokeCol, 2.0f * (1f - t * 0.5f), fillCol));
+                        Vec3 c = Vec3.atCenterOf(echo.pos());
+                        Gizmos.line(c.add(0, 0.45, 0), c.add(0, 0.45 + eased * 0.55, 0),
+                                SleekTheme.withAlpha(0xFFFFFFFF, fade * 0.65f), 1.6f);
+                    }
                 }
             }
 
@@ -1564,19 +1630,23 @@ public final class BlueprintManager {
                 }
             }
 
-            // Thought-Path Preview: energy thread & ghost frames linking the next 3 upcoming blocks
+            // Thought-Path Preview: chameleon-matched energy thread & ghost frames linking next upcoming blocks
             if (fxEnabled && activeTarget != null && HumanPlacer.isRunning()) {
                 List<BlockPos> chain = HumanPlacer.getThoughtPathTargets();
-                Vec3 prevPt = Vec3.atCenterOf(activeTarget);
-                for (int i = 0; i < chain.size(); i++) {
-                    BlockPos nxt = chain.get(i);
-                    float stepFade = 0.68f - i * 0.18f;
-                    int boxCol = SleekTheme.withAlpha(0xFF38BDF8, stepFade);
-                    int fillCol = SleekTheme.withAlpha(0xFF38BDF8, stepFade * 0.16f);
-                    Gizmos.cuboid(nxt, 0.008f, GizmoStyle.strokeAndFill(boxCol, 1.4f, fillCol));
-                    Vec3 nxtPt = Vec3.atCenterOf(nxt);
-                    Gizmos.line(prevPt, nxtPt, SleekTheme.withAlpha(0xFF34D399, stepFade * 0.85f), 1.8f);
-                    prevPt = nxtPt;
+                if (!chain.isEmpty()) {
+                    int baseCol = SleekTheme.deriveChameleonAccent(HumanPlacer.getCurrentTargetState(), level, activeTarget, 0xFF38BDF8);
+                    int threadCol = SleekTheme.lerpColor(0xFF34D399, baseCol, 0.45f);
+                    Vec3 prevPt = Vec3.atCenterOf(activeTarget);
+                    for (int i = 0; i < chain.size(); i++) {
+                        BlockPos nxt = chain.get(i);
+                        float stepFade = 0.70f - i * 0.18f;
+                        int boxCol = SleekTheme.withAlpha(baseCol, stepFade);
+                        int fillCol = SleekTheme.withAlpha(baseCol, stepFade * 0.16f);
+                        Gizmos.cuboid(nxt, 0.008f, GizmoStyle.strokeAndFill(boxCol, 1.5f, fillCol));
+                        Vec3 nxtPt = Vec3.atCenterOf(nxt);
+                        Gizmos.line(prevPt, nxtPt, SleekTheme.withAlpha(threadCol, stepFade * 0.88f), 1.8f);
+                        prevPt = nxtPt;
+                    }
                 }
             }
         } catch (IllegalStateException ignored) {

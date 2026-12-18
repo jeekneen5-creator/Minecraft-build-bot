@@ -1215,6 +1215,7 @@ public final class HumanPlacer {
                     consecutiveWalkFailures = 0;
                     ScaffoldController.notifyBlueprintProgress();
                     invalidateReachableCache();
+                    BlueprintManager.recordBreakEcho(activeAction.targetPos(), currentWorld);
                     BlueprintManager.markStatsDirty();
                     cooldownTicks = 4 + RNG.nextInt(4);
                     return;
@@ -1437,6 +1438,7 @@ public final class HumanPlacer {
                         if (activeAction.kind() == ActionKind.CONFIGURE) {
                             int clicks = configureClicksByPos.merge(activeAction.targetPos(), 1, Integer::sum);
                             int maxClicks = (activeAction.desiredState().getBlock() instanceof NoteBlock) ? 32 : 8;
+                            BlueprintManager.recordPlacementEcho(activeAction.targetPos(), activeAction.desiredState());
                             BlueprintManager.markStatsDirty();
                             if (clicks >= maxClicks) {
                                 SleekClient.debugLog("[Sleek] Skipping un-configurable block at {} after {} clicks",
