@@ -240,61 +240,22 @@ public final class SleekTheme {
     }
 
     /**
-     * Draws an ultra-subtle architectural blueprint dot-grid and slow-breathing ambient corner aura
-     * in the current tab's signature hue. Strictly clamped inside [x..x+w, y..y+h] with zero scissor nesting.
+     * Draws an ultra-subtle uniform architectural blueprint dot-grid clamped inside [x..x+w, y..y+h].
      */
     public static void drawDraftingBackdrop(GuiGraphicsExtractor g, int x, int y, int w, int h,
                                             int accentColor, float animTimeSec, float alphaMult) {
         if (w <= 24 || h <= 24 || alphaMult <= 0.02f) return;
-        float breathe = 0.78f + 0.22f * (float) Math.sin(animTimeSec * 1.15f);
-
-        // Soft top-right ambient corner aura (layered rounded ellipses clamped inside the content canvas)
-        int maxR = Math.min(132, Math.min(w / 2, h / 2));
-        for (int ring = 4; ring >= 1; ring--) {
-            int rw = (maxR * ring) / 2;
-            int rh = (maxR * ring * 2) / 5;
-            int gx0 = Math.max(x + 2, x + w - rw);
-            int gy0 = y + 2;
-            int gx1 = x + w - 2;
-            int gy1 = Math.min(y + h - 2, y + rh);
-            if (gx1 > gx0 + 4 && gy1 > gy0 + 4) {
-                int a = Math.round((16f / (ring + 1.2f)) * breathe * alphaMult);
-                fillRounded(g, gx0, gy0, gx1 - gx0, gy1 - gy0, Math.min(18, (gy1 - gy0) / 2), setAlpha(accentColor, a));
-            }
-        }
-
-        // Subtle secondary bottom-left counter-aura
-        for (int ring = 3; ring >= 1; ring--) {
-            int rw = (maxR * ring * 2) / 5;
-            int rh = (maxR * ring) / 3;
-            int gx0 = x + 2;
-            int gy0 = Math.max(y + 2, y + h - rh);
-            int gx1 = Math.min(x + w - 2, x + rw);
-            int gy1 = y + h - 2;
-            if (gx1 > gx0 + 4 && gy1 > gy0 + 4) {
-                int a = Math.round((10f / (ring + 1.4f)) * (1.2f - breathe * 0.2f) * alphaMult);
-                fillRounded(g, gx0, gy0, gx1 - gx0, gy1 - gy0, Math.min(14, (gy1 - gy0) / 2), setAlpha(accentColor, a));
-            }
-        }
 
         // Crisp 16px architectural dot-grid across the drafting plane
         int dotBase = setAlpha(0x00FFFFFF, Math.round(13f * alphaMult));
-        int dotAccent = setAlpha(accentColor, Math.round(28f * breathe * alphaMult));
         int spacing = 16;
         int startX = x + 10;
         int startY = y + 10;
         int endX = x + w - 6;
         int endY = y + h - 6;
-        int auraCx = x + w - 24;
-        int auraCy = y + 22;
         for (int dy = startY; dy < endY; dy += spacing) {
-            int ddy = dy - auraCy;
-            int ddySq = ddy * ddy;
             for (int dx = startX; dx < endX; dx += spacing) {
-                int ddx = dx - auraCx;
-                int distSq = ddx * ddx + ddySq;
-                int col = distSq < 110 * 110 ? lerpColor(dotAccent, dotBase, (float) Math.sqrt(distSq) / 110f) : dotBase;
-                g.fill(dx, dy, dx + 1, dy + 1, col);
+                g.fill(dx, dy, dx + 1, dy + 1, dotBase);
             }
         }
     }

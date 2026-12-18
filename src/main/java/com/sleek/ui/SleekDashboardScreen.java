@@ -57,15 +57,6 @@ public class SleekDashboardScreen extends Screen {
     private static boolean bootSplashPlayedThisLaunch = false;
     private static Tab lastActiveTab = Tab.BLUEPRINTS;
 
-    // Persistent build/dig pace sparkline sampler (blocks per minute)
-    private static final int PACE_RING_SIZE = 18;
-    private static final float[] paceRing = new float[PACE_RING_SIZE];
-    private static int paceRingHead = 0;
-    private static long lastPaceSampleMs = 0L;
-    private static int lastPaceDoneCount = -1;
-    private static float smoothedBlocksPerMin = 0f;
-    private static boolean lastPaceWasDig = false;
-
     private final Screen parent;
     private Tab activeTab = lastActiveTab;
     private int displayTabAccent = lastActiveTab.accent;
@@ -199,7 +190,6 @@ public class SleekDashboardScreen extends Screen {
         displayBuildProgress = SleekTheme.approach(displayBuildProgress, targetProgress, 9f, dt);
         float accentBlend = 1f - (float) Math.exp(-9.5f * dt);
         displayTabAccent = SleekTheme.lerpColor(displayTabAccent, activeTab.accent, accentBlend);
-        updateBuildPaceSample();
 
         clickZones.clear();
         sliderHitboxes.clear();
@@ -240,7 +230,7 @@ public class SleekDashboardScreen extends Screen {
         currentUiAlpha = uiAlpha;
 
         if (uiAlpha > 0.015f) {
-            // Living architectural drafting dot-grid & subtle per-tab ambient aura
+            // Subtle architectural drafting dot-grid
             SleekTheme.drawDraftingBackdrop(g, winX + SIDEBAR_W + 1, winY + 2,
                     winW - SIDEBAR_W - 2, winH - 4, displayTabAccent, animTime, uiAlpha);
 
@@ -274,54 +264,6 @@ public class SleekDashboardScreen extends Screen {
         if (playingBootSplash) {
             drawBootSplashWord(g, easedOpen);
         }
-    }
-
-    private void updateBuildPaceSample() {
-        boolean digging = AutoDigController.isRunning();
-        boolean building = HumanPlacer.isRunning();
-        if (!digging && !building) {
-            lastPaceDoneCount = -1;
-            return;
-        }
-        int currentDone = digging
-                ? Math.max(0, BlueprintManager.getTotalCount() - AutoDigController.getRemainingDigBlocks())
-                : BlueprintManager.getPlacedCount();
-        if (digging != lastPaceWasDig) {
-            lastPaceWasDig = digging;
-            lastPaceDoneCount = currentDone;
-            lastPaceSampleMs = System.currentTimeMillis();
-            return;
-        }
-        long nowMs = System.currentTimeMillis();
-        if (lastPaceDoneCount < 0 || lastPaceSampleMs == 0L) {
-            lastPaceDoneCount = currentDone;
-            lastPaceSampleMs = nowMs;
-            return;
-        }
-        long elapsedMs = nowMs - lastPaceSampleMs;
-        if (elapsedMs >= 1000L) {
-            int delta = Math.max(0, currentDone - lastPaceDoneCount);
-            float instantBpm = (delta * 60_000f) / Math.max(1L, elapsedMs);
-            smoothedBlocksPerMin = smoothedBlocksPerMin <= 0.1f
-                    ? instantBpm
-                    : (smoothedBlocksPerMin * 0.65f + instantBpm * 0.35f);
-            paceRing[paceRingHead] = smoothedBlocksPerMin;
-            paceRingHead = (paceRingHead + 1) % PACE_RING_SIZE;
-            lastPaceDoneCount = currentDone;
-            lastPaceSampleMs = nowMs;
-        }
-    }
-
-    private static String formatEta(int remainingBlocks, float bpm) {
-        if (remainingBlocks <= 0) return "Done!";
-        if (bpm < 1.5f) return "Warming up...";
-        int totalSec = Math.max(1, Math.round((remainingBlocks / bpm) * 60f));
-        if (totalSec < 60) return "ETA " + totalSec + "s";
-        int mins = totalSec / 60;
-        int secs = totalSec % 60;
-        if (mins < 60) return "ETA " + mins + "m " + secs + "s";
-        int hrs = mins / 60;
-        return "ETA " + hrs + "h " + (mins % 60) + "m";
     }
 
     private void updateHoverClickSound(int mouseX, int mouseY) {
@@ -523,97 +465,19 @@ public class SleekDashboardScreen extends Screen {
             navY += itemStep;
         }
 
-        // Bottom sidebar area: Quick Start Guide button + Live Pace Sparkline / Navigator card
-        int cardX = winX + 10;
-        int cardW = SIDEBAR_W - 20;
-        int cardH = 48;
-        int cardY = winY + winH - cardH - 10;
-
-        int guideY = cardY - 24;
+        // Bottom sidebar area: Quick Start Guide button
+        int guideX = winX + 10;
+        int guideW = SIDEBAR_W - 20;
+        int guideH = 19;
+        int guideY = winY + winH - guideH - 10;
         if (guideY >= navY + 4) {
-            drawActionButton(g, "sidebar_intro", cardX, guideY, cardW, 19, "Quick Start Guide", false,
+            drawActionButton(g, "sidebar_intro", guideX, guideY, guideW, guideH, "Quick Start Guide", false,
                     mouseX, mouseY, dt, alpha, () -> {
                         if (this.minecraft != null) {
                             resetBootSplashForReplay();
                             this.minecraft.gui.setScreen(new SleekIntroScreen(null));
                         }
                     });
-        }
-
-        drawSidebarPaceCard(g, cardX, cardY, cardW, cardH, mouseX, mouseY, alpha);
-    }
-
-    private void drawSidebarPaceCard(GuiGraphicsExtractor g, int x, int y, int w, int h,
-                                     int mouseX, int mouseY, float alpha) {
-        boolean building = HumanPlacer.isRunning();
-        boolean digging = AutoDigController.isRunning();
-        boolean active = building || digging;
-        int cardAccent = active ? SleekTheme.STATUS_GREEN : displayTabAccent;
-
-        SleekTheme.drawGlassCard(g, x, y, w, h, active ? 0.35f : 0.14f, alpha, mouseX, mouseY, cardAccent);
-        SleekTheme.drawGlowDot(g, x + 8, y + 8, 5, SleekTheme.STATUS_GREEN, animTime, alpha);
-
-        int graphX = x + 7;
-        int graphY = y + 18;
-        int graphW = w - 14;
-        int graphH = 16;
-
-        if (active) {
-            g.text(this.font, digging ? "DIG PACE" : "PACE", x + 17, y + 6,
-                    SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
-            String rateTxt = Math.round(smoothedBlocksPerMin) + "/m";
-            g.text(this.font, rateTxt, x + w - this.font.width(rateTxt) - 7, y + 6,
-                    SleekTheme.withAlpha(SleekTheme.STATUS_GREEN, alpha), false);
-
-            // Live blocks/min area sparkline
-            float maxVal = 12f;
-            for (float v : paceRing) {
-                if (v > maxVal) maxVal = v;
-            }
-            int prevPx = -1, prevPy = -1;
-            int fillCol = SleekTheme.setAlpha(SleekTheme.STATUS_GREEN, Math.round(44f * alpha));
-            int lineCol = SleekTheme.withAlpha(SleekTheme.STATUS_GREEN, alpha);
-            for (int i = 0; i < PACE_RING_SIZE; i++) {
-                float sample = paceRing[(paceRingHead + i) % PACE_RING_SIZE];
-                int px = graphX + (i * (graphW - 1)) / (PACE_RING_SIZE - 1);
-                int barH = Math.max(1, Math.round((sample / maxVal) * (graphH - 2)));
-                int py = graphY + graphH - barH;
-                g.fill(px, py, Math.min(graphX + graphW, px + 3), graphY + graphH, fillCol);
-                if (prevPx >= 0) {
-                    SleekTheme.drawLine(g, prevPx, prevPy, px, py, lineCol);
-                }
-                prevPx = px;
-                prevPy = py;
-            }
-            int rem = digging
-                    ? AutoDigController.getRemainingDigBlocks()
-                    : Math.max(0, BlueprintManager.getTotalCount() - BlueprintManager.getPlacedCount());
-            String eta = formatEta(rem, smoothedBlocksPerMin);
-            g.text(this.font, SleekTheme.trimText(this.font, eta, w - 14), x + 7, y + h - 11,
-                    SleekTheme.withAlpha(SleekTheme.TEXT_SECONDARY, alpha), false);
-        } else {
-            g.text(this.font, "Navigator", x + 17, y + 6, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
-            // Subtle calm living heartbeat baseline when idle
-            int midY = graphY + graphH / 2;
-            int prevPx = graphX;
-            int prevPy = midY;
-            int waveCol = SleekTheme.setAlpha(displayTabAccent, Math.round(135f * alpha));
-            int steps = 20;
-            for (int i = 1; i <= steps; i++) {
-                float t = (float) i / steps;
-                int px = graphX + Math.round(t * (graphW - 1));
-                float pulsePos = (animTime * 0.55f) % 1.4f - 0.2f;
-                float dist = Math.abs(t - pulsePos);
-                float spike = dist < 0.14f
-                        ? (float) Math.sin((1f - dist / 0.14f) * Math.PI * 2f) * (1f - dist / 0.14f) * 4.5f
-                        : (float) Math.sin(t * 7f + animTime * 1.6f) * 0.8f;
-                int py = Math.clamp(Math.round(midY - spike), graphY + 1, graphY + graphH - 1);
-                SleekTheme.drawLine(g, prevPx, prevPy, px, py, waveCol);
-                prevPx = px;
-                prevPy = py;
-            }
-            g.text(this.font, "Built-in A* Engine", x + 7, y + h - 11,
-                    SleekTheme.withAlpha(SleekTheme.STATUS_GREEN, alpha), false);
         }
     }
 
