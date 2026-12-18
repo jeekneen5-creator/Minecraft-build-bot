@@ -22,27 +22,27 @@ public final class UiThemeConfig {
     public static final int PATTERN_CLEAN      = 3;
 
     public static final class UiThemeProfile {
-        // 7 customizable RGB hex colors (0x00RRGGBB)
-        public int primaryAccent   = 0x38BDF8;
-        public int secondaryAccent = 0x6366F1;
-        public int statusAccent    = 0x34D399;
-        public int windowBg        = 0x0B0F17;
-        public int sidebarBg       = 0x0E131E;
-        public int borderColor     = 0xFFFFFF;
-        public int textColor       = 0xF8FAFC;
+        // 7 customizable RGB hex colors (0x00RRGGBB) — defaults match Copper Workshop
+        public int primaryAccent   = 0xEA7B46;
+        public int secondaryAccent = 0x38B2AC;
+        public int statusAccent    = 0x4FD1C5;
+        public int windowBg        = 0x140E0C;
+        public int sidebarBg       = 0x1B1310;
+        public int borderColor     = 0xFBD38D;
+        public int textColor       = 0xFFF7ED;
 
         // Visual surface & animation settings
-        public float windowOpacity     = 0.94f; // 0.55 .. 1.00
-        public float cardContrast      = 1.00f; // 0.35 .. 1.40
-        public int cornerStyle         = CORNER_SLEEK;
-        public int backdropPattern     = PATTERN_DOTS;
-        public float gridIntensity     = 0.55f; // 0.00 .. 1.00
-        public float spotlightStrength = 0.90f; // 0.00 .. 1.00
-        public float shimmerSpeed      = 1.00f; // 0.00 .. 2.00
+        public float windowOpacity     = 0.95f; // 0.55 .. 1.00
+        public float cardContrast      = 1.04f; // 0.35 .. 1.40
+        public int cornerStyle         = CORNER_SHARP;
+        public int backdropPattern     = PATTERN_CAD_LINES;
+        public float gridIntensity     = 0.58f; // 0.00 .. 1.00
+        public float spotlightStrength = 0.88f; // 0.00 .. 1.00
+        public float shimmerSpeed      = 0.85f; // 0.00 .. 2.00
 
         // Per-preset behavior & juice toggles
-        public boolean unifyTabAccents  = false; // false = per-tab moods on Sleek Default, true = full preset color cohesion
-        public boolean themeHudOverride = false; // true = apply preset colors to top HUD over Chameleon tinting
+        public boolean unifyTabAccents  = true;  // true = full preset color cohesion (Copper Workshop default)
+        public boolean themeHudOverride = true;  // true = apply preset colors to top HUD over Chameleon tinting
         public boolean liquidPhysics    = true;  // spring-stretch sidebar pill, squishy toggle knobs, elastic sliders
         public boolean clickRipples     = true;  // pixel-origin click ripple waves inside controls
         public boolean hoverSounds      = true;  // subtle light Minecraft click sound on hover
@@ -131,15 +131,15 @@ public final class UiThemeConfig {
     public record PresetDefinition(String id, String name, String tagline, UiThemeProfile factory) {}
 
     public static final List<PresetDefinition> PRESETS = List.of(
-            // 1. Exact current obsidian-cyan Sleek design as the true default!
+            // 1. Warm bronze & oxidized copper workshop CAD (new true default!)
             new PresetDefinition(
-                    "sleek_default", "Sleek Default", "Obsidian glass & cyan",
+                    DEFAULT_PRESET_ID, "Copper Workshop", "Bronze & oxidized patina",
                     new UiThemeProfile(
-                            0x38BDF8, 0x6366F1, 0x34D399,
-                            0x0B0F17, 0x0E131E, 0xFFFFFF, 0xF8FAFC,
-                            0.94f, 1.00f, CORNER_SLEEK, PATTERN_DOTS,
-                            0.55f, 0.90f, 1.00f,
-                            false, false, true, true, true)),
+                            0xEA7B46, 0x38B2AC, 0x4FD1C5,
+                            0x140E0C, 0x1B1310, 0xFBD38D, 0xFFF7ED,
+                            0.95f, 1.04f, CORNER_SHARP, PATTERN_CAD_LINES,
+                            0.58f, 0.88f, 0.85f,
+                            true, true, true, true, true)),
 
             // 2. Velvet violet + vivid amethyst crosshairs
             new PresetDefinition(
@@ -241,15 +241,15 @@ public final class UiThemeConfig {
                             0.60f, 1.00f, 1.30f,
                             true, true, true, true, true)),
 
-            // 12. Warm bronze & oxidized copper workshop CAD
+            // 12. Classic obsidian glass & cyan (legacy ID kept for saved configs)
             new PresetDefinition(
-                    "copper_workshop", "Copper Workshop", "Bronze & oxidized patina",
+                    "sleek_default", "Obsidian Cyan", "Obsidian glass & cyan",
                     new UiThemeProfile(
-                            0xEA7B46, 0x38B2AC, 0x4FD1C5,
-                            0x140E0C, 0x1B1310, 0xFBD38D, 0xFFF7ED,
-                            0.95f, 1.04f, CORNER_SHARP, PATTERN_CAD_LINES,
-                            0.58f, 0.88f, 0.85f,
-                            true, true, true, true, true))
+                            0x38BDF8, 0x6366F1, 0x34D399,
+                            0x0B0F17, 0x0E131E, 0xFFFFFF, 0xF8FAFC,
+                            0.94f, 1.00f, CORNER_SLEEK, PATTERN_DOTS,
+                            0.55f, 0.90f, 1.00f,
+                            false, false, true, true, true))
     );
 
     private static final Map<String, PresetDefinition> PRESET_BY_ID = new LinkedHashMap<>();

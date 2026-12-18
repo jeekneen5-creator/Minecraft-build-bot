@@ -71,6 +71,7 @@ public class SleekConfig {
 
     // --- UI Theme Studio (Per-Preset Saved Customizations) ---
     public String activeUiPreset = UiThemeConfig.DEFAULT_PRESET_ID;
+    public int uiThemeDefaultVersion = 0;
     public Map<String, UiThemeConfig.UiThemeProfile> uiPresets = new LinkedHashMap<>();
 
     // --- Vanilla Conformance / Protocol Parity ---
@@ -167,6 +168,12 @@ public class SleekConfig {
         if (this.preset == null || this.preset.isBlank()) this.preset = "Hyper-Realistic";
         if (this.activeUiPreset == null || this.activeUiPreset.isBlank()) {
             this.activeUiPreset = UiThemeConfig.DEFAULT_PRESET_ID;
+        }
+        if (this.uiThemeDefaultVersion < 2) {
+            if ("sleek_default".equals(this.activeUiPreset)) {
+                this.activeUiPreset = UiThemeConfig.DEFAULT_PRESET_ID;
+            }
+            this.uiThemeDefaultVersion = 2;
         }
         this.activeUiPreset = UiThemeConfig.getPresetDefinition(this.activeUiPreset).id();
         if (this.uiPresets == null) {
