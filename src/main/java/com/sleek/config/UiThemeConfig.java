@@ -10,7 +10,7 @@ import java.util.Map;
  * directly to that preset's slot so switching away and back always restores your exact tweaks.
  */
 public final class UiThemeConfig {
-    public static final String DEFAULT_PRESET_ID = "sleek_default";
+    public static final String DEFAULT_PRESET_ID = "copper_workshop";
 
     public static final int CORNER_SHARP = 0;
     public static final int CORNER_SLEEK = 1;
@@ -133,7 +133,7 @@ public final class UiThemeConfig {
     public static final List<PresetDefinition> PRESETS = List.of(
             // 1. Exact current obsidian-cyan Sleek design as the true default!
             new PresetDefinition(
-                    DEFAULT_PRESET_ID, "Sleek Default", "Obsidian glass & cyan",
+                    "sleek_default", "Sleek Default", "Obsidian glass & cyan",
                     new UiThemeProfile(
                             0x38BDF8, 0x6366F1, 0x34D399,
                             0x0B0F17, 0x0E131E, 0xFFFFFF, 0xF8FAFC,

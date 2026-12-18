@@ -2002,7 +2002,8 @@ public final class HumanPlacer {
                         player.getX() - (justArrivedSpot.getX() + 0.5),
                         player.getZ() - (justArrivedSpot.getZ() + 0.5));
                 double dySurf = Math.abs(player.getY() - HumanNavigator.getSurfaceY(level, justArrivedSpot));
-                if (offCenter > 0.17 && offCenter < 1.35 && dySurf < 0.85
+                double recenterMin = HumanNavigator.isStandingOnSlipperyFloor(level, player) ? 0.42 : 0.17;
+                if (offCenter > recenterMin && offCenter < 1.35 && dySurf < 0.85
                         && HumanNavigator.isWalkableSpot(level, justArrivedSpot)
                         && HumanNavigator.navigateToPrecise(level, player, justArrivedSpot)) {
                     precisionCenteredCurrentArrival = true;
@@ -2024,7 +2025,8 @@ public final class HumanPlacer {
             double offCenter = Math.hypot(
                     player.getX() - (stepSpot.getX() + 0.5),
                     player.getZ() - (stepSpot.getZ() + 0.5));
-            if (offCenter > 0.16 && HumanNavigator.isWalkableSpot(level, stepSpot)
+            double recenterMin = HumanNavigator.isStandingOnSlipperyFloor(level, player) ? 0.42 : 0.16;
+            if (offCenter > recenterMin && HumanNavigator.isWalkableSpot(level, stepSpot)
                     && HumanNavigator.navigateToPrecise(level, player, stepSpot)) {
                 walkingForTarget = null;
                 walkingToSpot = stepSpot;

@@ -19,6 +19,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.BubbleColumnBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.IceBlock;
 import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.VineBlock;
@@ -106,6 +107,7 @@ public final class HumanNavigator {
     private static int sprintJumpLandDelay = 0;
     private static double arrivalStopRadius = 0.42;
     private static double sprintStopDist = 4.2;
+    private static int slipFinalSettleTicks = 0;
     private static float smoothSlopePitchBias = 0.0f;
     private static int waterNudgeTicks = 0;
     private static int waterNudgeRestTicks = 0;
@@ -189,6 +191,7 @@ public final class HumanNavigator {
         arrivalStopRadius = precise
                 ? (0.14 + RNG.nextDouble() * 0.06)
                 : (0.34 + RNG.nextDouble() * 0.22);
+        slipFinalSettleTicks = 0;
         sprintStopDist = 3.3 + RNG.nextDouble() * 1.9;
         int baseBudget = computeWalkBudgetTicks(level, start, path, activeHorizonPath);
         resetWatchdogs(player.position(), goalFeet, baseBudget);
@@ -268,6 +271,7 @@ public final class HumanNavigator {
         netAnchorPos = null;
         bestGoalDistSq = Double.MAX_VALUE;
         forwardWalkTicks = 0;
+        slipFinalSettleTicks = 0;
         releaseAllKeys(mc);
     }
 
@@ -392,10 +396,12 @@ public final class HumanNavigator {
         boolean floorWaterlogged = !level.getFluidState(finalGoal.below()).isEmpty()
                 && !level.getBlockState(finalGoal.below()).getCollisionShape(level, finalGoal.below()).isEmpty();
         boolean dryGoalWhileWet = !isWaterFluid(level, finalGoal) && !floorWaterlogged && player.isInWater();
-        double goalRadius = isWaterFluid(level, finalGoal)
+        boolean inWater = player.isInWater();
+        boolean onSlipperyFloor = !inWater && isStandingOnSlipperyFloor(level, player);
+        double effectiveGoalRadius = isWaterFluid(level, finalGoal)
                 ? Math.max(0.50, arrivalStopRadius + 0.14)
-                : arrivalStopRadius;
-        if (!dryGoalWhileWet && finalHoriz < goalRadius && finalDy < 0.85) {
+                : (onSlipperyFloor ? Math.max(arrivalStopRadius, 0.36) : arrivalStopRadius);
+        if (!dryGoalWhileWet && finalHoriz < effectiveGoalRadius && finalDy < 0.85) {
             lastWalkFailed = false;
             stop(mc);
             return true;
@@ -406,12 +412,22 @@ public final class HumanNavigator {
             return true;
         }
 
+        // Anti-oscillation settle guard on ice/packed ice/blue ice: if we've been sliding back and forth
+        // right over the final goal tile within comfortable reach, accept arrival cleanly.
+        if (onSlipperyFloor && pathIndex >= Math.max(0, path.size() - 1) && finalHoriz < 0.72 && finalDy < 0.85) {
+            if (++slipFinalSettleTicks >= 16) {
+                lastWalkFailed = false;
+                stop(mc);
+                return true;
+            }
+        } else {
+            slipFinalSettleTicks = 0;
+        }
+
         if (totalWalkTicks > maxWalkTicks) {
             abortWalk(mc);
             return true;
         }
-
-        boolean inWater = player.isInWater();
 
         // Track BOTH micro-progress (>0.28b) AND net displacement / goal-closeness (>1.15b)
         // so oscillating back-and-forth on a corner or lip can NEVER dodge stall detection!
@@ -520,7 +536,9 @@ public final class HumanNavigator {
             BlockPos nxt = hasNext ? path.get(pathIndex + 1) : null;
             boolean nextGap = hasNext && (pathIndex + 1) < wpGapLanding.length && wpGapLanding[pathIndex + 1];
 
-            double advRadius = (hasNext && nextGap) ? 0.35 : (hasNext ? 0.58 : Math.min(0.36, arrivalStopRadius));
+            double advRadius = (hasNext && nextGap)
+                    ? 0.35
+                    : (hasNext ? 0.58 : Math.min(onSlipperyFloor ? 0.40 : 0.36, effectiveGoalRadius));
             if (hasNext) {
                 boolean isCorner = false;
                 if (pathIndex > 0) {
@@ -841,6 +859,7 @@ public final class HumanNavigator {
         boolean pressW = false, pressS = false, pressA = false, pressD = false;
         float relAngle = 0.0f;
         double moveDist = Math.hypot(moveDx, moveDz);
+        boolean iceBrakeShift = onSlipperyFloor && nextWpOrNull == null && horizToWp < 1.35;
         if (moveDist > stopDeadzone || horizToWp > stopDeadzone) {
             float moveYaw = (float) (Math.toDegrees(Math.atan2(moveDz, moveDx)) - 90.0);
             relAngle = Mth.wrapDegrees(moveYaw - player.getYRot());
@@ -871,18 +890,42 @@ public final class HumanNavigator {
                 pressD = allowStrafe && (prevPressD
                         ? (relAngle > 18.0f && relAngle < 135.0f)
                         : (relAngle > 32.0f && relAngle < 132.0f));
-                // Clean natural stop-coasting on final ~0.55b of a dry walk so we don't overshoot & backstep
-                if (nextWpOrNull == null && player.onGround() && horizToWp < 0.58) {
-                    double speedSq = player.getDeltaMovement().x * player.getDeltaMovement().x
-                            + player.getDeltaMovement().z * player.getDeltaMovement().z;
-                    double dotToward = player.getDeltaMovement().x * rawMoveDx + player.getDeltaMovement().z * rawMoveDz;
-                    if (speedSq > 0.14 * 0.14 && dotToward > 0.0) {
+                // Clean natural stop-coasting on final approach of a dry walk so we don't overshoot & backstep
+                if (nextWpOrNull == null && player.onGround()) {
+                    double vx = player.getDeltaMovement().x;
+                    double vz = player.getDeltaMovement().z;
+                    double horizSpeed = Math.hypot(vx, vz);
+                    double dotToward = vx * rawMoveDx + vz * rawMoveDz;
+                    if (onSlipperyFloor) {
+                        // On ice, velocity decays slowly (~0.89x/tick): sneak-damp inside 1.35b and coast early
+                        // before sliding past the goal tile instead of accelerating into a pendulum loop.
+                        if (horizToWp < 1.35) {
+                            iceBrakeShift = true;
+                        }
+                        if (dotToward > 0.0 && horizToWp <= Math.max(0.55, horizSpeed * 6.5)) {
+                            pressW = false;
+                            pressS = false;
+                            pressA = false;
+                            pressD = false;
+                            iceBrakeShift = true;
+                        } else if (dotToward < 0.0 && horizSpeed > 0.11 && horizToWp < 1.45) {
+                            // Already sliding past the goal — hold sneak and let ice bleed off speed first
+                            pressW = false;
+                            pressS = false;
+                            pressA = false;
+                            pressD = false;
+                            iceBrakeShift = true;
+                        }
+                    } else if (horizToWp < 0.58 && horizSpeed > 0.14 && dotToward > 0.0) {
                         pressW = false;
+                        pressS = false;
                         pressA = false;
                         pressD = false;
                     }
                 }
             }
+        } else if (onSlipperyFloor && nextWpOrNull == null) {
+            iceBrakeShift = true;
         }
         prevPressW = pressW;
         prevPressS = pressS;
@@ -909,11 +952,13 @@ public final class HumanNavigator {
             sharpTurnAhead = Math.abs(Mth.wrapDegrees(a2 - a1)) > 35.0f;
         }
         boolean sprintReady = SESSION_TOGGLE_SPRINT || forwardWalkTicks >= sprintDelayThreshold || player.isSprinting();
+        double effSprintStopDist = onSlipperyFloor ? Math.max(sprintStopDist, 5.5) : sprintStopDist;
         boolean safeToSprint = !inWater && !climbingNow
                 && !nearLedgeOrLavaNow
                 && !approachingDrop
                 && !sharpTurnAhead
-                && remainingDist > sprintStopDist
+                && !iceBrakeShift
+                && remainingDist > effSprintStopDist
                 && player.getFoodData().getFoodLevel() > 6
                 && !player.horizontalCollision
                 && sprintReady;
@@ -968,6 +1013,7 @@ public final class HumanNavigator {
             boolean flatSprintJump = !isGapJump
                     && !nearLedgeOrLavaNow
                     && !approachingDrop
+                    && !onSlipperyFloor
                     && sprintJumpEnabled
                     && pressSprint
                     && player.isSprinting()
@@ -1072,6 +1118,10 @@ public final class HumanNavigator {
             }
         }
 
+        if (iceBrakeShift && !inWater && !climbingNow) {
+            pressShift = true;
+            pressSprint = false;
+        }
         mc.options.keyUp.setDown(pressW);
         mc.options.keyDown.setDown(pressS);
         mc.options.keyLeft.setDown(pressA);
@@ -1337,6 +1387,7 @@ public final class HumanNavigator {
         ticksWithoutProgress = 0;
         ticksWithoutNetProgress = 0;
         ticksOnWaypoint = 0;
+        slipFinalSettleTicks = 0;
         progressAnchorPos = null;
         netAnchorPos = null;
         softRestartPauseTicks = 3;
@@ -1369,6 +1420,7 @@ public final class HumanNavigator {
             ticksWithoutProgress = 0;
             ticksWithoutNetProgress = 0;
             ticksOnWaypoint = 0;
+            slipFinalSettleTicks = 0;
             maxWalkTicks = totalWalkTicks + computeWalkBudgetTicks(level, liveStart, path, activeHorizonPath);
             return false;
         }
@@ -2613,6 +2665,23 @@ private static double wallHugPenalty(ClientLevel level, BlockPos feet) {
         if (belowState.isAir()) return false;
         VoxelShape belowShape = belowState.getCollisionShape(level, below);
         return !belowShape.isEmpty() && belowShape != Shapes.block() && belowShape.max(Direction.Axis.Y) > 1.05;
+    }
+
+    public static boolean isSlipperyBlock(BlockState state) {
+        if (state == null) return false;
+        return state.getBlock() instanceof IceBlock
+                || state.is(Blocks.ICE)
+                || state.is(Blocks.PACKED_ICE)
+                || state.is(Blocks.BLUE_ICE)
+                || state.is(Blocks.FROSTED_ICE);
+    }
+
+    public static boolean isStandingOnSlipperyFloor(ClientLevel level, LocalPlayer player) {
+        if (level == null || player == null) return false;
+        BlockPos under = BlockPos.containing(player.getX(), player.getY() - 0.15, player.getZ());
+        if (level.isLoaded(under) && isSlipperyBlock(level.getBlockState(under))) return true;
+        BlockPos feetBelow = getPlayerFeetPos(player).below();
+        return level.isLoaded(feetBelow) && isSlipperyBlock(level.getBlockState(feetBelow));
     }
 
     public static boolean isPassableBlock(ClientLevel level, BlockPos pos) {

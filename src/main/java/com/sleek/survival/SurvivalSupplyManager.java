@@ -1628,7 +1628,8 @@ public final class SurvivalSupplyManager {
                 BlockPos refined = findStandingSpotForChest(mc.level, player, targetChest);
                 double offCenter = Math.hypot((standSpot.getX() + 0.5) - player.getX(),
                         (standSpot.getZ() + 0.5) - player.getZ());
-                boolean shouldRecenterSame = refined != null && refined.equals(standSpot) && offCenter > 0.22 && phaseTicks < 24;
+                double recenterMin = HumanNavigator.isStandingOnSlipperyFloor(mc.level, player) ? 0.42 : 0.22;
+                boolean shouldRecenterSame = refined != null && refined.equals(standSpot) && offCenter > recenterMin && phaseTicks < 24;
                 if (refined != null && (!refined.equals(standSpot) || shouldRecenterSame)
                         && HumanNavigator.navigateToPrecise(mc.level, player, refined)) {
                     standSpot = refined;
