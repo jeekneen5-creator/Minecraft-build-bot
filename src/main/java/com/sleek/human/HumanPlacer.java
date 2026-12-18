@@ -1,0 +1,3975 @@
+package com.sleek.human;
+
+import com.mojang.blaze3d.platform.InputConstants;
+import com.sleek.SleekClient;
+import com.sleek.blueprint.BlueprintManager;
+import com.sleek.blueprint.MaterialTracker;
+import com.sleek.config.SleekConfig;
+import com.sleek.survival.SurvivalSupplyManager;
+import com.sleek.ui.SleekDashboardScreen;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.AbstractClientPlayer;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.Holder;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.HangingSignItem;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.enchantment.Enchantment;
+import net.minecraft.world.item.enchantment.Enchantments;
+import net.minecraft.world.item.enchantment.ItemEnchantments;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.ComparatorBlock;
+import net.minecraft.world.level.block.NoteBlock;
+import net.minecraft.world.level.block.RepeaterBlock;
+import net.minecraft.world.level.block.SignBlock;
+import net.minecraft.world.level.block.SlabBlock;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.level.block.state.properties.SlabType;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+
+public final class HumanPlacer {
+    private static final Random RNG = new Random();
+    private static final double BUILD_REACH = 4.25;
+    private static final double MAX_CLICK_REACH = 4.45;
+    private static final double EYE_HEIGHT = 1.62;
+    private static final double CROUCH_EYE_DROP = 0.35;
+    private static final double SCAFFOLD_SNEAK_EYE_DROP = CROUCH_EYE_DROP + 0.18;
+    private static final double JUMP_EYE_BOOST = 0.86;
+    private static final long WALK_PLANNER_BUDGET_NANOS = 5_500_000L;
+    private static final long FALLBACK_TICK_BUDGET_NANOS = 9_000_000L;
+    private static final int REACHABLE_FLOOD_LIMIT = 1200;
+    private static int fallbackCursor = 0;
+    private static final AABB FULL_CUBE = new AABB(0, 0, 0, 1, 1, 1);
+    private static final double[][] HORIZ_FACE_PTS = {
+            {0.50, 0.50}, {0.50, 0.82}, {0.50, 0.93}, {0.50, 0.24}, {0.50, 0.12},
+            {0.22, 0.84}, {0.78, 0.84}, {0.22, 0.28}, {0.78, 0.28}
+    };
+    private static final double[][] VERT_FACE_PTS = {
+            {0.50, 0.50}, {0.22, 0.50}, {0.78, 0.50}, {0.50, 0.22}, {0.50, 0.78},
+            {0.12, 0.50}, {0.88, 0.50}, {0.50, 0.12}, {0.50, 0.88},
+            {0.18, 0.18}, {0.82, 0.82}, {0.18, 0.82}, {0.82, 0.18}
+    };
+    private static final double[][] THIN_FACE_PTS = {
+            {0.50, 0.50}, {0.50, 0.24}, {0.50, 0.76}, {0.24, 0.50}, {0.76, 0.50}
+    };
+    private static final double[] FLUID_HORIZ_HEIGHTS = {0.50, 0.78, 0.25};
+    private static final double[][] SLAB_OFFSETS = {
+            {0.50, 0.50}, {0.28, 0.28}, {0.72, 0.72}, {0.28, 0.72}, {0.72, 0.28}
+    };
+    private static final Direction[] ORDER_TOP_HALF = {
+            Direction.UP, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.DOWN
+    };
+    private static final Direction[] ORDER_BOTTOM_HALF = {
+            Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP
+    };
+
+    private enum ActionKind { PLACE, PLACE_WATER, PLACE_LAVA, WATERLOG, CONFIGURE, BREAK_WRONG }
+
+    private record ActionCandidate(
+            ActionKind kind,
+            BlockPos targetPos,
+            BlockState desiredState,
+            BlockPos clickedBlockPos,
+            Direction clickedFace,
+            Vec3 hitPoint,
+            Item neededItem,
+            boolean needsJump,
+            boolean needsSneak,
+            double score
+    ) {}
+
+    private record SupportHit(BlockPos clickedPos, Direction face, Vec3 hitVec, boolean needsJump, boolean needsSneak) {}
+
+    private static boolean running = false;
+    private static String statusText = "IDLE";
+    private static ActionCandidate activeAction = null;
+    private static int activeHotbarSlot = -1;
+    private static BlockPos lastPlacedPos = null;
+    private static Item lastPlacedItem = null;
+
+    private static BlockPos walkingForTarget = null;
+    private static BlockPos walkingToSpot = null;
+    private static BlockPos justArrivedForTarget = null;
+    private static BlockPos justArrivedSpot = null;
+    private static long justArrivedSpotUntilTick = -100;
+    private static Vec3 activeWaterAnchor = null;
+
+    private static int cooldownTicks = 0;
+    private static int hotbarSwapDelay = 0;
+    private static int aimTicks = 0;
+    private static int blockedAimTicks = 0;
+    private static int lostLosGraceTicks = 0;
+    private static int clickNoOpCount = 0;
+    private static boolean scaffoldSneakCommitted = false;
+    private static double scaffoldSneakStartY = 0.0;
+    private static int settleTicks = 0;
+    private static int requiredSettleTicks = 3;
+    private static int miningTicks = 0;
+    private static boolean isBreakingActive = false;
+    private static int sneakHeldTicks = 0;
+    private static int postSneakHoldTicks = 0;
+    private static int requiredSneakPreTicks = 2;
+    private static long lastInteractionClickTick = -100;
+    private static long expectSignGuiUntilTick = -100;
+    private static boolean closingSignGui = false;
+    private static int unexpectedGuiTicks = 0;
+    private static int unexpectedGuiCloseDelay = 8;
+    private static int consecutiveBurst = 0;
+    private static int blocksUntilMicroBreak = 10;
+    private static int blocksUntilFocusShift = 48;
+    private static boolean wasPausedLastTick = false;
+    private static double preferredVantageDist = 2.35;
+    private static final Map<BlockPos, Long> pendingConfirmUntilTick = new HashMap<>();
+    private static float focusPaceMult = 1.0f;
+    private static long sessionBuildTicks = 0;
+    private static long nextShortPauseTick = 700;
+    private static long nextMedPauseTick = 3000;
+    private static long nextLongAfkTick = 12000;
+    private static boolean attackKeyHeldBySleek = false;
+    private static BlockPos delayedMisplacePos = null;
+    private static long delayedMisplaceNoticeTick = -1;
+    private static BlockPos pendingOrientCheckPos = null;
+    private static BlockState pendingOrientExpected = null;
+    private static boolean activeActionIsLookOnly = false;
+    private static int lookOnlyHoldTicks = 0;
+    private static long nextAllowedLookOnlyTick = 180;
+    private static boolean activeActionIsChangeMind = false;
+    private static int changeMindAbortTicks = 0;
+    private static long nextAllowedChangeMindTick = 240;
+    private static boolean activeActionIsWrongTap = false;
+    private static long nextAllowedWrongTapTick = 500;
+    private static boolean deepAfkPauseActive = false;
+    private static int deepAfkInitialTicks = 0;
+    private static int damageReactDelayTicks = -1;
+    private static float pendingDamageInitialHealth = -1f;
+    private static long lastIgnoredFallTick = -1000L;
+    private static Vec3 lastObservedPlayerPos = null;
+    private static int lastObservedPlayerId = -1;
+    private static long lastObservedTimeMs = 0L;
+    private static int surfaceAirThreshold = 120;
+    private static boolean pendingConfigOvershoot = false;
+    private static long nextAllowedConfigOvershootTick = 300;
+    private static double waterBobTarget = 0.22;
+    private static int waterBobTicks = 0;
+    private static boolean jumpTriggered = false;
+    private static int jumpAirTicks = 0;
+    private static int jumpAttempts = 0;
+    private static int consecutiveWalkFailures = 0;
+    private static long lastProgressTick = 0;
+    private static long lastSoftRestartTick = -200;
+    private static long lastBlacklistClearTick = -200;
+    private static float lastKnownHealth = -1f;
+    private static long lastDiagLogTick = -200;
+
+    private static BlockPos cachedReachableFeet = null;
+    private static long cachedReachableTick = -100;
+    private static Set<BlockPos> cachedReachable = null;
+    private static boolean cachedReachableComplete = false;
+
+    private static int cachedActiveLayerY = Integer.MAX_VALUE;
+    private static int cachedLowestAnyItemLayerY = Integer.MAX_VALUE;
+    private static int cachedLowestWithItemLayerY = Integer.MAX_VALUE;
+    private static long cachedActiveLayerTick = -100;
+
+    private static final Map<BlockPos, Long> skippedUntilTick = new HashMap<>();
+    private static final Map<BlockPos, Long> badVantageUntilTick = new HashMap<>();
+    private static final Map<BlockPos, Long> unwalkableUntilTick = new HashMap<>();
+    private static final Map<BlockPos, Integer> breakCountByPos = new HashMap<>();
+    private static final Map<BlockPos, Integer> configureClicksByPos = new HashMap<>();
+    private static BlockPos accidentalMisplacePos = null;
+    private static boolean activeActionIsMistake = false;
+    private static boolean activeActionIsMissSwing = false;
+    private static boolean activeActionIsOrientMistake = false;
+    private static long nextAllowedMistakeTick = 400;
+    private static long nextAllowedMissSwingTick = 320;
+    private static long nextAllowedOrientMistakeTick = 500;
+    private static long localTick = 0;
+
+    private HumanPlacer() {}
+
+    public static void start() {
+        if (!BlueprintManager.hasPlacement()) return;
+        running = true;
+        SleekClient.setPaused(false);
+        activeAction = null;
+        activeHotbarSlot = -1;
+        walkingForTarget = null;
+        walkingToSpot = null;
+        justArrivedForTarget = null;
+        justArrivedSpot = null;
+        justArrivedSpotUntilTick = -100;
+        activeWaterAnchor = null;
+        cachedActiveLayerY = Integer.MAX_VALUE;
+        cachedLowestAnyItemLayerY = Integer.MAX_VALUE;
+        cachedLowestWithItemLayerY = Integer.MAX_VALUE;
+        accidentalMisplacePos = null;
+        lastObservedPlayerPos = null;
+        lastObservedPlayerId = -1;
+        lastObservedTimeMs = 0L;
+        damageReactDelayTicks = -1;
+        pendingDamageInitialHealth = -1f;
+        postSneakHoldTicks = 0;
+        activeActionIsMistake = false;
+        activeActionIsMissSwing = false;
+        activeActionIsOrientMistake = false;
+        nextAllowedMistakeTick = localTick + 400 + RNG.nextInt(300);
+        nextAllowedMissSwingTick = localTick + 250 + RNG.nextInt(300);
+        nextAllowedOrientMistakeTick = localTick + 450 + RNG.nextInt(350);
+        skippedUntilTick.clear();
+        badVantageUntilTick.clear();
+        unwalkableUntilTick.clear();
+        breakCountByPos.clear();
+        configureClicksByPos.clear();
+        invalidateReachableCache();
+        HumanNavigator.clearFailedGoalMemory();
+        ScaffoldController.clearBlacklists();
+        WaterClutchController.clearBlacklists();
+        cooldownTicks = 3;
+        aimTicks = 0;
+        blockedAimTicks = 0;
+        lostLosGraceTicks = 0;
+        clickNoOpCount = 0;
+        scaffoldSneakCommitted = false;
+        settleTicks = 0;
+        miningTicks = 0;
+        isBreakingActive = false;
+        sneakHeldTicks = 0;
+        lastInteractionClickTick = -100;
+        expectSignGuiUntilTick = -100;
+        closingSignGui = false;
+        unexpectedGuiTicks = 0;
+        jumpTriggered = false;
+        jumpAirTicks = 0;
+        jumpAttempts = 0;
+        consecutiveWalkFailures = 0;
+        lastProgressTick = localTick;
+        lastSoftRestartTick = localTick - 200;
+        lastBlacklistClearTick = localTick - 200;
+        consecutiveBurst = 0;
+        pendingConfirmUntilTick.clear();
+        wasPausedLastTick = false;
+        preferredVantageDist = 1.90 + RNG.nextDouble() * 1.35;
+        blocksUntilMicroBreak = HumanLookController.exponentialTicks(12.0, 5, 28);
+        blocksUntilFocusShift = HumanLookController.exponentialTicks(55.0, 22, 120);
+        focusPaceMult = 0.90f + RNG.nextFloat() * 0.25f;
+        sessionBuildTicks = 0;
+        nextShortPauseTick = localTick + HumanLookController.exponentialTicks(950.0, 360, 2400);
+        nextMedPauseTick = localTick + HumanLookController.exponentialTicks(3800.0, 1400, 9600);
+        nextLongAfkTick = localTick + HumanLookController.exponentialTicks(15000.0, 6000, 32000);
+        delayedMisplacePos = null;
+        delayedMisplaceNoticeTick = -1;
+        pendingOrientCheckPos = null;
+        pendingOrientExpected = null;
+        activeActionIsLookOnly = false;
+        lookOnlyHoldTicks = 0;
+        nextAllowedLookOnlyTick = localTick + 140 + RNG.nextInt(220);
+        activeActionIsChangeMind = false;
+        changeMindAbortTicks = 0;
+        nextAllowedChangeMindTick = localTick + 200 + RNG.nextInt(260);
+        activeActionIsWrongTap = false;
+        nextAllowedWrongTapTick = localTick + 420 + RNG.nextInt(500);
+        deepAfkPauseActive = false;
+        deepAfkInitialTicks = 0;
+        damageReactDelayTicks = -1;
+        pendingDamageInitialHealth = -1f;
+        lastObservedPlayerPos = null;
+        surfaceAirThreshold = 85 + RNG.nextInt(80);
+        postSneakHoldTicks = 0;
+        pendingConfigOvershoot = false;
+        nextAllowedConfigOvershootTick = localTick + 260 + RNG.nextInt(300);
+        statusText = "SCANNING";
+        Minecraft mc = Minecraft.getInstance();
+        lastKnownHealth = mc.player != null ? mc.player.getHealth() : -1f;
+    }
+
+    public static void stop() {
+        running = false;
+        activeAction = null;
+        activeHotbarSlot = -1;
+        walkingForTarget = null;
+        walkingToSpot = null;
+        justArrivedForTarget = null;
+        justArrivedSpot = null;
+        justArrivedSpotUntilTick = -100;
+        activeWaterAnchor = null;
+        cachedActiveLayerY = Integer.MAX_VALUE;
+        cachedLowestAnyItemLayerY = Integer.MAX_VALUE;
+        cachedLowestWithItemLayerY = Integer.MAX_VALUE;
+        accidentalMisplacePos = null;
+        delayedMisplacePos = null;
+        delayedMisplaceNoticeTick = -1;
+        pendingOrientCheckPos = null;
+        pendingOrientExpected = null;
+        activeActionIsLookOnly = false;
+        lookOnlyHoldTicks = 0;
+        activeActionIsChangeMind = false;
+        changeMindAbortTicks = 0;
+        activeActionIsWrongTap = false;
+        deepAfkPauseActive = false;
+        deepAfkInitialTicks = 0;
+        lastObservedPlayerPos = null;
+        lastObservedPlayerId = -1;
+        lastObservedTimeMs = 0L;
+        damageReactDelayTicks = -1;
+        pendingDamageInitialHealth = -1f;
+        postSneakHoldTicks = 0;
+        activeActionIsMistake = false;
+        activeActionIsMissSwing = false;
+        activeActionIsOrientMistake = false;
+        jumpTriggered = false;
+        jumpAirTicks = 0;
+        jumpAttempts = 0;
+        consecutiveWalkFailures = 0;
+        isBreakingActive = false;
+        expectSignGuiUntilTick = -100;
+        closingSignGui = false;
+        unexpectedGuiTicks = 0;
+        invalidateReachableCache();
+        pendingConfirmUntilTick.clear();
+        wasPausedLastTick = false;
+        Minecraft mc = Minecraft.getInstance();
+        releaseAttackKey(mc);
+        if (mc != null && mc.options != null) {
+            mc.options.keyUse.setDown(false);
+        }
+        HumanLookController.resetAll();
+        HumanHotbarController.reset();
+        HumanNavigator.clearFailedGoalMemory();
+        HumanNavigator.stop(mc);
+        ScaffoldController.reset(mc);
+        WaterClutchController.stop(mc);
+        SurvivalSupplyManager.stop(mc);
+        statusText = "IDLE";
+    }
+
+    private static void invalidateReachableCache() {
+        cachedReachableFeet = null;
+        cachedReachable = null;
+        cachedReachableComplete = false;
+        cachedReachableTick = -100;
+        cachedActiveLayerTick = -100;
+        fallbackCursor = 0;
+    }
+
+    public static int getActiveLayerYOrDefault(int fallbackY) {
+        if (!running || !SleekConfig.get().layerByLayer || cachedActiveLayerY == Integer.MAX_VALUE) {
+            return fallbackY;
+        }
+        return cachedActiveLayerY;
+    }
+
+    public static int getActiveLayerYForShaft(LocalPlayer player, ClientLevel level) {
+        if (player == null || level == null) return Integer.MAX_VALUE;
+        return computeActiveLayerY(player, level);
+    }
+
+    public static void notifyBlueprintWorkExternal() {
+        lastProgressTick = localTick;
+        lastBlacklistClearTick = localTick - 140;
+        consecutiveWalkFailures = 0;
+        ScaffoldController.notifyBlueprintProgress();
+        invalidateReachableCache();
+        BlueprintManager.markStatsDirty();
+    }
+
+    private static int computeActiveLayerY(LocalPlayer player, ClientLevel level) {
+        if (!SleekConfig.get().layerByLayer || !BlueprintManager.hasPlacement()) {
+            cachedActiveLayerY = Integer.MAX_VALUE;
+            cachedLowestAnyItemLayerY = Integer.MAX_VALUE;
+            cachedLowestWithItemLayerY = Integer.MAX_VALUE;
+            cachedActiveLayerTick = localTick;
+            return Integer.MAX_VALUE;
+        }
+        if (localTick - cachedActiveLayerTick < 10) {
+            return cachedActiveLayerY;
+        }
+
+        List<BlueprintManager.PlacedBlock> placedBlocks = BlueprintManager.getPlacedBlocks();
+        Inventory inv = player.getInventory();
+        int lowestWithItemY = Integer.MAX_VALUE;
+        int lowestAnyItemY = Integer.MAX_VALUE;
+
+        for (int i = 0, n = placedBlocks.size(); i < n; i++) {
+            BlueprintManager.PlacedBlock pb = placedBlocks.get(i);
+            BlockPos worldPos = pb.worldPos();
+            if (!level.isLoaded(worldPos)) continue;
+            int y = worldPos.getY();
+            if (y >= lowestWithItemY && y >= lowestAnyItemY) continue;
+
+            BlockState expected = pb.expectedState();
+            BlockState actual = level.getBlockState(worldPos);
+            if (BlueprintManager.isBlockSatisfied(level, worldPos, actual, expected)) continue;
+
+            if (RedstonePlacementRules.needsRightClickConfig(actual, expected)) {
+                if (y < lowestWithItemY) lowestWithItemY = y;
+                if (y < lowestAnyItemY) lowestAnyItemY = y;
+                continue;
+            }
+            if (RedstonePlacementRules.needsWaterlogging(level, worldPos, actual, expected)) {
+                if (!level.dimension().equals(Level.NETHER)) {
+                    if (y < lowestAnyItemY) lowestAnyItemY = y;
+                    if (BlueprintManager.isWaterReadyToPlace(level, worldPos)
+                            && SurvivalSupplyManager.hasSpendableWaterBucket(player, level)
+                            && y < lowestWithItemY) {
+                        lowestWithItemY = y;
+                    }
+                }
+                continue;
+            }
+            if (RedstonePlacementRules.isWaterSource(expected)) {
+                if (!actual.canBeReplaced()) {
+                    if (canSafelyBreakWrongBlock(level, worldPos, actual)) {
+                        if (y < lowestWithItemY) lowestWithItemY = y;
+                        if (y < lowestAnyItemY) lowestAnyItemY = y;
+                    } else if (actual.is(Blocks.SCAFFOLDING) && !BlueprintManager.isBlueprintScaffolding(worldPos)
+                            && !level.dimension().equals(Level.NETHER)) {
+                        if (y < lowestAnyItemY) lowestAnyItemY = y;
+                        if (BlueprintManager.isWaterReadyToPlace(level, worldPos)
+                                && SurvivalSupplyManager.hasSpendableWaterBucket(player, level)
+                                && y < lowestWithItemY) {
+                            lowestWithItemY = y;
+                        }
+                    }
+                    continue;
+                }
+                if (!level.dimension().equals(Level.NETHER)) {
+                    if (y < lowestAnyItemY) lowestAnyItemY = y;
+                    if (BlueprintManager.isWaterReadyToPlace(level, worldPos)
+                            && SurvivalSupplyManager.hasSpendableWaterBucket(player, level)
+                            && y < lowestWithItemY) {
+                        lowestWithItemY = y;
+                    }
+                }
+                continue;
+            }
+            if (RedstonePlacementRules.isLavaSource(expected)) {
+                if (!actual.canBeReplaced()) {
+                    if (canSafelyBreakWrongBlock(level, worldPos, actual)) {
+                        if (y < lowestWithItemY) lowestWithItemY = y;
+                        if (y < lowestAnyItemY) lowestAnyItemY = y;
+                    } else if (actual.is(Blocks.SCAFFOLDING) && !BlueprintManager.isBlueprintScaffolding(worldPos)) {
+                        if (y < lowestAnyItemY) lowestAnyItemY = y;
+                        if (BlueprintManager.isLavaReadyToPlace(level, worldPos)
+                                && SurvivalSupplyManager.hasItemInInventory(inv, Items.LAVA_BUCKET)
+                                && y < lowestWithItemY) {
+                            lowestWithItemY = y;
+                        }
+                    }
+                    continue;
+                }
+                if (y < lowestAnyItemY) lowestAnyItemY = y;
+                if (BlueprintManager.isLavaReadyToPlace(level, worldPos)
+                        && SurvivalSupplyManager.hasItemInInventory(inv, Items.LAVA_BUCKET)
+                        && y < lowestWithItemY) {
+                    lowestWithItemY = y;
+                }
+                continue;
+            }
+
+            boolean secondSlab = RedstonePlacementRules.needsSecondSlab(actual, expected)
+                    || RedstonePlacementRules.needsStackAdd(actual, expected)
+                    || RedstonePlacementRules.needsMultifaceAdd(actual, expected);
+            if (!secondSlab && !actual.canBeReplaced()) {
+                if (canSafelyBreakWrongBlock(level, worldPos, actual)) {
+                    if (y < lowestWithItemY) lowestWithItemY = y;
+                    if (y < lowestAnyItemY) lowestAnyItemY = y;
+                } else if (actual.is(Blocks.SCAFFOLDING) && !BlueprintManager.isBlueprintScaffolding(worldPos)
+                        && !BlueprintManager.wouldSealUnfilledWater(level, worldPos)
+                        && (!RedstonePlacementRules.isCeilingDependent(expected) || RedstonePlacementRules.canBlockSurviveAt(level, worldPos, expected))) {
+                    Item neededItem = RedstonePlacementRules.getRequiredItem(expected);
+                    if (neededItem != Items.AIR) {
+                        if (y < lowestAnyItemY) lowestAnyItemY = y;
+                        if (SurvivalSupplyManager.hasItemInInventory(inv, neededItem) && y < lowestWithItemY) {
+                            lowestWithItemY = y;
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (!secondSlab && (BlueprintManager.wouldSealUnfilledWater(level, worldPos)
+                    || (RedstonePlacementRules.isCeilingDependent(expected) && !RedstonePlacementRules.canBlockSurviveAt(level, worldPos, expected))
+                    || !RedstonePlacementRules.canBlockSurviveAt(level, worldPos, expected))) {
+                continue;
+            }
+            Item neededItem = RedstonePlacementRules.getRequiredItem(expected);
+            if (neededItem == Items.AIR) continue;
+            if (y < lowestAnyItemY) lowestAnyItemY = y;
+            if (SurvivalSupplyManager.hasItemInInventory(inv, neededItem) && y < lowestWithItemY) {
+                lowestWithItemY = y;
+            }
+        }
+
+        cachedLowestAnyItemLayerY = lowestAnyItemY;
+        cachedLowestWithItemLayerY = lowestWithItemY;
+        cachedActiveLayerY = Math.min(lowestWithItemY, lowestAnyItemY);
+        cachedActiveLayerTick = localTick;
+        return cachedActiveLayerY;
+    }
+
+    private static Set<BlockPos> getOrComputeReachable(ClientLevel level, BlockPos feetNow) {
+        if (cachedReachable != null
+                && feetNow.equals(cachedReachableFeet)
+                && (localTick - cachedReachableTick) < 25) {
+            return cachedReachable;
+        }
+        cachedReachable = HumanNavigator.floodWalkableArea(level, feetNow, REACHABLE_FLOOD_LIMIT);
+        cachedReachableComplete = !HumanNavigator.didLastFloodTimeOut() && cachedReachable.size() < REACHABLE_FLOOD_LIMIT;
+        cachedReachableFeet = feetNow.immutable();
+        cachedReachableTick = localTick;
+        return cachedReachable;
+    }
+
+    public static boolean isRunning() { return running && !SleekClient.isPaused(); }
+    public static boolean isSessionActive() { return running; }
+
+    public static String getStatusText() {
+        if (SleekClient.isPaused()) return "PAUSED";
+        if (WaterClutchController.isBusy()) return WaterClutchController.getStatusText();
+        if (SurvivalSupplyManager.isBusy()) return SurvivalSupplyManager.getStatusText();
+        if (ScaffoldController.isBusy()) return ScaffoldController.getStatusText();
+        return statusText;
+    }
+
+    public static BlockPos getCurrentTargetPos() {
+        return activeAction != null ? activeAction.targetPos() : null;
+    }
+
+    public static void notifyInteractionClick() { lastInteractionClickTick = localTick; }
+
+    public static void tick(Minecraft mc) {
+        LocalPlayer player = mc.player;
+        ClientLevel level = mc.level;
+        if (player == null || level == null || mc.gameMode == null || mc.isPaused()) return;
+
+        // Release synthetic keyAttack hold at tick boundary; active mining re-asserts it below
+        if (attackKeyHeldBySleek) {
+            mc.options.keyAttack.setDown(false);
+            attackKeyHeldBySleek = false;
+        }
+
+        sneakHeldTicks = player.isShiftKeyDown() ? (sneakHeldTicks + 1) : 0;
+
+        if (!running) {
+            SurvivalSupplyManager.tick(mc);
+            return;
+        }
+        localTick++;
+        sessionBuildTicks++;
+        ScaffoldController.tickClock();
+        WaterClutchController.tickClock();
+
+        // Always halt cleanly on death/dying regardless of pauseOnDamage config
+        if (!player.isAlive() || player.getHealth() <= 0.0f) {
+            stop();
+            return;
+        }
+
+        if (SleekClient.isPaused()) {
+            wasPausedLastTick = true;
+            clearActiveAim(mc);
+            HumanNavigator.stop(mc);
+            ScaffoldController.pause(mc);
+            WaterClutchController.stop(mc);
+            SurvivalSupplyManager.stop(mc);
+            walkingForTarget = null;
+            walkingToSpot = null;
+            lastObservedPlayerPos = null;
+            lastObservedTimeMs = 0L;
+            lastKnownHealth = player.getHealth();
+            SurvivalSupplyManager.tickPassiveMemory(mc);
+            return;
+        }
+
+        if (wasPausedLastTick) {
+            wasPausedLastTick = false;
+            BlueprintManager.recomputeStats();
+            invalidateReachableCache();
+            cooldownTicks = Math.max(cooldownTicks, HumanLookController.logNormalTicks(8.0, 0.35, 5, 16));
+        }
+
+        if (mc.gui.screen() instanceof SleekDashboardScreen) {
+            HumanNavigator.releaseAllKeys(mc);
+            lastObservedPlayerPos = player.position();
+            lastObservedPlayerId = player.getId();
+            lastObservedTimeMs = System.currentTimeMillis();
+            lastKnownHealth = player.getHealth();
+            return;
+        }
+
+        SleekConfig cfg = SleekConfig.get();
+
+        if (cfg.pauseOnManualInput && isPhysicalMovementPressed(mc)) {
+            pauseWithNotice(mc, "§e[Sleek] Paused (manual movement detected)");
+            return;
+        }
+
+        if (WaterClutchController.isBusy() || WaterClutchController.checkEmergencyFall(mc)) {
+            if (activeAction != null) clearActiveAim(mc);
+            if (ScaffoldController.hasActiveTower() || ScaffoldController.isBusy()) {
+                ScaffoldController.reset(mc);
+            }
+            walkingForTarget = null;
+            walkingToSpot = null;
+            justArrivedForTarget = null;
+            statusText = WaterClutchController.getStatusText();
+            WaterClutchController.tick(mc);
+            lastKnownHealth = player.getHealth();
+            // Keep position synced during planned/emergency descents so landing doesn't look like a teleport
+            lastObservedPlayerPos = player.position();
+            lastObservedPlayerId = player.getId();
+            lastObservedTimeMs = System.currentTimeMillis();
+            return;
+        }
+
+        // Same-dimension sudden teleport / position-jump safety guard: distinguishes true teleports
+        // from legitimate fast falling, brief client lag hitches, respawns, pauses, and clutch drops.
+        Vec3 livePos = player.position();
+        long nowMs = System.currentTimeMillis();
+        int curPlayerId = player.getId();
+        if (lastObservedPlayerPos != null && lastObservedPlayerId == curPlayerId) {
+            long dtMs = Math.max(50L, nowMs - lastObservedTimeMs);
+            double dtTicks = Math.min(20.0, dtMs / 50.0);
+            double dx = livePos.x - lastObservedPlayerPos.x;
+            double dy = livePos.y - lastObservedPlayerPos.y;
+            double dz = livePos.z - lastObservedPlayerPos.z;
+            double horizDist = Math.hypot(dx, dz);
+
+            double maxLegitHoriz = Math.max(14.0, 10.0 + dtTicks * 1.2);
+            boolean legitFastFall = dy < 0.0 && (player.getDeltaMovement().y < -0.45 || player.fallDistance > 2.0);
+            double maxLegitUp = Math.max(10.0, 6.0 + dtTicks * 1.0);
+            double maxLegitDown = legitFastFall
+                    ? Math.max(24.0, 14.0 + dtTicks * 4.2)
+                    : Math.max(14.0, 10.0 + dtTicks * 1.5);
+
+            if (horizDist > maxLegitHoriz || dy > maxLegitUp || -dy > maxLegitDown) {
+                lastObservedPlayerPos = livePos;
+                lastObservedPlayerId = curPlayerId;
+                lastObservedTimeMs = nowMs;
+                pauseWithNotice(mc, "§e[Sleek] Builder paused — unexpected teleport / position jump detected!");
+                return;
+            }
+        }
+        lastObservedPlayerPos = livePos;
+        lastObservedPlayerId = curPlayerId;
+        lastObservedTimeMs = nowMs;
+
+        if (SurvivalSupplyManager.consumeChestTamperingAlert()) {
+            pauseWithNotice(mc, "§e[Sleek] Builder paused — a tagged supply chest was removed!");
+            return;
+        }
+        if (delayedMisplacePos != null && accidentalMisplacePos == null && localTick >= delayedMisplaceNoticeTick) {
+            accidentalMisplacePos = delayedMisplacePos;
+            delayedMisplacePos = null;
+        }
+        if (pendingOrientCheckPos != null) {
+            BlockState actualPost = level.getBlockState(pendingOrientCheckPos);
+            if (!actualPost.canBeReplaced()
+                    && !RedstonePlacementRules.isBlockCorrect(level, pendingOrientCheckPos, actualPost, pendingOrientExpected)) {
+                accidentalMisplacePos = pendingOrientCheckPos;
+            }
+            pendingOrientCheckPos = null;
+            pendingOrientExpected = null;
+        }
+
+        float hp = player.getHealth();
+        if (cfg.pauseOnDamage) {
+            if (player.isInLava() || (player.isOnFire() && !player.fireImmune()) || hp < cfg.minHealthHearts * 2.0f) {
+                damageReactDelayTicks = -1;
+                pendingDamageInitialHealth = -1f;
+                pauseWithNotice(mc, (player.isInLava() || (player.isOnFire() && !player.fireImmune()))
+                        ? "§c[Sleek] Emergency Pause — Fire / Lava Hazard!"
+                        : "§c[Sleek] Emergency Pause — Low Health!");
+                lastKnownHealth = hp;
+                return;
+            }
+            if (!player.getAbilities().invulnerable && (localTick % 5 == 0)) {
+                var creepers = level.getEntitiesOfClass(
+                        net.minecraft.world.entity.monster.Creeper.class,
+                        player.getBoundingBox().inflate(7.5),
+                        c -> c.isAlive() && (c.distanceToSqr(player) <= 5.5 * 5.5
+                                || ((c.isIgnited() || c.getSwellDir() > 0) && c.distanceToSqr(player) <= 7.5 * 7.5)));
+                if (!creepers.isEmpty()) {
+                    if (cfg.glanceAtPlayers) HumanLookController.aimAt(creepers.getFirst().getEyePosition());
+                    pauseWithNotice(mc, "§c[Sleek] Emergency Pause — Creeper Nearby!");
+                    lastKnownHealth = hp;
+                    return;
+                }
+                var hostiles = level.getEntitiesOfClass(
+                        net.minecraft.world.entity.monster.Monster.class,
+                        player.getBoundingBox().inflate(4.0),
+                        m -> m.isAlive()
+                                && !(m instanceof net.minecraft.world.entity.NeutralMob)
+                                && m.distanceToSqr(player) <= 3.8 * 3.8
+                                && player.hasLineOfSight(m));
+                if (!hostiles.isEmpty()) {
+                    if (cfg.glanceAtPlayers) HumanLookController.aimAt(hostiles.getFirst().getEyePosition());
+                    pauseWithNotice(mc, "§c[Sleek] Emergency Pause — Hostile Mob Nearby!");
+                    lastKnownHealth = hp;
+                    return;
+                }
+            }
+            if (lastKnownHealth > 0 && hp < lastKnownHealth - 0.5f && damageReactDelayTicks < 0) {
+                pendingDamageInitialHealth = lastKnownHealth;
+                damageReactDelayTicks = 2 + RNG.nextInt(4); // 100-250ms human hit reaction latency & packet sync
+                DamageSource earlySrc = player.getLastDamageSource();
+                boolean earlyAttacker = (earlySrc != null && (earlySrc.getEntity() != null
+                        || earlySrc.getDirectEntity() != null
+                        || earlySrc.is(DamageTypeTags.IS_PLAYER_ATTACK)))
+                        || player.getLastHurtByPlayer() != null
+                        || player.getLastHurtByMob() != null;
+                if (earlyAttacker) {
+                    tryGlanceAtNearbyFriend(mc);
+                }
+            }
+            if (damageReactDelayTicks >= 0) {
+                HumanLookController.tick(player);
+                if (--damageReactDelayTicks < 0) {
+                    float initialHp = pendingDamageInitialHealth > 0f ? pendingDamageInitialHealth : lastKnownHealth;
+                    float lostHp = Math.max(0f, initialHp - hp);
+                    pendingDamageInitialHealth = -1f;
+
+                    DamageSource src = player.getLastDamageSource();
+                    boolean attackerHit = (src != null && (src.getEntity() != null
+                            || src.getDirectEntity() != null
+                            || src.is(DamageTypeTags.IS_PLAYER_ATTACK)))
+                            || player.getLastHurtByPlayer() != null
+                            || player.getLastHurtByMob() != null;
+                    boolean isMinorIsolatedFall = cfg.ignoreMinorFallDamage
+                            && !attackerHit
+                            && src != null
+                            && src.is(DamageTypeTags.IS_FALL)
+                            && lostHp <= 4.5f
+                            && hp >= cfg.minHealthHearts * 2.0f + 1.0f
+                            && (localTick - lastIgnoredFallTick) > 160L;
+
+                    if (isMinorIsolatedFall) {
+                        lastIgnoredFallTick = localTick;
+                        SleekClient.debugLog("[Sleek] Ignored minor fall scrape (-{} HP, now {} HP)",
+                                String.format(Locale.US, "%.1f", lostHp), String.format(Locale.US, "%.1f", hp));
+                        if (HumanNavigator.isMoving()) {
+                            HumanNavigator.softReset(mc);
+                            walkingForTarget = null;
+                            walkingToSpot = null;
+                            justArrivedForTarget = null;
+                        }
+                    } else {
+                        if (attackerHit) {
+                            tryGlanceAtNearbyFriend(mc);
+                        }
+                        String notice = attackerHit
+                                ? "§c[Sleek] Emergency Pause — Player / Mob Attack!"
+                                : (src != null && src.is(DamageTypeTags.IS_FALL)
+                                    ? "§c[Sleek] Emergency Pause — Fall Damage!"
+                                    : "§c[Sleek] Emergency Pause — Damage / Health Drop!");
+                        pauseWithNotice(mc, notice);
+                        lastKnownHealth = hp;
+                        return;
+                    }
+                }
+            }
+        }
+        lastKnownHealth = hp;
+
+        // Survival drowning guard with per-dive randomized breath threshold
+        if (!player.isUnderWater() && player.getAirSupply() >= 280) {
+            surfaceAirThreshold = 85 + RNG.nextInt(80);
+        }
+        if (player.isUnderWater() && player.getAirSupply() < surfaceAirThreshold) {
+            if (activeAction != null) clearActiveAim(mc);
+            if (ScaffoldController.hasActiveTower() || ScaffoldController.isBusy()) {
+                ScaffoldController.reset(mc);
+            }
+            walkingForTarget = null;
+            walkingToSpot = null;
+            justArrivedForTarget = null;
+            if (HumanNavigator.isMoving()) HumanNavigator.stop(mc);
+            HumanNavigator.releaseAllKeys(mc);
+            BlockPos swimFeet = HumanNavigator.getPlayerFeetPos(player);
+            if (!HumanNavigator.hasOpenSkySwimUp(level, swimFeet)) {
+                BlockPos openExit = HumanNavigator.findOpenWaterSurfaceColumn(level, swimFeet, 8);
+                if (openExit != null) {
+                    HumanNavigator.steerDirectSwim(mc, player, openExit.getX() + 0.5, openExit.getZ() + 0.5);
+                    boolean headroomClear = HumanNavigator.isTraversableBlock(level, swimFeet.above(2));
+                    mc.options.keyJump.setDown(headroomClear && openExit.getY() >= swimFeet.getY());
+                    statusText = "SURFACING FOR AIR";
+                    return;
+                }
+            }
+            mc.options.keyJump.setDown(true);
+            statusText = "SURFACING FOR AIR";
+            return;
+        }
+
+        // Handle Sign GUI right away (even across higher server ping) before supply tasks run,
+        // so placing a Sign or Hanging Sign never leaves AbstractSignEditScreen stuck open.
+        if (mc.gui.screen() instanceof AbstractSignEditScreen
+                && (closingSignGui || localTick <= expectSignGuiUntilTick || (localTick - lastInteractionClickTick) <= 80)) {
+            HumanNavigator.releaseAllKeys(mc);
+            closingSignGui = true;
+            if (unexpectedGuiTicks == 0) {
+                float r = RNG.nextFloat();
+                if (r < 0.48f) {
+                    unexpectedGuiCloseDelay = 7 + RNG.nextInt(7);      // 7..13 ticks
+                } else if (r < 0.84f) {
+                    unexpectedGuiCloseDelay = 14 + RNG.nextInt(13);    // 14..26 ticks
+                } else {
+                    unexpectedGuiCloseDelay = 27 + RNG.nextInt(26);    // 27..52 ticks
+                }
+            }
+            if (++unexpectedGuiTicks >= unexpectedGuiCloseDelay) {
+                mc.gui.screen().onClose();
+                closingSignGui = false;
+                expectSignGuiUntilTick = -100;
+                unexpectedGuiTicks = 0;
+                consecutiveBurst = 0;
+                cooldownTicks = 4 + RNG.nextInt(9) + (RNG.nextFloat() < 0.24f ? (4 + RNG.nextInt(7)) : 0);
+            }
+            return;
+        }
+        closingSignGui = false;
+
+        if (SurvivalSupplyManager.isBusy()) {
+            statusText = SurvivalSupplyManager.getStatusText();
+            SurvivalSupplyManager.tick(mc);
+            return;
+        }
+
+        if (mc.gui.screen() != null) {
+            HumanNavigator.releaseAllKeys(mc);
+            if (player.containerMenu != player.inventoryMenu && !SurvivalSupplyManager.isBusy()) {
+                if ((localTick - lastInteractionClickTick) <= 8) {
+                    if (unexpectedGuiTicks == 0) unexpectedGuiCloseDelay = 6 + RNG.nextInt(6);
+                    if (++unexpectedGuiTicks >= unexpectedGuiCloseDelay) {
+                        player.closeContainer();
+                        if (activeAction != null) {
+                            skippedUntilTick.put(activeAction.targetPos(), localTick + 160);
+                            clearActiveAim(mc);
+                        }
+                        badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 180);
+                        unexpectedGuiTicks = 0;
+                        cooldownTicks = 4 + RNG.nextInt(4);
+                    }
+                } else {
+                    // External/server-opened menu (not caused by our click): leave open and pause for the user!
+                    unexpectedGuiTicks = 0;
+                    pauseWithNotice(mc, "§e[Sleek] Builder paused — external menu opened!");
+                }
+            } else {
+                unexpectedGuiTicks = 0;
+            }
+            return;
+        }
+        unexpectedGuiTicks = 0;
+
+        if (activeAction == null && !ScaffoldController.isBusy()) {
+            boolean onTower = ScaffoldController.isOnTower();
+            if (SurvivalSupplyManager.tryStartAutoEat(mc, !onTower)) {
+                statusText = SurvivalSupplyManager.getStatusText();
+                return;
+            }
+            if (onTower && SurvivalSupplyManager.needsFoodFromChest(mc)) {
+                ScaffoldController.beginDescendAndLeave(mc);
+                statusText = ScaffoldController.getStatusText();
+                return;
+            }
+        }
+
+        if (ScaffoldController.isBusy()) {
+            statusText = ScaffoldController.getStatusText();
+            ScaffoldController.tick(mc);
+            invalidateReachableCache();
+            return;
+        }
+        if (activeAction == null && ScaffoldController.ensureAtTop(mc)) {
+            statusText = ScaffoldController.getStatusText();
+            return;
+        }
+        if (activeAction == null && ScaffoldController.isSupportAnchorComplete(level)) {
+            ScaffoldController.finishSupportAnchor(mc);
+            invalidateReachableCache();
+            return;
+        }
+
+        if (HumanNavigator.isMoving()) {
+            statusText = "WALKING";
+            if (!HumanNavigator.tick(mc)) {
+                // Blend aiming smoothly into the final ~1.25b of deceleration on safe flat ground
+                if (walkingForTarget != null && walkingToSpot != null
+                        && !HumanLookController.isActive()
+                        && !HumanNavigator.isAdjacentToLava(level, HumanNavigator.getPlayerFeetPos(player))
+                        && player.position().distanceToSqr(walkingToSpot.getX() + 0.5, walkingToSpot.getY(), walkingToSpot.getZ() + 0.5) <= 1.25 * 1.25) {
+                    HumanLookController.aimAt(Vec3.atCenterOf(walkingForTarget));
+                }
+                if (HumanLookController.isActive()) {
+                    HumanLookController.tick(player);
+                }
+                return;
+            }
+
+            if (HumanNavigator.didLastWalkFail()) {
+                if (walkingToSpot != null) badVantageUntilTick.put(walkingToSpot, localTick + 240);
+                if (walkingForTarget != null) skippedUntilTick.put(walkingForTarget, localTick + 90);
+                justArrivedForTarget = null;
+                invalidateReachableCache();
+                if (++consecutiveWalkFailures >= 2) {
+                    SleekClient.debugLog("[Sleek] Soft-resetting navigation after repeated walk stalls");
+                    HumanNavigator.softReset(mc);
+                    consecutiveWalkFailures = 0;
+                }
+            } else {
+                consecutiveWalkFailures = 0;
+                justArrivedForTarget = walkingForTarget;
+                if (walkingToSpot != null) {
+                    justArrivedSpot = walkingToSpot;
+                    justArrivedSpotUntilTick = localTick + 45;
+                }
+            }
+            boolean wasAdmireWalk = walkingForTarget == null && walkingToSpot == null && cooldownTicks > 20;
+            walkingForTarget = null;
+            walkingToSpot = null;
+            cooldownTicks = Math.max(cooldownTicks, 2 + RNG.nextInt(3));
+            if (wasAdmireWalk && lastPlacedPos != null) {
+                HumanLookController.aimAt(Vec3.atCenterOf(lastPlacedPos).add(0.0, 0.8 + RNG.nextDouble() * 1.4, 0.0));
+                statusText = "INSPECTING";
+            }
+            consecutiveBurst = 0;
+            return;
+        }
+
+        HumanLookController.tick(player);
+
+        // Decoupled post-click sneak linger (releases crouch cleanly once countdown finishes)
+        if (activeAction == null && postSneakHoldTicks > 0) {
+            postSneakHoldTicks--;
+            boolean keepSneak = postSneakHoldTicks > 0;
+            mc.options.keyShift.setDown(keepSneak);
+            if (isStandingOnScaffolding(level, player)) {
+                mc.options.keyJump.setDown(keepSneak && player.getY() < scaffoldSneakStartY - 0.04);
+            }
+        }
+        if (cooldownTicks > 0) {
+            cooldownTicks--;
+            boolean handsOffAfk = deepAfkPauseActive
+                    && (deepAfkInitialTicks - cooldownTicks) > 320
+                    && cooldownTicks > 65;
+            if (cooldownTicks == 0) {
+                deepAfkPauseActive = false;
+                deepAfkInitialTicks = 0;
+            }
+            if (!HumanLookController.isActive() && !player.isUsingItem()) {
+                HumanLookController.tickIdleOrEating(player, handsOffAfk);
+            }
+            if (activeWaterAnchor != null && player.isInWater()) {
+                HumanNavigator.holdStationInWater(mc, player, activeWaterAnchor.x, activeWaterAnchor.z, 0.16);
+            }
+            treadWaterIfFloating(mc, player, level);
+            return;
+        }
+        if (activeAction != null && activeHotbarSlot >= 0
+                && player.getInventory().getSelectedSlot() != activeHotbarSlot) {
+            if (!HumanHotbarController.stepTowardSlot(player, activeHotbarSlot)) {
+                if (activeWaterAnchor != null && player.isInWater()) {
+                    HumanNavigator.holdStationInWater(mc, player, activeWaterAnchor.x, activeWaterAnchor.z, 0.16);
+                }
+                treadWaterIfFloating(mc, player, level);
+                return;
+            }
+        }
+        if (hotbarSwapDelay > 0) {
+            hotbarSwapDelay--;
+            if (activeWaterAnchor != null && player.isInWater()) {
+                HumanNavigator.holdStationInWater(mc, player, activeWaterAnchor.x, activeWaterAnchor.z, 0.16);
+            }
+            treadWaterIfFloating(mc, player, level);
+            return;
+        }
+
+        if (activeAction != null) {
+            if (activeActionIsChangeMind) {
+                if (++aimTicks >= changeMindAbortTicks) {
+                    nextAllowedChangeMindTick = localTick + 160 + RNG.nextInt(280);
+                    clearActiveAim(mc);
+                    cooldownTicks = 3 + RNG.nextInt(5);
+                }
+                return;
+            }
+            if (activeActionIsWrongTap) {
+                if (++aimTicks > 24) {
+                    clearActiveAim(mc);
+                    cooldownTicks = 4 + RNG.nextInt(4);
+                    return;
+                }
+                if (HumanLookController.isFullySettled(2.4f)) {
+                    BlockHitResult tapHit = getStrictCrosshairMatch(mc, activeAction);
+                    if (tapHit != null && isSafeMistakeBlock(level.getBlockState(tapHit.getBlockPos()))) {
+                        // Brief 1-tick accidental left-click tap (not held, zero block break)
+                        KeyMapping.click(KeyMappingHelper.getBoundKeyOf(mc.options.keyAttack));
+                    }
+                    nextAllowedWrongTapTick = localTick + 550 + RNG.nextInt(700);
+                    clearActiveAim(mc);
+                    cooldownTicks = 5 + RNG.nextInt(6);
+                }
+                return;
+            }
+            if (activeActionIsLookOnly) {
+                if (++aimTicks > 24) {
+                    clearActiveAim(mc);
+                    cooldownTicks = 3 + RNG.nextInt(4);
+                    return;
+                }
+                if (HumanLookController.isFullySettled(2.6f)) {
+                    if (--lookOnlyHoldTicks <= 0) {
+                        nextAllowedLookOnlyTick = localTick + 120 + RNG.nextInt(240);
+                        clearActiveAim(mc);
+                        cooldownTicks = 3 + RNG.nextInt(5);
+                    }
+                }
+                return;
+            }
+            if (activeActionIsMissSwing) {
+                if (++aimTicks > 22) {
+                    clearActiveAim(mc);
+                    cooldownTicks = 4 + RNG.nextInt(4);
+                    return;
+                }
+                if (HumanLookController.isFullySettled(2.4f)) {
+                    if (mc.hitResult == null || mc.hitResult.getType() == HitResult.Type.MISS) {
+                        // Queue vanilla keyAttack -> Minecraft.handleKeybinds() executes startAttack() on MISS natively!
+                        KeyMapping.click(KeyMappingHelper.getBoundKeyOf(mc.options.keyAttack));
+                    }
+                    nextAllowedMissSwingTick = localTick + 380 + RNG.nextInt(520);
+                    clearActiveAim(mc);
+                    cooldownTicks = 5 + RNG.nextInt(6);
+                }
+                return;
+            }
+
+            BlockState currentWorld = level.getBlockState(activeAction.targetPos());
+
+            if (activeAction.kind() == ActionKind.BREAK_WRONG) {
+                if (currentWorld.canBeReplaced() || BlueprintManager.isBlockSatisfied(level, activeAction.targetPos(), currentWorld, activeAction.desiredState())) {
+                    ScaffoldController.notifyWorkDoneOnTower();
+                    if (activeAction.targetPos().equals(accidentalMisplacePos)) {
+                        accidentalMisplacePos = null;
+                    } else {
+                        int breaks = breakCountByPos.merge(activeAction.targetPos(), 1, Integer::sum);
+                        if (breaks >= 2) {
+                            badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 400);
+                            skippedUntilTick.put(activeAction.targetPos(), localTick + 120);
+                            SleekClient.debugLog("[Sleek] Avoided repeat break loop on {} — moving to better angle",
+                                    activeAction.targetPos().toShortString());
+                        }
+                    }
+                    clearActiveAim(mc);
+                    lastProgressTick = localTick;
+                    lastBlacklistClearTick = localTick - 140;
+                    consecutiveWalkFailures = 0;
+                    ScaffoldController.notifyBlueprintProgress();
+                    invalidateReachableCache();
+                    BlueprintManager.markStatsDirty();
+                    cooldownTicks = 4 + RNG.nextInt(4);
+                    return;
+                }
+                tickBreakWrongBlock(mc, player);
+                return;
+            }
+
+            if (BlueprintManager.isBlockSatisfied(level, activeAction.targetPos(), currentWorld, activeAction.desiredState())) {
+                if (activeAction.kind() == ActionKind.CONFIGURE && pendingConfigOvershoot) {
+                    // Natural tuning overshoot: 1 extra accidental click past target, then notice & fix cleanly!
+                    if (HumanLookController.isFullySettled(2.5f)) {
+                        BlockHitResult hit = getStrictCrosshairMatch(mc, activeAction);
+                        if (hit != null) {
+                            performLegitUseItemOn(mc, player, hit, false, false);
+                            configureClicksByPos.merge(activeAction.targetPos(), 1, Integer::sum);
+                            pendingConfigOvershoot = false;
+                            nextAllowedConfigOvershootTick = localTick + 650 + RNG.nextInt(700);
+                            cooldownTicks = 6 + RNG.nextInt(6);
+                            return;
+                        }
+                    }
+                }
+                pendingConfigOvershoot = false;
+                breakCountByPos.remove(activeAction.targetPos());
+                configureClicksByPos.remove(activeAction.targetPos());
+                lastProgressTick = localTick;
+                lastBlacklistClearTick = localTick - 140;
+                consecutiveWalkFailures = 0;
+                ScaffoldController.notifyBlueprintProgress();
+                clearActiveAim(mc);
+                return;
+            }
+
+            aimTicks++;
+            boolean onScaffold = isStandingOnScaffolding(level, player);
+            boolean inWater = player.isInWater() && !onScaffold;
+
+            if (inWater) {
+                if (activeWaterAnchor == null) activeWaterAnchor = player.position();
+                HumanNavigator.holdStationInWater(mc, player, activeWaterAnchor.x, activeWaterAnchor.z, 0.16);
+                treadWaterIfFloating(mc, player, level);
+                if (!activeAction.needsSneak()) mc.options.keyShift.setDown(false);
+            } else {
+                if (activeAction.needsSneak() && !onScaffold) {
+                    mc.options.keyShift.setDown(true);
+                } else if (!onScaffold) {
+                    mc.options.keyShift.setDown(false);
+                }
+
+                if (activeAction.needsJump() && !onScaffold) {
+                    boolean readyToLaunch = (jumpAttempts == 0)
+                            ? HumanLookController.isFullySettled()
+                            : HumanLookController.isAirborneTrackingReady();
+                    if (jumpTriggered && !player.onGround()) {
+                        jumpAirTicks++;
+                        mc.options.keyJump.setDown(false);
+                    } else if (jumpTriggered && player.onGround() && jumpAirTicks >= 4) {
+                        // Landed after a missed jump-place: retry once cleanly, then fall back to walking/scaffolding
+                        mc.options.keyJump.setDown(false);
+                        if (jumpAttempts < 2) {
+                            jumpTriggered = false;
+                            jumpAirTicks = 0;
+                            settleTicks = 0;
+                        } else {
+                            badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 240);
+                            skippedUntilTick.put(activeAction.targetPos(), localTick + 65);
+                            clearActiveAim(mc);
+                            if (!ScaffoldController.isOnTower()) {
+                            Set<BlockPos> reach = getOrComputeReachable(level, HumanNavigator.getPlayerFeetPos(player));
+                            tryWalkToBestBlueprintSpot(player, level, cfg, reach, cachedReachableComplete);
+                        }
+                            return;
+                        }
+                    } else if (!jumpTriggered && player.onGround() && readyToLaunch) {
+                        mc.options.keyJump.setDown(true);
+                        jumpTriggered = true;
+                        jumpAttempts++;
+                        jumpAirTicks = 0;
+                    } else {
+                        mc.options.keyJump.setDown(false);
+                    }
+                } else if (!onScaffold) {
+                    mc.options.keyJump.setDown(false);
+                }
+            }
+
+            boolean waitingForJumpTakeoff = activeAction.needsJump() && !onScaffold && !inWater && player.onGround();
+            boolean scaffoldSneakTransition = onScaffold && activeAction.needsSneak() && (scaffoldSneakCommitted || sneakHeldTicks > 0);
+            boolean aimReady = !waitingForJumpTakeoff
+                    && (((activeAction.needsJump() && !player.onGround()) || inWater || scaffoldSneakTransition)
+                    ? HumanLookController.isAirborneTrackingReady()
+                    : (requiredSettleTicks == 0
+                    ? HumanLookController.isClickWindowReady(2.2f)
+                    : HumanLookController.isFullySettled()));
+
+            if (scaffoldSneakCommitted && sneakHeldTicks >= 22) {
+                badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 220);
+                skippedUntilTick.put(activeAction.targetPos(), localTick + 45);
+                clearActiveAim(mc);
+                return;
+            }
+
+            if (aimReady) {
+                // Uses strictly synchronized mc.hitResult (refreshed via gameRenderer.pick(1.0F) after flush)
+                BlockHitResult liveCrosshair = getStrictCrosshairMatch(mc, activeAction);
+                if (liveCrosshair != null) {
+                    lostLosGraceTicks = 0;
+                    blockedAimTicks = 0;
+                    if (onScaffold && activeAction.needsSneak()) {
+                        // Settle standing on top of scaffolding, then hold Shift while hovering with Space
+                        // whenever dipping into the top block so we stay sneaking without falling down!
+                        if (!scaffoldSneakCommitted) {
+                            if (++settleTicks < requiredSettleTicks) {
+                                mc.options.keyShift.setDown(false);
+                                mc.options.keyJump.setDown(false);
+                                return;
+                            }
+                            scaffoldSneakCommitted = true;
+                            scaffoldSneakStartY = player.getY();
+                        }
+                        mc.options.keyShift.setDown(true);
+                        mc.options.keyJump.setDown(player.getY() < scaffoldSneakStartY - 0.04);
+                        if (sneakHeldTicks < requiredSneakPreTicks) return;
+                    } else {
+                        if (inWater && activeAction.needsSneak()) {
+                            mc.options.keyShift.setDown(true);
+                        }
+                        if (activeAction.needsSneak() && sneakHeldTicks < requiredSneakPreTicks) return;
+                    }
+
+                    boolean isPartnerChestMerge = activeAction.kind() == ActionKind.PLACE
+                            && RedstonePlacementRules.isPartnerChestSideMerge(level, activeAction.targetPos(),
+                            activeAction.desiredState(), liveCrosshair.getBlockPos(),
+                            liveCrosshair.getDirection(), activeAction.needsSneak());
+
+                    boolean liveHalfMismatch = false;
+                    if (activeAction.kind() == ActionKind.PLACE
+                            && !RedstonePlacementRules.needsSecondSlab(currentWorld, activeAction.desiredState())
+                            && liveCrosshair.getDirection().getAxis().isHorizontal()) {
+                        double fracY = liveCrosshair.getLocation().y - liveCrosshair.getBlockPos().getY();
+                        if (RedstonePlacementRules.wantsTopHalf(activeAction.desiredState()) && fracY <= 0.5) liveHalfMismatch = true;
+                        else if (RedstonePlacementRules.wantsBottomHalf(activeAction.desiredState()) && fracY >= 0.5) liveHalfMismatch = true;
+                    }
+
+                    boolean liveHingeMismatch = activeAction.kind() == ActionKind.PLACE
+                            && !RedstonePlacementRules.matchesDoorHinge(level, activeAction.targetPos(),
+                            activeAction.desiredState(), liveCrosshair.getLocation());
+
+                    if (activeAction.kind() == ActionKind.PLACE
+                            && !activeActionIsOrientMistake
+                            && !RedstonePlacementRules.needsSecondSlab(currentWorld, activeAction.desiredState())
+                            && !isPartnerChestMerge
+                            && (liveHalfMismatch || liveHingeMismatch
+                            || !RedstonePlacementRules.willLivePlayerPlaceCorrectly(player, activeAction.desiredState(), liveCrosshair.getDirection()))) {
+                        if (aimTicks < 14 && activeAction.needsSneak() && !onScaffold && !player.isCrouching()) return;
+                        if (activeAction.needsJump() && !player.onGround()) return;
+                        badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 320);
+                        skippedUntilTick.put(activeAction.targetPos(), localTick + 55);
+                        clearActiveAim(mc);
+                        if (!ScaffoldController.isOnTower()) {
+                            Set<BlockPos> reach = getOrComputeReachable(level, HumanNavigator.getPlayerFeetPos(player));
+                            tryWalkToBestBlueprintSpot(player, level, cfg, reach, cachedReachableComplete);
+                        }
+                        return;
+                    }
+
+                    if (!(onScaffold && activeAction.needsSneak())) {
+                        settleTicks++;
+                    }
+                    int neededSettle = (onScaffold && activeAction.needsSneak())
+                            ? requiredSettleTicks : ((activeAction.needsJump() || inWater) ? 1 : requiredSettleTicks);
+
+                    if (settleTicks >= neededSettle) {
+                        if (!executeLegitClick(mc, player, activeAction, liveCrosshair)) {
+                            if (hotbarSwapDelay > 0) return;
+                            if (++clickNoOpCount >= 3) {
+                                badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 240);
+                                skippedUntilTick.put(activeAction.targetPos(), localTick + 65);
+                                clearActiveAim(mc);
+                            } else {
+                                cooldownTicks = 4;
+                            }
+                            return;
+                        }
+                        int confirmTicks = computePingConfirmTicks(mc, player);
+                        if (activeAction.kind() != ActionKind.CONFIGURE) {
+                            pendingConfirmUntilTick.put(activeAction.targetPos().immutable(), localTick + confirmTicks);
+                        }
+                        clickNoOpCount = 0;
+                        lastProgressTick = localTick;
+                        lastBlacklistClearTick = localTick - 140;
+                        consecutiveWalkFailures = 0;
+                        ScaffoldController.notifyWorkDoneOnTower();
+                        ScaffoldController.notifyBlueprintProgress();
+                        invalidateReachableCache();
+                        if (activeAction.needsSneak()) {
+                            if (onScaffold) {
+                                // Keep shift held 1 tick so vanilla handleKeybinds() processes queued keyUse while sneaking
+                                postSneakHoldTicks = 1;
+                            } else {
+                                // Wide skewed linger: allows holding Shift continuously across multiple adjacent sneak blocks
+                                postSneakHoldTicks = RNG.nextFloat() < 0.24f
+                                        ? (14 + RNG.nextInt(15))
+                                        : (3 + RNG.nextInt(11));
+                            }
+                        }
+                        if (activeAction.kind() == ActionKind.CONFIGURE) {
+                            int clicks = configureClicksByPos.merge(activeAction.targetPos(), 1, Integer::sum);
+                            int maxClicks = (activeAction.desiredState().getBlock() instanceof NoteBlock) ? 32 : 8;
+                            BlueprintManager.markStatsDirty();
+                            if (clicks >= maxClicks) {
+                                SleekClient.debugLog("[Sleek] Skipping un-configurable block at {} after {} clicks",
+                                        activeAction.targetPos().toShortString(), clicks);
+                                skippedUntilTick.put(activeAction.targetPos(), localTick + 400);
+                                configureClicksByPos.remove(activeAction.targetPos());
+                                clearActiveAim(mc);
+                                cooldownTicks = 4;
+                                return;
+                            }
+                            aimTicks = 0;
+                            settleTicks = 0;
+                            requiredSettleTicks = 2 + RNG.nextInt(3);
+                            cooldownTicks = 4 + RNG.nextInt(3);
+                            return;
+                        }
+
+                        if (activeActionIsMistake) {
+                            BlockPos strayAt = activeAction.targetPos();
+                            activeActionIsMistake = false;
+                            nextAllowedMistakeTick = localTick + 550 + RNG.nextInt(650);
+                            clearActiveAim(mc);
+                            if (delayedMisplacePos == null && RNG.nextFloat() < 0.45f) {
+                                // Notice & clean up a stray misclick 3–75s later (mix of short & longer delayed discoveries)
+                                long deferTicks = RNG.nextFloat() < 0.35f
+                                        ? (400L + RNG.nextInt(1100))
+                                        : (65L + RNG.nextInt(155));
+                                delayedMisplacePos = strayAt;
+                                delayedMisplaceNoticeTick = localTick + deferTicks;
+                                cooldownTicks = 4 + RNG.nextInt(6);
+                            } else {
+                                accidentalMisplacePos = strayAt;
+                                cooldownTicks = 10 + RNG.nextInt(11);
+                            }
+                            return;
+                        }
+                        if (activeActionIsOrientMistake) {
+                            // Verify post-handleKeybinds() state on next tick instead of pre-tick state
+                            pendingOrientCheckPos = activeAction.targetPos().immutable();
+                            pendingOrientExpected = activeAction.desiredState();
+                            activeActionIsOrientMistake = false;
+                            nextAllowedOrientMistakeTick = localTick + 650 + RNG.nextInt(700);
+                            clearActiveAim(mc);
+                            cooldownTicks = 10 + RNG.nextInt(8);
+                            return;
+                        }
+
+                        Item placedItem = activeAction.neededItem();
+                        BlockState placedState = activeAction.desiredState();
+                        BlockPos placedAt = activeAction.targetPos();
+                        boolean sameMaterial = placedItem == lastPlacedItem;
+                        boolean adjacentBlock = lastPlacedPos != null && placedAt.distManhattan(lastPlacedPos) <= 2;
+
+                        lastPlacedPos = placedAt;
+                        lastPlacedItem = placedItem;
+                        clearActiveAim(mc);
+                        HumanLookController.applyClickMicroRecoil(player);
+                        BlueprintManager.markStatsDirty();
+
+                        if (cfg.microMistakes && !onScaffold && accidentalMisplacePos == null
+                                && localTick >= nextAllowedMistakeTick && RNG.nextFloat() < 0.018f
+                                && tryQueueSafeMicroMistake(player, level, placedAt, placedState, placedItem)) {
+                            return;
+                        }
+
+                        scheduleOrganicHumanDelay(mc, cfg, sameMaterial && adjacentBlock);
+                    }
+                    return;
+                } else {
+                    if (scaffoldSneakCommitted && ++lostLosGraceTicks <= 12) {
+                        mc.options.keyShift.setDown(true);
+                        mc.options.keyJump.setDown(player.getY() < scaffoldSneakStartY - 0.04);
+                        return;
+                    }
+                    if (scaffoldSneakCommitted) {
+                        mc.options.keyShift.setDown(true);
+                        mc.options.keyJump.setDown(player.getY() < scaffoldSneakStartY - 0.04);
+                    } else if (onScaffold || inWater) {
+                        mc.options.keyShift.setDown(false);
+                        if (onScaffold) mc.options.keyJump.setDown(false);
+                    }
+
+                    boolean waitingForCrouch = activeAction.needsSneak() && !onScaffold && !player.isCrouching() && aimTicks < 12;
+                    if (!activeAction.needsJump() && !scaffoldSneakCommitted && !waitingForCrouch && ++blockedAimTicks >= 10) {
+                        if (activeActionIsMistake) {
+                            activeActionIsMistake = false;
+                            clearActiveAim(mc);
+                            return;
+                        }
+                        HitResult hr = mc.hitResult;
+                        if (hr instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
+                            BlockPos obsPos = bhr.getBlockPos();
+                            BlockState obsState = level.getBlockState(obsPos);
+                            if (!obsPos.equals(activeAction.clickedBlockPos())
+                                    && RedstonePlacementRules.isReplaceableObstacle(level, obsPos, obsState)) {
+                                performLegitAttackBlock(mc, player, obsPos, bhr.getDirection(), true);
+                                blockedAimTicks = 0;
+                                cooldownTicks = 3 + RNG.nextInt(3);
+                                return;
+                            }
+                            if (!obsPos.equals(activeAction.clickedBlockPos())
+                                    && obsState.is(Blocks.SCAFFOLDING)
+                                    && !BlueprintManager.isBlueprintScaffolding(obsPos)
+                                    && !ScaffoldController.isOnTower()) {
+                                clearActiveAim(mc);
+                                Set<BlockPos> reach = getOrComputeReachable(level, HumanNavigator.getPlayerFeetPos(player));
+                                if (ScaffoldController.tryPlanBreakBlockingColumn(mc, obsPos, true, reach, cachedReachableComplete)) {
+                                    statusText = ScaffoldController.getStatusText();
+                                    return;
+                                }
+                            }
+                        }
+                        badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 260);
+                        skippedUntilTick.put(activeAction.targetPos(), localTick + 45);
+                        clearActiveAim(mc);
+                        if (!ScaffoldController.isOnTower()) {
+                            Set<BlockPos> reach = getOrComputeReachable(level, HumanNavigator.getPlayerFeetPos(player));
+                            tryWalkToBestBlueprintSpot(player, level, cfg, reach, cachedReachableComplete);
+                        }
+                        return;
+                    }
+                }
+            } else if (scaffoldSneakCommitted) {
+                mc.options.keyShift.setDown(true);
+                mc.options.keyJump.setDown(player.getY() < scaffoldSneakStartY - 0.04);
+            } else if (onScaffold || inWater) {
+                mc.options.keyShift.setDown(false);
+                if (onScaffold) mc.options.keyJump.setDown(false);
+            }
+
+            if (aimTicks > 52) {
+                if (activeActionIsMistake) {
+                    activeActionIsMistake = false;
+                    clearActiveAim(mc);
+                    return;
+                }
+                badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 220);
+                skippedUntilTick.put(activeAction.targetPos(), localTick + 65);
+                clearActiveAim(mc);
+                if (!ScaffoldController.isOnTower()) {
+                    Set<BlockPos> reach = getOrComputeReachable(level, HumanNavigator.getPlayerFeetPos(player));
+                    tryWalkToBestBlueprintSpot(player, level, cfg, reach, cachedReachableComplete);
+                }
+            }
+            return;
+        }
+
+        if (SurvivalSupplyManager.getReservedClutchWaterBuckets(player, level) > 0
+                && !ScaffoldController.isOnTower()
+                && SurvivalSupplyManager.findHotbarItem(player.getInventory(), Items.WATER_BUCKET) < 0
+                && SurvivalSupplyManager.hasItemInInventory(player.getInventory(), Items.WATER_BUCKET)) {
+            if (SurvivalSupplyManager.tryStartBagSwap(mc, Items.WATER_BUCKET)) {
+                statusText = SurvivalSupplyManager.getStatusText();
+                return;
+            }
+        }
+
+        if (cfg.layerByLayer && BlueprintManager.hasPlacement()) {
+            computeActiveLayerY(player, level);
+            if ((cachedLowestAnyItemLayerY < cachedLowestWithItemLayerY
+                    || SurvivalSupplyManager.hasActionableActiveLayerRestock(player, level))
+                    && !ScaffoldController.isOnTower()) {
+                if (BlueprintManager.hasRemainingWaterWork(level)
+                        && !SurvivalSupplyManager.hasSpendableWaterBucket(player, level)
+                        && SurvivalSupplyManager.hasItemInInventory(player.getInventory(), Items.BUCKET)
+                        && SurvivalSupplyManager.tryStartWaterRefill(mc)) {
+                    statusText = SurvivalSupplyManager.getStatusText();
+                    return;
+                }
+                if (cfg.autoRestockChests && SurvivalSupplyManager.getTaggedCount() > 0
+                        && SurvivalSupplyManager.tryStartRestock(mc)) {
+                    statusText = SurvivalSupplyManager.getStatusText();
+                    return;
+                }
+            }
+        }
+
+        if (cfg.cleanupTempSolidBlocks && !ScaffoldController.isOnTempPillar()
+                && ScaffoldController.hasPendingTempSolidCleanup(level)) {
+            BlockPos feetTmp = HumanNavigator.getPlayerFeetPos(player);
+            Set<BlockPos> reachTmp = getOrComputeReachable(level, feetTmp);
+            if (ScaffoldController.tryCleanupFinishedTempBlocks(mc, player, level, reachTmp, cachedReachableComplete)) {
+                statusText = ScaffoldController.getStatusText();
+                return;
+            }
+        }
+
+        ActionCandidate nextAction = findVisibleReachableAction(player, level, cfg);
+        if (nextAction != null) {
+            justArrivedForTarget = null;
+            justArrivedSpot = null;
+            Inventory inv = player.getInventory();
+            boolean standingScaffold = isStandingOnScaffolding(level, player);
+
+            // Mid-swing change-of-mind hesitation (~4.5%): pivot partway then re-target cleanly without clicking
+            if (cfg.microMistakes && !standingScaffold && !player.isInWater()
+                    && nextAction.kind() == ActionKind.PLACE
+                    && !nextAction.needsJump() && !nextAction.needsSneak()
+                    && localTick >= nextAllowedChangeMindTick && RNG.nextFloat() < 0.045f) {
+                Vec3 decoyPt = nextAction.hitPoint().add(
+                        (RNG.nextDouble() * 2.0 - 1.0) * 2.4,
+                        (RNG.nextDouble() * 2.0 - 0.5) * 1.4,
+                        (RNG.nextDouble() * 2.0 - 1.0) * 2.4);
+                activeAction = new ActionCandidate(ActionKind.PLACE, nextAction.targetPos(), nextAction.desiredState(),
+                        nextAction.clickedBlockPos(), nextAction.clickedFace(), decoyPt, Items.AIR, false, false, -50.0);
+                activeHotbarSlot = -1;
+                activeActionIsChangeMind = true;
+                changeMindAbortTicks = 3 + RNG.nextInt(5);
+                aimTicks = 0;
+                statusText = "BUILDING";
+                HumanLookController.aimAt(decoyPt);
+                return;
+            }
+
+            // Rare harmless wrong-button left-click tap on an adjacent safe solid block (~0.6%)
+            if (cfg.microMistakes && !standingScaffold && !player.isInWater()
+                    && nextAction.kind() == ActionKind.PLACE
+                    && !nextAction.needsJump() && !nextAction.needsSneak()
+                    && localTick >= nextAllowedWrongTapTick && RNG.nextFloat() < 0.006f
+                    && isSafeMistakeBlock(level.getBlockState(nextAction.clickedBlockPos()))) {
+                activeAction = new ActionCandidate(ActionKind.PLACE, nextAction.targetPos(), nextAction.desiredState(),
+                        nextAction.clickedBlockPos(), nextAction.clickedFace(), nextAction.hitPoint(),
+                        Items.AIR, false, false, -50.0);
+                activeHotbarSlot = -1;
+                activeActionIsWrongTap = true;
+                aimTicks = 0;
+                statusText = "BUILDING";
+                HumanLookController.aimAt(nextAction.hitPoint());
+                return;
+            }
+
+            // Non-clicking glance false-start (~5.5%): look briefly at another nearby area without clicking
+            if (cfg.microMistakes && !standingScaffold && !player.isInWater()
+                    && nextAction.kind() == ActionKind.PLACE
+                    && !nextAction.needsJump() && !nextAction.needsSneak()
+                    && localTick >= nextAllowedLookOnlyTick && RNG.nextFloat() < 0.055f) {
+                Vec3 glancePt = nextAction.hitPoint().add(
+                        (RNG.nextDouble() * 2.0 - 1.0) * 2.8,
+                        (RNG.nextDouble() * 2.0 - 0.6) * 1.6,
+                        (RNG.nextDouble() * 2.0 - 1.0) * 2.8);
+                activeAction = new ActionCandidate(ActionKind.PLACE, nextAction.targetPos(), nextAction.desiredState(),
+                        nextAction.clickedBlockPos(), nextAction.clickedFace(), glancePt, Items.AIR, false, false, -50.0);
+                activeHotbarSlot = -1;
+                activeActionIsLookOnly = true;
+                lookOnlyHoldTicks = 2 + RNG.nextInt(5);
+                aimTicks = 0;
+                settleTicks = 0;
+                statusText = "INSPECTING";
+                HumanLookController.aimAt(glancePt);
+                return;
+            }
+
+            // Rare harmless empty-air miss-swing near a block edge before placing cleanly
+            if (cfg.microMistakes && !standingScaffold && !player.isInWater()
+                    && nextAction.kind() == ActionKind.PLACE
+                    && !nextAction.needsJump() && !nextAction.needsSneak()
+                    && localTick >= nextAllowedMissSwingTick && RNG.nextFloat() < 0.009f) {
+                Vec3 missPt = findOffEdgeAirPoint(level, player, nextAction.clickedBlockPos(), nextAction.clickedFace());
+                if (missPt != null) {
+                    activeAction = new ActionCandidate(ActionKind.PLACE, nextAction.targetPos(), nextAction.desiredState(),
+                            nextAction.clickedBlockPos(), nextAction.clickedFace(), missPt, Items.AIR, false, false, -50.0);
+                    activeHotbarSlot = -1;
+                    activeActionIsMissSwing = true;
+                    aimTicks = 0;
+                    settleTicks = 0;
+                    requiredSettleTicks = 1;
+                    statusText = "BUILDING";
+                    HumanLookController.aimAt(missPt);
+                    return;
+                }
+            }
+
+            // Rare harmless stair/slab accidental half-flip (auto-detected & fixed cleanly afterward)
+            activeActionIsOrientMistake = false;
+            if (cfg.microMistakes && !standingScaffold && !player.isInWater()
+                    && nextAction.kind() == ActionKind.PLACE
+                    && !nextAction.needsJump() && !nextAction.needsSneak()
+                    && nextAction.clickedFace().getAxis().isHorizontal()
+                    && localTick >= nextAllowedOrientMistakeTick && RNG.nextFloat() < 0.024f
+                    && (nextAction.desiredState().getBlock() instanceof StairBlock
+                    || (nextAction.desiredState().getBlock() instanceof SlabBlock
+                    && !RedstonePlacementRules.needsSecondSlab(level.getBlockState(nextAction.targetPos()), nextAction.desiredState())))
+                    && !RedstonePlacementRules.isFragileOrDependent(nextAction.desiredState())
+                    && !BlueprintManager.wouldSealUnfilledWater(level, nextAction.targetPos())) {
+                double wrongY = nextAction.clickedBlockPos().getY()
+                        + (RedstonePlacementRules.wantsTopHalf(nextAction.desiredState())
+                        ? (0.16 + RNG.nextDouble() * 0.16)
+                        : (0.68 + RNG.nextDouble() * 0.16));
+                Vec3 shifted = new Vec3(nextAction.hitPoint().x, wrongY, nextAction.hitPoint().z);
+                Vec3 eyePos = player.getEyePosition();
+                BlockHitResult testClip = level.clip(new ClipContext(
+                        eyePos, shifted.add(shifted.subtract(eyePos).normalize().scale(0.12)),
+                        ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+                if (testClip.getType() == HitResult.Type.BLOCK
+                        && testClip.getBlockPos().equals(nextAction.clickedBlockPos())
+                        && testClip.getDirection() == nextAction.clickedFace()) {
+                    nextAction = new ActionCandidate(nextAction.kind(), nextAction.targetPos(), nextAction.desiredState(),
+                            nextAction.clickedBlockPos(), nextAction.clickedFace(), testClip.getLocation(),
+                            nextAction.neededItem(), false, false, nextAction.score());
+                    activeActionIsOrientMistake = true;
+                }
+            }
+
+            if (nextAction.kind() == ActionKind.PLACE
+                    || nextAction.kind() == ActionKind.PLACE_WATER
+                    || nextAction.kind() == ActionKind.PLACE_LAVA
+                    || nextAction.kind() == ActionKind.WATERLOG) {
+                boolean isWaterAction = nextAction.kind() == ActionKind.PLACE_WATER || nextAction.kind() == ActionKind.WATERLOG;
+                boolean reserveClutch = SurvivalSupplyManager.getReservedClutchWaterBuckets(player, level) > 0;
+                int slot = isWaterAction
+                        ? SurvivalSupplyManager.findSpendableHotbarWaterBucket(inv, reserveClutch)
+                        : SurvivalSupplyManager.findHotbarItem(inv, nextAction.neededItem());
+                if (slot < 0) {
+                    if (SurvivalSupplyManager.tryStartBagSwap(mc, nextAction.neededItem())) {
+                        statusText = SurvivalSupplyManager.getStatusText();
+                    } else if (SurvivalSupplyManager.isHotbarSwapOnCooldown(nextAction.neededItem())) {
+                        statusText = "SORTING HOTBAR";
+                        cooldownTicks = 4;
+                    } else if (SurvivalSupplyManager.hasEmptyHotbarSlot(inv)) {
+                        skippedUntilTick.put(nextAction.targetPos(), localTick + 30);
+                        statusText = "SORTING HOTBAR";
+                        cooldownTicks = 6;
+                    } else {
+                        skippedUntilTick.put(nextAction.targetPos(), localTick + 40);
+                        statusText = "FREE A HOTBAR SLOT";
+                        cooldownTicks = 12;
+                    }
+                    return;
+                }
+                if (inv.getSelectedSlot() != slot) {
+                    HumanHotbarController.stepTowardSlot(player, slot);
+                    hotbarSwapDelay = 2 + RNG.nextInt(4);
+                    consecutiveBurst = 0;
+                }
+                activeHotbarSlot = slot;
+                if (nextAction.kind() == ActionKind.WATERLOG) statusText = "WATERLOGGING";
+                else if (nextAction.kind() == ActionKind.PLACE_WATER) statusText = "POURING WATER";
+                else if (nextAction.kind() == ActionKind.PLACE_LAVA) statusText = "POURING LAVA";
+                else statusText = ScaffoldController.isOnTower() ? "BUILDING (HIGH)" : "BUILDING";
+            } else if (nextAction.kind() == ActionKind.BREAK_WRONG) {
+                BlockState wrongState = level.getBlockState(nextAction.targetPos());
+                if (!player.hasInfiniteMaterials()) {
+                    if (needsSilkTouchToRecover(wrongState)
+                            && !hasSilkTouch(inv.getItem(findBestToolHotbarSlot(level, nextAction.targetPos(), inv, wrongState)))) {
+                        Item silkBagTool = findSilkTouchItemInBag(inv);
+                        if (silkBagTool != null && SurvivalSupplyManager.tryStartBagSwap(mc, silkBagTool)) {
+                            statusText = SurvivalSupplyManager.getStatusText();
+                            return;
+                        }
+                    }
+                    Item betterBagTool = SurvivalSupplyManager.findBetterToolInBag(level, nextAction.targetPos(), inv, wrongState);
+                    if (betterBagTool != null && SurvivalSupplyManager.tryStartBagSwap(mc, betterBagTool)) {
+                        statusText = SurvivalSupplyManager.getStatusText();
+                        return;
+                    }
+                }
+                int toolSlot = findBestToolHotbarSlot(level, nextAction.targetPos(), inv, wrongState);
+                if (toolSlot >= 0 && inv.getSelectedSlot() != toolSlot) {
+                    HumanHotbarController.stepTowardSlot(player, toolSlot);
+                    hotbarSwapDelay = 2 + RNG.nextInt(3);
+                }
+                activeHotbarSlot = toolSlot;
+                statusText = "FIXING WRONG BLOCK";
+            } else {
+                activeHotbarSlot = -1;
+                statusText = "TUNING REDSTONE";
+                Block cfgBlk = nextAction.desiredState().getBlock();
+                pendingConfigOvershoot = cfg.microMistakes
+                        && localTick >= nextAllowedConfigOvershootTick
+                        && (cfgBlk instanceof NoteBlock || cfgBlk instanceof RepeaterBlock || cfgBlk instanceof ComparatorBlock)
+                        && RNG.nextFloat() < 0.09f;
+            }
+
+            activeAction = nextAction;
+            activeWaterAnchor = player.isInWater() ? player.position() : null;
+            aimTicks = 0;
+            blockedAimTicks = 0;
+            lostLosGraceTicks = 0;
+            clickNoOpCount = 0;
+            scaffoldSneakCommitted = false;
+            settleTicks = 0;
+            miningTicks = 0;
+            isBreakingActive = false;
+            jumpTriggered = false;
+            jumpAirTicks = 0;
+            jumpAttempts = 0;
+            boolean onScaffNow = isStandingOnScaffolding(level, player);
+            requiredSneakPreTicks = onScaffNow ? (1 + RNG.nextInt(2)) : (2 + RNG.nextInt(3));
+            boolean fastFlowClick = !onScaffNow && !nextAction.needsJump() && !nextAction.needsSneak()
+                    && consecutiveBurst >= 2 && cfg.buildSpeed > 0.45f && RNG.nextFloat() < 0.28f;
+            requiredSettleTicks = fastFlowClick ? 0
+                    : ((consecutiveBurst >= 2 && cfg.buildSpeed > 0.6f) ? (1 + RNG.nextInt(2)) : (2 + RNG.nextInt(3)));
+            if (nextAction.needsJump()) {
+                HumanLookController.aimAtForJump(nextAction.hitPoint(), JUMP_EYE_BOOST);
+            } else {
+                HumanLookController.aimAt(nextAction.hitPoint());
+            }
+            return;
+        }
+
+        if (justArrivedForTarget != null) {
+            skippedUntilTick.put(justArrivedForTarget, localTick + 85);
+            justArrivedForTarget = null;
+        }
+
+        BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
+        Set<BlockPos> playerReachable = getOrComputeReachable(level, feetNow);
+        boolean reachableComplete = cachedReachableComplete;
+
+        if (ScaffoldController.isOnTower()) {
+            if (tryWalkToBestBlueprintSpot(player, level, cfg, playerReachable, reachableComplete)) {
+                ScaffoldController.releaseActiveTower();
+                return;
+            }
+            // When keepScaffoldingUntilDone is enabled, leave towers up until the build finishes
+            // unless we are running critically low on scaffolding.
+            boolean lowOnScaff = !player.hasInfiniteMaterials()
+                    && SurvivalSupplyManager.countItemInInventory(player.getInventory(), Items.SCAFFOLDING) < 14;
+            boolean insideMachine = BlueprintManager.isInsideBlueprintBounds(ScaffoldController.getTowerBase());
+            if (cfg.cleanupScaffolding && (!cfg.keepScaffoldingUntilDone || lowOnScaff || insideMachine)
+                    && (ScaffoldController.getWorkDoneOnCurrentTower() == 0 || insideMachine)) {
+                ScaffoldController.beginCleanup(mc);
+            } else {
+                ScaffoldController.beginDescendAndLeave(mc);
+            }
+            statusText = ScaffoldController.getStatusText();
+            return;
+        }
+
+        if (BlueprintManager.getPlacedCount() >= BlueprintManager.getTotalCount() && BlueprintManager.getTotalCount() > 0) {
+            if (cfg.cleanupTempSolidBlocks && ScaffoldController.hasPendingTempSolidCleanup(level)) {
+                if (ScaffoldController.tryStartTempSolidCleanup(mc, playerReachable, reachableComplete)) {
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+                if (cfg.useBambooScaffolding
+                        && ScaffoldController.tryPlanElevatedTowerClimb(player, level, playerReachable, reachableComplete)) {
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+                if (ScaffoldController.tryDescendExistingTower(mc, true, playerReachable, reachableComplete)) {
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+                if (WaterClutchController.tryPlanWaterDescent(mc, player, level, playerReachable, reachableComplete)) {
+                    ScaffoldController.clearCleanupBlacklist();
+                    statusText = WaterClutchController.isBusy()
+                            ? WaterClutchController.getStatusText()
+                            : SurvivalSupplyManager.getStatusText();
+                    return;
+                }
+            }
+            if (cfg.cleanupScaffolding && ScaffoldController.hasPendingCleanupTowers(level)) {
+                if (ScaffoldController.tryStartFinalCleanup(mc)) {
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+                if (ScaffoldController.tryDescendExistingTower(mc, true, playerReachable, reachableComplete)) {
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+                if (WaterClutchController.tryPlanWaterDescent(mc, player, level, playerReachable, reachableComplete)) {
+                    ScaffoldController.clearCleanupBlacklist();
+                    statusText = WaterClutchController.isBusy()
+                            ? WaterClutchController.getStatusText()
+                            : SurvivalSupplyManager.getStatusText();
+                    return;
+                }
+                if (cfg.useBambooScaffolding && ScaffoldController.tryPlanEscapeClimb(player, level, playerReachable, reachableComplete)) {
+                    ScaffoldController.clearCleanupBlacklist();
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+                SleekClient.debugLog("[Sleek] Final scaffolding cleanup complete ({} unreachable scaffolding left)",
+                        ScaffoldController.getPlacedTowerBases().size());
+            }
+            statusText = "COMPLETE!";
+            stop();
+            mc.gui.hud.setOverlayMessage(Component.literal("§a[Sleek] Blueprint Complete!"), false);
+            return;
+        }
+
+        long fallbackBudgetEnd = System.nanoTime() + FALLBACK_TICK_BUDGET_NANOS;
+
+        if (fallbackCursor <= 0) {
+            if (tryWalkToBestBlueprintSpot(player, level, cfg, playerReachable, reachableComplete)) {
+                fallbackCursor = 0;
+                return;
+            }
+            if (tryClearBlockingTemporaryScaffolding(mc, player, level, false, playerReachable, reachableComplete)) {
+                fallbackCursor = 0;
+                statusText = ScaffoldController.getStatusText();
+                return;
+            }
+            if (System.nanoTime() > fallbackBudgetEnd) {
+                fallbackCursor = 1;
+                return;
+            }
+        }
+
+        List<ScaffoldController.HighTarget> highTargets = collectUnplacedReadyTargets(player, level, true);
+        if (fallbackCursor <= 1) {
+            if (!highTargets.isEmpty() && cfg.useBambooScaffolding) {
+                if (pullScaffoldingIfInBag(mc, player)) {
+                    fallbackCursor = 0;
+                    return;
+                }
+                ScaffoldController.EyePlacementValidator towerValidator = (eyePos, tPos, expected) -> {
+                    BlockState act = level.getBlockState(tPos);
+                    SupportHit hit;
+                    if (RedstonePlacementRules.needsWaterlogging(level, tPos, act, expected)) {
+                        hit = findVisibleSelfFace(level, player, eyePos, tPos);
+                        if (hit != null && RedstonePlacementRules.isInteractiveBlock(act)
+                                && findVisibleSelfFace(level, player, eyePos.subtract(0, SCAFFOLD_SNEAK_EYE_DROP, 0), tPos) == null) {
+                            hit = null;
+                        }
+                    } else if (RedstonePlacementRules.isWaterSource(expected) || RedstonePlacementRules.isLavaSource(expected)) {
+                        hit = findVisibleFluidPourFace(level, player, eyePos, tPos, 0f, false, true,
+                                RedstonePlacementRules.isLavaSource(expected));
+                    } else if (RedstonePlacementRules.needsSecondSlab(act, expected)) {
+                        hit = findDoubleSlabFace(level, player, eyePos, tPos, act, 0f);
+                    } else if (RedstonePlacementRules.needsRightClickConfig(act, expected)
+                            || RedstonePlacementRules.needsStackAdd(act, expected)
+                            || (!act.canBeReplaced() && !RedstonePlacementRules.needsMultifaceAdd(act, expected))) {
+                        hit = findVisibleSelfFace(level, player, eyePos, tPos);
+                    } else {
+                        hit = findVisibleSupportFace(level, player, eyePos, tPos, expected, 0f, false, false, true);
+                    }
+                    return hit != null ? hit.hitVec() : null;
+                };
+                boolean planned = ScaffoldController.tryPlanTower(player, level, highTargets,
+                        towerValidator, playerReachable, reachableComplete);
+                if (!planned) {
+                    planned = ScaffoldController.tryPlanTowerBridge(player, level, highTargets,
+                            towerValidator, playerReachable, reachableComplete);
+                }
+                if (planned) {
+                    fallbackCursor = 0;
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+
+                if (System.nanoTime() > fallbackBudgetEnd) {
+                    fallbackCursor = 2;
+                    return;
+                }
+            }
+        }
+
+        if (fallbackCursor <= 2) {
+            if (!highTargets.isEmpty() && cfg.useBambooScaffolding) {
+                boolean climbedToRoof = ScaffoldController.tryPlanPlatformClimb(player, level, highTargets,
+                        (tPos, expected) -> {
+                            BlockState act = level.getBlockState(tPos);
+                            ActionKind kind;
+                            if (RedstonePlacementRules.needsWaterlogging(level, tPos, act, expected)) kind = ActionKind.WATERLOG;
+                            else if (RedstonePlacementRules.isWaterSource(expected)) kind = ActionKind.PLACE_WATER;
+                            else if (RedstonePlacementRules.isLavaSource(expected)) kind = ActionKind.PLACE_LAVA;
+                            else if (RedstonePlacementRules.needsRightClickConfig(act, expected)) kind = ActionKind.CONFIGURE;
+                            else if (!act.canBeReplaced() && !RedstonePlacementRules.needsSecondSlab(act, expected)
+                                    && !RedstonePlacementRules.needsStackAdd(act, expected)
+                                    && !RedstonePlacementRules.needsMultifaceAdd(act, expected)) kind = ActionKind.BREAK_WRONG;
+                            else kind = ActionKind.PLACE;
+                            return findStandingVantages(level, player, tPos, expected, act, kind, null, 6);
+                        }, playerReachable, reachableComplete);
+                if (climbedToRoof) {
+                    fallbackCursor = 0;
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+
+                if (ScaffoldController.tryPlanElevatedTowerClimb(player, level, playerReachable, reachableComplete)) {
+                    fallbackCursor = 0;
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+                if (System.nanoTime() > fallbackBudgetEnd) {
+                    fallbackCursor = 3;
+                    return;
+                }
+            }
+        }
+
+        if (highTargets.isEmpty()) {
+            ScaffoldController.clearElevatedTowerGoals();
+        }
+        List<ScaffoldController.HighTarget> floatingTargets = collectUnplacedReadyTargets(player, level, false);
+
+        if (fallbackCursor <= 3) {
+            if ((!highTargets.isEmpty() || !floatingTargets.isEmpty()) && cfg.useBambooScaffolding) {
+                if (pullScaffoldingIfInBag(mc, player)) {
+                    fallbackCursor = 0;
+                    return;
+                }
+                if (ScaffoldController.tryPlanSideAnchor(player, level, highTargets, floatingTargets,
+                        playerReachable, reachableComplete)) {
+                    fallbackCursor = 0;
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+            }
+
+            if (!floatingTargets.isEmpty() && cfg.useBambooScaffolding) {
+                if (pullScaffoldingIfInBag(mc, player)) {
+                    fallbackCursor = 0;
+                    return;
+                }
+                if (ScaffoldController.tryPlanFloatingAnchor(player, level, floatingTargets,
+                        playerReachable, reachableComplete)) {
+                    fallbackCursor = 0;
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+                if (ScaffoldController.tryPlanFloatingBridge(player, level, floatingTargets,
+                        playerReachable, reachableComplete)) {
+                    fallbackCursor = 0;
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+                if (ScaffoldController.tryPlanElevatedTowerClimb(player, level, playerReachable, reachableComplete)) {
+                    fallbackCursor = 0;
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+            }
+            if (System.nanoTime() > fallbackBudgetEnd) {
+                fallbackCursor = 4;
+                return;
+            }
+        }
+
+        if (fallbackCursor <= 4) {
+            if (!highTargets.isEmpty()
+                    && ScaffoldController.tryPlanShaftAccess(player, level, highTargets, playerReachable, reachableComplete)) {
+                fallbackCursor = 0;
+                statusText = ScaffoldController.isBusy() ? ScaffoldController.getStatusText() : SurvivalSupplyManager.getStatusText();
+                return;
+            }
+
+            if (cfg.useTempSolidBlocks && (!highTargets.isEmpty() || !floatingTargets.isEmpty())) {
+                boolean tempPlanned = ScaffoldController.tryPlanTempSolidSupport(mc, player, level,
+                        highTargets, floatingTargets,
+                        (eyePos, tPos, expected) -> {
+                            BlockState act = level.getBlockState(tPos);
+                            SupportHit hit;
+                            if (RedstonePlacementRules.needsWaterlogging(level, tPos, act, expected)) {
+                                hit = findVisibleSelfFace(level, player, eyePos, tPos);
+                            } else if (RedstonePlacementRules.isWaterSource(expected) || RedstonePlacementRules.isLavaSource(expected)) {
+                                hit = findVisibleFluidPourFace(level, player, eyePos, tPos, 0f, false, false,
+                                        RedstonePlacementRules.isLavaSource(expected));
+                            } else if (RedstonePlacementRules.needsSecondSlab(act, expected)) {
+                                hit = findDoubleSlabFace(level, player, eyePos, tPos, act, 0f);
+                            } else if (RedstonePlacementRules.needsRightClickConfig(act, expected) || !act.canBeReplaced()) {
+                                hit = findVisibleSelfFace(level, player, eyePos, tPos);
+                            } else {
+                                hit = findVisibleSupportFace(level, player, eyePos, tPos, expected, 0f, false, false, false);
+                            }
+                            return hit != null ? hit.hitVec() : null;
+                        }, playerReachable, reachableComplete);
+                if (tempPlanned) {
+                    fallbackCursor = 0;
+                    statusText = ScaffoldController.isBusy() ? ScaffoldController.getStatusText() : SurvivalSupplyManager.getStatusText();
+                    return;
+                }
+                if (ScaffoldController.tryPlanScaffoldThenTempAnchor(mc, player, level,
+                        highTargets, floatingTargets, playerReachable, reachableComplete)) {
+                    fallbackCursor = 0;
+                    statusText = ScaffoldController.isBusy() ? ScaffoldController.getStatusText() : SurvivalSupplyManager.getStatusText();
+                    return;
+                }
+                if (cfg.useBambooScaffolding
+                        && ScaffoldController.tryPlanElevatedTowerClimb(player, level, playerReachable, reachableComplete)) {
+                    fallbackCursor = 0;
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+            }
+            if (System.nanoTime() > fallbackBudgetEnd) {
+                fallbackCursor = 5;
+                return;
+            }
+        }
+
+        fallbackCursor = 0;
+
+        if (tryClearBlockingTemporaryScaffolding(mc, player, level, true, playerReachable, reachableComplete)) {
+            statusText = ScaffoldController.getStatusText();
+            return;
+        }
+
+        if ((!highTargets.isEmpty() || !floatingTargets.isEmpty())
+                && ScaffoldController.tryBreakScaffoldingBlockingTargets(
+                        mc, player, level, highTargets, floatingTargets, playerReachable, reachableComplete)) {
+            statusText = ScaffoldController.getStatusText();
+            return;
+        }
+
+        if (cfg.useBambooScaffolding
+                && (!highTargets.isEmpty() || !floatingTargets.isEmpty())) {
+            int totalScaffNow = SurvivalSupplyManager.countItemInInventory(player.getInventory(), Items.SCAFFOLDING);
+            BlockPos focusTarget = !highTargets.isEmpty() ? highTargets.getFirst().worldPos()
+                    : floatingTargets.getFirst().worldPos();
+            int minNeeded = ScaffoldController.estimateMinScaffoldingNeeded(level, focusTarget);
+            boolean outOrShortOnScaff = !player.hasInfiniteMaterials()
+                    && (totalScaffNow == 0 || (minNeeded > 0 && totalScaffNow < minNeeded));
+
+            if (outOrShortOnScaff && ScaffoldController.hasAnyReclaimableScaffolding(level, player)) {
+                if (ScaffoldController.tryStartReclaimAllScaffolding(mc, playerReachable, reachableComplete)) {
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+            } else if (ScaffoldController.hasPendingCleanupTowers(level)) {
+                if (ScaffoldController.tryReclaimBlockingOrUnusedTower(mc, focusTarget)) {
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+            }
+        }
+        if (cfg.cleanupTempSolidBlocks
+                && (!highTargets.isEmpty() || !floatingTargets.isEmpty())
+                && ScaffoldController.hasPendingTempSolidCleanup(level)) {
+            BlockPos focusTarget = !highTargets.isEmpty() ? highTargets.getFirst().worldPos()
+                    : floatingTargets.getFirst().worldPos();
+            if (ScaffoldController.tryReclaimBlockingOrUnusedTempSolid(mc, focusTarget)) {
+                statusText = ScaffoldController.getStatusText();
+                return;
+            }
+        }
+
+        if (ScaffoldController.tryDescendExistingTower(mc, false, playerReachable, reachableComplete)) {
+            statusText = ScaffoldController.getStatusText();
+            return;
+        }
+        if (WaterClutchController.tryPlanWaterDescent(mc, player, level, playerReachable, reachableComplete)) {
+            ScaffoldController.notifyRoofDescent(level, feetNow);
+            statusText = WaterClutchController.isBusy()
+                    ? WaterClutchController.getStatusText()
+                    : SurvivalSupplyManager.getStatusText();
+            return;
+        }
+        if (cfg.useBambooScaffolding) {
+            if (pullScaffoldingIfInBag(mc, player)) return;
+            if (ScaffoldController.tryPlanEscapeClimb(player, level, playerReachable, reachableComplete)) {
+                statusText = ScaffoldController.getStatusText();
+                return;
+            }
+        }
+
+        if (BlueprintManager.hasRemainingWaterWork(level)
+                && !SurvivalSupplyManager.hasSpendableWaterBucket(player, level)
+                && SurvivalSupplyManager.hasItemInInventory(player.getInventory(), Items.BUCKET)) {
+            if (SurvivalSupplyManager.tryStartWaterRefill(mc)) {
+                statusText = SurvivalSupplyManager.getStatusText();
+                return;
+            }
+            if (SurvivalSupplyManager.isWaterRefillOnCooldown() && SurvivalSupplyManager.getTaggedWaterCount() > 0) {
+                statusText = "WALK TO WATER";
+                cooldownTicks = 6;
+                return;
+            }
+        }
+
+        if (SurvivalSupplyManager.tryStartRestock(mc)) {
+            statusText = SurvivalSupplyManager.getStatusText();
+            return;
+        }
+
+        skippedUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badVantageUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+
+        if ((!skippedUntilTick.isEmpty() || !badVantageUntilTick.isEmpty())
+                && localTick - lastBlacklistClearTick >= 140) {
+            lastBlacklistClearTick = localTick;
+            skippedUntilTick.clear();
+            badVantageUntilTick.clear();
+            invalidateReachableCache();
+            HumanNavigator.softReset(mc);
+            cooldownTicks = 12;
+        } else if (localTick - lastProgressTick >= 120 && localTick - lastSoftRestartTick >= 200) {
+            softRestartBuilder(mc, "planner/pathfinding stall");
+        } else {
+            statusText = computeExactStallDiagnostic(player, level);
+            cooldownTicks = HumanLookController.logNormalTicks(28.0, 0.25, 18, 48);
+        }
+    }
+
+    private static void softRestartBuilder(Minecraft mc, String reason) {
+        lastSoftRestartTick = localTick;
+        SleekClient.debugLog("[Sleek] Soft-restarting pathfinding & planner ({}) — recalculating...", reason);
+        clearActiveAim(mc);
+        walkingForTarget = null;
+        walkingToSpot = null;
+        justArrivedForTarget = null;
+        justArrivedSpot = null;
+        justArrivedSpotUntilTick = -100;
+        skippedUntilTick.clear();
+        badVantageUntilTick.clear();
+        unwalkableUntilTick.clear();
+        breakCountByPos.clear();
+        configureClicksByPos.clear();
+        invalidateReachableCache();
+        HumanNavigator.softReset(mc);
+        ScaffoldController.clearAllStallBlacklists();
+        WaterClutchController.clearBlacklists();
+        BlueprintManager.markStatsDirty();
+        MaterialTracker.invalidateCache();
+        statusText = "RECALCULATING...";
+        cooldownTicks = 10;
+    }
+
+    private static boolean tryClearBlockingTemporaryScaffolding(Minecraft mc, LocalPlayer player, ClientLevel level,
+                                                                boolean allowRecent, Set<BlockPos> playerReachable,
+                                                                boolean reachableComplete) {
+        List<BlueprintManager.PlacedBlock> placedBlocks = BlueprintManager.getPlacedBlocks();
+        if (placedBlocks.isEmpty()) return false;
+
+        Inventory inv = player.getInventory();
+        int maxLayerY = computeActiveLayerY(player, level);
+        List<BlockPos> blockedPositions = new ArrayList<>();
+        for (int i = 0, n = placedBlocks.size(); i < n; i++) {
+            BlueprintManager.PlacedBlock pb = placedBlocks.get(i);
+            BlockPos worldPos = pb.worldPos();
+            if (worldPos.getY() > maxLayerY) continue;
+            BlockState expected = pb.expectedState();
+            BlockState actual = level.getBlockState(worldPos);
+            boolean isScaffBlock = actual.is(Blocks.SCAFFOLDING) && !BlueprintManager.isBlueprintScaffolding(worldPos);
+            boolean isTempSolidBlock = ScaffoldController.isBlockingPlacedTempSolid(worldPos);
+            if (!isScaffBlock && !isTempSolidBlock) continue;
+            if (BlueprintManager.isBlockSatisfied(level, worldPos, actual, expected)) continue;
+
+            if (RedstonePlacementRules.isWaterSource(expected)) {
+                if (!BlueprintManager.isWaterReadyToPlace(level, worldPos)
+                        || !SurvivalSupplyManager.hasSpendableWaterBucket(player, level)) continue;
+            } else if (RedstonePlacementRules.isLavaSource(expected)) {
+                if (!BlueprintManager.isLavaReadyToPlace(level, worldPos)
+                        || !SurvivalSupplyManager.hasItemInInventory(inv, Items.LAVA_BUCKET)) continue;
+            } else {
+                if (BlueprintManager.wouldSealUnfilledWater(level, worldPos)
+                        || BlueprintManager.wouldEncloseUnplacedDryBlock(level, worldPos, inv)) continue;
+                Item needed = RedstonePlacementRules.getRequiredItem(expected);
+                if (needed == Items.AIR || !SurvivalSupplyManager.hasItemInInventory(inv, needed)) continue;
+            }
+            blockedPositions.add(worldPos);
+        }
+
+        if (blockedPositions.isEmpty()) return false;
+        blockedPositions.sort(Comparator.comparingInt((BlockPos p) -> p.getY())
+                .thenComparingDouble(p -> player.position().distanceToSqr(p.getX() + 0.5, p.getY(), p.getZ() + 0.5)));
+
+        for (BlockPos blockingPos : blockedPositions) {
+            if (ScaffoldController.isBlockingPlacedTempSolid(blockingPos)
+                    && ScaffoldController.tryPlanClearBlockingTempSolid(mc, blockingPos, playerReachable, reachableComplete)) {
+                return true;
+            }
+            if (ScaffoldController.tryPlanBreakBlockingColumn(mc, blockingPos, allowRecent, playerReachable, reachableComplete)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean pullScaffoldingIfInBag(Minecraft mc, LocalPlayer player) {
+        if (SurvivalSupplyManager.tryStartScaffoldingRefill(mc, 64)) {
+            statusText = SurvivalSupplyManager.getStatusText();
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean isStandingOnScaffolding(ClientLevel level, LocalPlayer player) {
+        if (ScaffoldController.isOnTower() && !ScaffoldController.isOnTempPillar()) return true;
+        BlockPos feet = player.blockPosition();
+        return level.getBlockState(feet).is(Blocks.SCAFFOLDING)
+                || level.getBlockState(feet.below()).is(Blocks.SCAFFOLDING);
+    }
+
+    private static void tickBreakWrongBlock(Minecraft mc, LocalPlayer player) {
+        aimTicks++;
+        boolean inWater = player.isInWater() && (mc.level == null || !isStandingOnScaffolding(mc.level, player));
+        if (inWater) {
+            if (activeWaterAnchor == null) activeWaterAnchor = player.position();
+            HumanNavigator.holdStationInWater(mc, player, activeWaterAnchor.x, activeWaterAnchor.z, 0.16);
+            treadWaterIfFloating(mc, player, mc.level);
+        }
+        if (activeHotbarSlot >= 0 && player.getInventory().getSelectedSlot() != activeHotbarSlot) {
+            if (!HumanHotbarController.stepTowardSlot(player, activeHotbarSlot)) {
+                return;
+            }
+            hotbarSwapDelay = 2 + RNG.nextInt(3);
+            return;
+        }
+
+        if (!player.hasInfiniteMaterials()) {
+            ItemStack held = player.getMainHandItem();
+            if (held.isDamageableItem() && held.getMaxDamage() - held.getDamageValue() <= 5) {
+                releaseAttackKey(mc);
+                isBreakingActive = false;
+                clearActiveAim(mc);
+                pauseWithNotice(mc, "§c[Sleek] Tool nearly broken — paused to protect gear!");
+                return;
+            }
+        }
+        boolean lookReady = (inWater || !player.onGround())
+                ? HumanLookController.isAirborneTrackingReady()
+                : HumanLookController.isFullySettled();
+        if (lookReady) {
+            HitResult hr = mc.hitResult;
+            if (hr instanceof BlockHitResult bhr
+                    && bhr.getType() == HitResult.Type.BLOCK
+                    && bhr.getBlockPos().equals(activeAction.targetPos())) {
+                if (mc.crosshairPickEntity != null) {
+                    releaseAttackKey(mc);
+                    isBreakingActive = false;
+                    return;
+                }
+                BlockState targetActual = mc.level != null ? mc.level.getBlockState(bhr.getBlockPos()) : Blocks.AIR.defaultBlockState();
+                if (targetActual.is(Blocks.PISTON_HEAD) || targetActual.is(Blocks.MOVING_PISTON)) {
+                    releaseAttackKey(mc);
+                    isBreakingActive = false;
+                    skippedUntilTick.put(activeAction.targetPos(), localTick + 80);
+                    clearActiveAim(mc);
+                    return;
+                }
+                if (mc.level != null && !player.hasInfiniteMaterials()
+                        && targetActual.getDestroySpeed(mc.level, bhr.getBlockPos()) < 0.0f) {
+                    pauseWithNotice(mc, "§e[Sleek] Builder paused — unbreakable block placed on blueprint!");
+                    return;
+                }
+                boolean instantBreak = mc.level != null && (targetActual.getDestroySpeed(mc.level, bhr.getBlockPos()) == 0.0f
+                        || RedstonePlacementRules.isReplaceableObstacle(mc.level, bhr.getBlockPos(), targetActual));
+                if (!isBreakingActive) {
+                    int neededSettle = inWater ? 1 : 2;
+                    if (++settleTicks >= neededSettle) {
+                        performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(), true);
+                        isBreakingActive = true;
+                        miningTicks = 0;
+                    }
+                } else {
+                    miningTicks++;
+                    // Route both normal and instantBreak continuation through continueDestroyBlock (respects vanilla destroyDelay)
+                    performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(), false);
+                }
+                float progressPerTick = mc.level != null
+                        ? targetActual.getDestroyProgress(player, mc.level, bhr.getBlockPos()) : 0.05f;
+                int maxMineTicks = instantBreak ? 24
+                        : (progressPerTick > 0f ? Math.clamp((int) Math.ceil(2.2f / progressPerTick) + 40, 80, 1200) : 200);
+                if (miningTicks > maxMineTicks) {
+                    skippedUntilTick.put(activeAction.targetPos(), localTick + 120);
+                    clearActiveAim(mc);
+                }
+                return;
+            }
+        }
+
+        if (isBreakingActive) {
+            releaseAttackKey(mc);
+            isBreakingActive = false;
+        }
+        if (aimTicks > 40 && !isBreakingActive) {
+            skippedUntilTick.put(activeAction.targetPos(), localTick + 80);
+            clearActiveAim(mc);
+        }
+    }
+
+    private static String computeExactStallDiagnostic(LocalPlayer player, ClientLevel level) {
+        List<BlueprintManager.PlacedBlock> placedBlocks = BlueprintManager.getPlacedBlocks();
+        if (placedBlocks.isEmpty()) return "IDLE";
+
+        record DiagEntry(BlockPos pos, BlockState expected, BlockState actual, boolean supported) {}
+
+        Inventory inv = player.getInventory();
+        int maxLayerY = computeActiveLayerY(player, level);
+        Item missingItem = null;
+        List<DiagEntry> supportedBlocked = new ArrayList<>();
+        List<DiagEntry> floatingBlocked = new ArrayList<>();
+
+        for (int i = 0, n = placedBlocks.size(); i < n; i++) {
+            BlueprintManager.PlacedBlock pb = placedBlocks.get(i);
+            BlockPos worldPos = pb.worldPos();
+            if (worldPos.getY() > maxLayerY) continue;
+            BlockState expected = pb.expectedState();
+            BlockState actual = level.getBlockState(worldPos);
+            if (BlueprintManager.isBlockSatisfied(level, worldPos, actual, expected)) continue;
+
+            if (RedstonePlacementRules.needsWaterlogging(level, worldPos, actual, expected)
+                    || RedstonePlacementRules.isWaterSource(expected)) {
+                if (!SurvivalSupplyManager.hasSpendableWaterBucket(player, level)) {
+                    if (missingItem == null) missingItem = Items.WATER_BUCKET;
+                    continue;
+                }
+                if (BlueprintManager.isWaterReadyToPlace(level, worldPos)) {
+                    supportedBlocked.add(new DiagEntry(worldPos, expected, actual, true));
+                }
+                continue;
+            }
+            if (RedstonePlacementRules.isLavaSource(expected)) {
+                if (!SurvivalSupplyManager.hasItemInInventory(inv, Items.LAVA_BUCKET)) {
+                    if (missingItem == null) missingItem = Items.LAVA_BUCKET;
+                    continue;
+                }
+                if (BlueprintManager.isLavaReadyToPlace(level, worldPos)) {
+                    supportedBlocked.add(new DiagEntry(worldPos, expected, actual, true));
+                }
+                continue;
+            }
+
+            if (actual.canBeReplaced()) {
+                if (BlueprintManager.wouldSealUnfilledWater(level, worldPos)
+                        || BlueprintManager.wouldEncloseUnplacedDryBlock(level, worldPos, inv)) continue;
+                if (!RedstonePlacementRules.canBlockSurviveAt(level, worldPos, expected)) continue;
+            }
+
+            Item needed = RedstonePlacementRules.getRequiredItem(expected);
+            boolean hasItem = (needed == Items.AIR) || SurvivalSupplyManager.hasItemInInventory(inv, needed);
+            if (!hasItem && actual.canBeReplaced()) {
+                if (missingItem == null) missingItem = needed;
+                continue;
+            }
+
+            boolean supported = hasAnySolidNeighbor(level, worldPos) || !actual.canBeReplaced();
+            if (supported) supportedBlocked.add(new DiagEntry(worldPos, expected, actual, true));
+            else floatingBlocked.add(new DiagEntry(worldPos, expected, actual, false));
+        }
+
+        List<DiagEntry> reportList = !supportedBlocked.isEmpty() ? supportedBlocked : floatingBlocked;
+        reportList.sort(Comparator.comparingInt(d -> d.pos().getY()));
+
+        int totalScaff = SurvivalSupplyManager.countItemInInventory(inv, Items.SCAFFOLDING);
+        if (!reportList.isEmpty()) {
+            DiagEntry first = reportList.getFirst();
+            String firstName = new ItemStack(RedstonePlacementRules.getRequiredItem(first.expected())).getHoverName().getString();
+            int minScaffNeeded = SleekConfig.get().useBambooScaffolding
+                    ? ScaffoldController.estimateMinScaffoldingNeeded(level, first.pos()) : -1;
+
+            if (localTick - lastDiagLogTick > 100) {
+                lastDiagLogTick = localTick;
+                int limit = Math.min(3, reportList.size());
+                int waterBuckets = SurvivalSupplyManager.countItemInInventory(inv, Items.WATER_BUCKET);
+                int reservedClutch = SurvivalSupplyManager.getReservedClutchWaterBuckets(player, level);
+                String missingDesc = missingItem == null ? "none" : new ItemStack(missingItem).getHoverName().getString();
+                if (missingItem == Items.WATER_BUCKET && waterBuckets > 0 && reservedClutch > 0) {
+                    missingDesc += " (" + reservedClutch + " reserved for clutch)";
+                }
+                BlockPos diagFeet = HumanNavigator.getPlayerFeetPos(player);
+                String belowName = level.getBlockState(diagFeet.below()).getBlock().getName().getString();
+                SleekClient.debugLog("[Sleek] Stall Summary: {} supported-blocked, {} floating, missingItem={}, useScaff={}, scaffolding={} (hotbar={}, need ~{}), waterBuckets={}, feet={} (on {}), reachable={}(complete={}), planner=[{}]",
+                        supportedBlocked.size(), floatingBlocked.size(),
+                        missingDesc,
+                        SleekConfig.get().useBambooScaffolding, totalScaff,
+                        SurvivalSupplyManager.findHotbarItem(inv, Items.SCAFFOLDING) >= 0 ? inv.getItem(SurvivalSupplyManager.findHotbarItem(inv, Items.SCAFFOLDING)).getCount() : 0,
+                        minScaffNeeded,
+                        waterBuckets,
+                        diagFeet.toShortString(), belowName,
+                        cachedReachable != null ? cachedReachable.size() : 0, cachedReachableComplete,
+                        ScaffoldController.getLastPlannerDiag());
+                for (int i = 0; i < limit; i++) {
+                    DiagEntry d = reportList.get(i);
+                    String name = new ItemStack(RedstonePlacementRules.getRequiredItem(d.expected())).getHoverName().getString();
+                    StringBuilder nb = new StringBuilder();
+                    for (Direction dir : Direction.values()) {
+                        BlockState ns = level.getBlockState(d.pos().relative(dir));
+                        if (!ns.isAir()) nb.append(dir.getName()).append("=").append(ns.getBlock().getName().getString()).append(" ");
+                    }
+                    SleekClient.debugLog("[Sleek]   #{} {} at {} | expected={} | actual={} | neighbors=[{}]",
+                            i + 1, name, d.pos().toShortString(), d.expected(), d.actual(), nb.toString().trim());
+                }
+            }
+
+            if (SleekConfig.get().useBambooScaffolding
+                    && (totalScaff == 0 || (minScaffNeeded > 0 && totalScaff < minScaffNeeded))) {
+                return minScaffNeeded > 0
+                        ? ("NEED: Scaffolding (" + totalScaff + "/" + minScaffNeeded + ")")
+                        : "NEED: Scaffolding";
+            }
+            return (first.supported() ? "CANT REACH: " : "FLOATING: ") + firstName;
+        }
+
+        if (missingItem != null) {
+            String itemName = new ItemStack(missingItem).getHoverName().getString();
+            return SurvivalSupplyManager.wasRestockBlockedByFullBag()
+                    ? ("BAG FULL — NEED: " + itemName)
+                    : ("NEED: " + itemName);
+        }
+        return "WAITING";
+    }
+
+    private static boolean canSafelyBreakWrongBlock(ClientLevel level, BlockPos pos, BlockState actual) {
+        if (actual.canBeReplaced() || actual.is(Blocks.SCAFFOLDING)) return false;
+        if (ScaffoldController.isProtectedTempBlock(pos)) return false;
+        if (BlueprintManager.isDisplacedBlockRestingAt(level, pos)) return false;
+        // Breaking a Piston Head destroys the attached Piston behind it!
+        if (actual.is(Blocks.PISTON_HEAD) || actual.is(Blocks.MOVING_PISTON)) return false;
+        if (SurvivalSupplyManager.isTaggedChestBlock(level, pos) || SurvivalSupplyManager.isSupplyContainer(actual)) return false;
+        return actual.getDestroySpeed(level, pos) >= 0.0f;
+    }
+
+    public static int findBestToolHotbarSlot(ClientLevel level, BlockPos pos, Inventory inv, BlockState state) {
+        float hardness = state.getDestroySpeed(level, pos);
+        if (hardness == 0.0f) {
+            for (int i = 0; i < 9; i++) {
+                if (inv.getItem(i).isEmpty()) return i;
+            }
+            for (int i = 0; i < 9; i++) {
+                ItemStack st = inv.getItem(i);
+                if (!st.has(DataComponents.TOOL) && !st.getItem().toString().contains("sword")) return i;
+            }
+        }
+
+        boolean wantsSilkTouch = needsSilkTouchToRecover(state);
+        int bestSlot = inv.getSelectedSlot();
+        float bestScore = -1f;
+
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.getItem().toString().contains("sword")) continue;
+            if (st.isDamageableItem() && st.getMaxDamage() - st.getDamageValue() <= 4) continue;
+
+            float spd = st.isEmpty() ? 1.0f : st.getItem().getDestroySpeed(st, state);
+            float score = spd + (st.isCorrectToolForDrops(state) ? 20.0f : 0.0f);
+            if (wantsSilkTouch && hasSilkTouch(st)) score += 100.0f;
+            else if (spd <= 1.0f && st.has(DataComponents.TOOL)) score -= 0.4f;
+
+            if (score > bestScore) {
+                bestScore = score;
+                bestSlot = i;
+            }
+        }
+        return bestSlot;
+    }
+
+    private static boolean hasSilkTouch(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        ItemEnchantments ench = stack.getOrDefault(DataComponents.ENCHANTMENTS, ItemEnchantments.EMPTY);
+        for (Holder<Enchantment> holder : ench.keySet()) {
+            if (holder.is(Enchantments.SILK_TOUCH)) return true;
+        }
+        return false;
+    }
+
+    private static boolean needsSilkTouchToRecover(BlockState state) {
+        String id = state.getBlock().toString();
+        return id.contains("glass") || id.contains("ice") || id.contains("glowstone")
+                || id.contains("sea_lantern") || id.contains("bookshelf") || id.contains("ender_chest")
+                || state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.MYCELIUM) || state.is(Blocks.PODZOL);
+    }
+
+    private static boolean isSafeMistakeBlock(BlockState state) {
+        if (state.isAir() || needsSilkTouchToRecover(state)) return false;
+        if (RedstonePlacementRules.isInteractiveBlock(state) || RedstonePlacementRules.isFragileOrDependent(state)) return false;
+        if (state.hasProperty(BlockStateProperties.FACING)
+                || state.hasProperty(BlockStateProperties.HORIZONTAL_FACING)
+                || state.hasProperty(BlockStateProperties.FACING_HOPPER)
+                || state.hasProperty(BlockStateProperties.ORIENTATION)
+                || state.hasProperty(SlabBlock.TYPE)
+                || state.hasProperty(BlockStateProperties.HALF)) return false;
+        String id = state.getBlock().toString();
+        return id.contains("planks") || id.contains("cobblestone") || id.contains("stone_bricks")
+                || id.contains("stone") || id.contains("andesite") || id.contains("granite")
+                || id.contains("diorite") || id.contains("tuff") || id.contains("deepslate")
+                || id.contains("wool") || id.contains("concrete") || id.contains("terracotta")
+                || id.contains("dirt") || id.contains("oak_log") || id.contains("spruce_log")
+                || id.contains("birch_log") || id.contains("bricks");
+    }
+
+    private static boolean tryQueueSafeMicroMistake(LocalPlayer player, ClientLevel level,
+                                                    BlockPos placedPos, BlockState placedState, Item placedItem) {
+        if (!isSafeMistakeBlock(placedState)) return false;
+        Inventory inv = player.getInventory();
+        int slot = SurvivalSupplyManager.findHotbarItem(inv, placedItem);
+        if (slot < 0 || inv.getItem(slot).getCount() < 2) return false;
+
+        Vec3 eye = player.getEyePosition();
+        Direction[] dirs = {Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP};
+        for (Direction d : dirs) {
+            BlockPos cand = placedPos.relative(d);
+            if (SleekConfig.get().layerByLayer && cand.getY() > cachedActiveLayerY) continue;
+            if (BlueprintManager.isOccupiedByBlueprint(cand) || !level.getBlockState(cand).canBeReplaced()) continue;
+            if (player.getBoundingBox().intersects(new AABB(cand))) continue;
+
+            SupportHit hit = findVisibleSupportFace(level, player, eye, cand, placedState, 0.25f, false, false);
+            if (hit != null && !hit.needsSneak() && !hit.needsJump()) {
+                HumanHotbarController.stepTowardSlot(player, slot);
+                activeHotbarSlot = slot;
+                activeAction = new ActionCandidate(ActionKind.PLACE, cand, placedState,
+                        hit.clickedPos(), hit.face(), hit.hitVec(), placedItem, false, false, -100.0);
+                activeActionIsMistake = true;
+                aimTicks = 0;
+                settleTicks = 0;
+                requiredSettleTicks = 1;
+                cooldownTicks = 2;
+                HumanLookController.aimAt(hit.hitVec());
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<ScaffoldController.HighTarget> collectUnplacedReadyTargets(LocalPlayer player, ClientLevel level, boolean requireNeighbor) {
+        List<BlueprintManager.PlacedBlock> placedBlocks = BlueprintManager.getPlacedBlocks();
+        if (placedBlocks.isEmpty()) return List.of();
+
+        Inventory inv = player.getInventory();
+        int maxLayerY = computeActiveLayerY(player, level);
+        record Entry(BlockPos pos, BlockState expected, double score) {}
+        List<Entry> list = new ArrayList<>();
+
+        for (int i = 0, n = placedBlocks.size(); i < n; i++) {
+            BlueprintManager.PlacedBlock pb = placedBlocks.get(i);
+            BlockPos worldPos = pb.worldPos();
+            if (worldPos.getY() > maxLayerY) continue;
+            BlockState expected = pb.expectedState();
+            BlockState actual = level.getBlockState(worldPos);
+            if (BlueprintManager.isBlockSatisfied(level, worldPos, actual, expected)) continue;
+
+            if (RedstonePlacementRules.needsWaterlogging(level, worldPos, actual, expected)) {
+                if (requireNeighbor && BlueprintManager.isWaterReadyToPlace(level, worldPos)
+                        && SurvivalSupplyManager.hasSpendableWaterBucket(player, level)) {
+                    double dist = Math.sqrt(player.position().distanceToSqr(worldPos.getX() + 0.5, worldPos.getY(), worldPos.getZ() + 0.5));
+                    list.add(new Entry(worldPos, expected, worldPos.getY() * 8.0 + dist + 4.0));
+                }
+                continue;
+            }
+
+            if (RedstonePlacementRules.isWaterSource(expected)) {
+                if (requireNeighbor && actual.canBeReplaced() && hasAnyFluidPourNeighbor(level, worldPos, false)
+                        && BlueprintManager.isWaterReadyToPlace(level, worldPos)
+                        && SurvivalSupplyManager.hasSpendableWaterBucket(player, level)) {
+                    double dist = Math.sqrt(player.position().distanceToSqr(worldPos.getX() + 0.5, worldPos.getY(), worldPos.getZ() + 0.5));
+                    list.add(new Entry(worldPos, expected, worldPos.getY() * 8.0 + dist + 4.0));
+                }
+                continue;
+            }
+            if (RedstonePlacementRules.isLavaSource(expected)) {
+                if (requireNeighbor && actual.canBeReplaced() && hasAnyFluidPourNeighbor(level, worldPos, true)
+                        && BlueprintManager.isLavaReadyToPlace(level, worldPos)
+                        && SurvivalSupplyManager.hasItemInInventory(inv, Items.LAVA_BUCKET)) {
+                    double dist = Math.sqrt(player.position().distanceToSqr(worldPos.getX() + 0.5, worldPos.getY(), worldPos.getZ() + 0.5));
+                    list.add(new Entry(worldPos, expected, worldPos.getY() * 8.0 + dist + 4.5));
+                }
+                continue;
+            }
+
+            boolean secondSlab = RedstonePlacementRules.needsSecondSlab(actual, expected)
+                    || RedstonePlacementRules.needsStackAdd(actual, expected)
+                    || RedstonePlacementRules.needsMultifaceAdd(actual, expected);
+            if (!actual.canBeReplaced()) {
+                if (requireNeighbor) {
+                    if (secondSlab) {
+                        Item neededItem = RedstonePlacementRules.getRequiredItem(expected);
+                        if (neededItem != Items.AIR && SurvivalSupplyManager.hasItemInInventory(inv, neededItem)) {
+                            double dist = Math.sqrt(player.position().distanceToSqr(worldPos.getX() + 0.5, worldPos.getY(), worldPos.getZ() + 0.5));
+                            list.add(new Entry(worldPos, expected, worldPos.getY() * 8.0 + dist - 4.0));
+                        }
+                    } else if (RedstonePlacementRules.needsRightClickConfig(actual, expected)
+                            || canSafelyBreakWrongBlock(level, worldPos, actual)) {
+                        double dist = Math.sqrt(player.position().distanceToSqr(worldPos.getX() + 0.5, worldPos.getY(), worldPos.getZ() + 0.5));
+                        list.add(new Entry(worldPos, expected, worldPos.getY() * 8.0 + dist));
+                    }
+                }
+                continue;
+            }
+            if (BlueprintManager.wouldSealUnfilledWater(level, worldPos)
+                    || BlueprintManager.wouldEncloseUnplacedDryBlock(level, worldPos, inv)) continue;
+
+            boolean hasNb = RedstonePlacementRules.hasValidPlacementSupport(level, worldPos, expected);
+            if (requireNeighbor && !hasNb) continue;
+            if (!requireNeighbor && hasNb) continue;
+            if (!RedstonePlacementRules.canBlockSurviveAt(level, worldPos, expected)) continue;
+
+            Item needed = RedstonePlacementRules.getRequiredItem(expected);
+            if (needed == Items.AIR || !SurvivalSupplyManager.hasItemInInventory(inv, needed)) continue;
+
+            double dist = Math.sqrt(player.position().distanceToSqr(worldPos.getX() + 0.5, worldPos.getY(), worldPos.getZ() + 0.5));
+            double orderBias = requireNeighbor
+                    ? (BlueprintManager.getBuildOrderBias(worldPos) + BlueprintManager.getEnclosingPenalty(level, worldPos, inv))
+                    : (-BlueprintManager.getBuildOrderBias(worldPos) * 0.35);
+            list.add(new Entry(worldPos, expected, worldPos.getY() * 8.0 + dist + orderBias));
+        }
+
+        list.sort(Comparator.comparingDouble(Entry::score));
+        List<ScaffoldController.HighTarget> out = new ArrayList<>(list.size());
+        for (int i = 0, n = list.size(); i < n; i++) {
+            Entry en = list.get(i);
+            out.add(new ScaffoldController.HighTarget(en.pos(), en.expected()));
+        }
+        return out;
+    }
+
+    private static BlockHitResult getStrictCrosshairMatch(Minecraft mc, ActionCandidate a) {
+        HitResult hr = mc.hitResult;
+        if (hr instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK
+                && bhr.getBlockPos().equals(a.clickedBlockPos())) {
+            if (a.kind() == ActionKind.CONFIGURE || a.kind() == ActionKind.BREAK_WRONG || a.kind() == ActionKind.WATERLOG) {
+                return bhr;
+            }
+            if (a.clickedFace() == bhr.getDirection()
+                    && bhr.getLocation().distanceToSqr(a.hitPoint()) <= 0.62 * 0.62) {
+                return bhr;
+            }
+        }
+        return null;
+    }
+
+    private static boolean executeLegitClick(Minecraft mc, LocalPlayer player, ActionCandidate a, BlockHitResult realCrosshairHit) {
+        if (mc.gameMode == null) return false;
+        boolean usesHotbarItem = a.kind() == ActionKind.PLACE
+                || a.kind() == ActionKind.PLACE_WATER
+                || a.kind() == ActionKind.PLACE_LAVA
+                || a.kind() == ActionKind.WATERLOG;
+        if (usesHotbarItem && activeHotbarSlot >= 0) {
+            Inventory inv = player.getInventory();
+            if (inv.getSelectedSlot() != activeHotbarSlot) {
+                HumanHotbarController.stepTowardSlot(player, activeHotbarSlot);
+                hotbarSwapDelay = 2 + RNG.nextInt(3);
+                return false;
+            }
+        }
+
+        boolean bucketFallback = a.kind() == ActionKind.PLACE_WATER
+                || a.kind() == ActionKind.PLACE_LAVA
+                || a.kind() == ActionKind.WATERLOG;
+        InteractionResult result = performLegitUseItemOn(mc, player, realCrosshairHit, bucketFallback, false);
+        return result.consumesAction();
+    }
+
+    /**
+     * Drives vanilla {@code mc.options.keyUse} natively so {@code Minecraft.handleKeybinds()}
+     * executes {@code startUseItem()} at exact vanilla tick order with native {@code pick(1.0F)},
+     * {@code rightClickDelay}, {@code swing}, and {@code itemUsed} handling.
+     */
+    public static InteractionResult performLegitUseItemOn(Minecraft mc, LocalPlayer player, BlockHitResult hit,
+                                                          boolean fallbackUseItem, boolean skipInteractiveUseOn) {
+        if (mc == null || mc.options == null || player == null) return InteractionResult.PASS;
+        ItemStack handStack = player.getMainHandItem();
+        if (skipInteractiveUseOn && mc.level != null && !player.isShiftKeyDown()
+                && mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK
+                && RedstonePlacementRules.isInteractiveBlock(mc.level.getBlockState(bhr.getBlockPos()))) {
+            return InteractionResult.PASS;
+        }
+        lastInteractionClickTick = localTick;
+        if (Block.byItem(handStack.getItem()) instanceof SignBlock || handStack.getItem() instanceof HangingSignItem) {
+            expectSignGuiUntilTick = localTick + 100;
+        }
+        KeyMapping.click(KeyMappingHelper.getBoundKeyOf(mc.options.keyUse));
+        return InteractionResult.SUCCESS;
+    }
+
+    public static void releaseAttackKey(Minecraft mc) {
+        if (mc != null && mc.options != null) {
+            mc.options.keyAttack.setDown(false);
+        }
+        attackKeyHeldBySleek = false;
+    }
+
+    /**
+     * Drives vanilla {@code mc.options.keyAttack} natively so {@code Minecraft.handleKeybinds()}
+     * executes {@code startAttack()} / {@code continueAttack()} with authentic vanilla
+     * {@code missTime}, {@code destroyDelay}, swing animations, and packet ordering.
+     */
+    public static boolean performLegitAttackBlock(Minecraft mc, LocalPlayer player, BlockPos pos, Direction face, boolean initialHit) {
+        if (mc == null || mc.options == null || player == null || pos == null || face == null) return false;
+        if (initialHit) {
+            KeyMapping.click(KeyMappingHelper.getBoundKeyOf(mc.options.keyAttack));
+        }
+        mc.options.keyAttack.setDown(true);
+        attackKeyHeldBySleek = true;
+        return true;
+    }
+
+    private static void scheduleOrganicHumanDelay(Minecraft mc, SleekConfig cfg, boolean inFlow) {
+        if (inFlow) consecutiveBurst++;
+        else consecutiveBurst = 0;
+
+        if (--blocksUntilFocusShift <= 0) {
+            blocksUntilFocusShift = HumanLookController.exponentialTicks(55.0, 22, 120);
+            preferredVantageDist = 1.85 + RNG.nextDouble() * 1.40;
+            float fatigueFactor = 1.0f + Math.min(0.28f, (float) sessionBuildTicks / 48000.0f);
+            focusPaceMult = (0.84f + RNG.nextFloat() * 0.56f) * fatigueFactor;
+        }
+
+        double median = (2.2 + (1.0 - cfg.buildSpeed) * 6.5) * focusPaceMult;
+        if (consecutiveBurst >= 2) median *= 0.74;
+        else if (!inFlow) median *= 1.25;
+        int delay = HumanLookController.logNormalTicks(median, 0.38, 2, 24);
+
+        // True memoryless exponential session breaks (decoupled from fixed uniform windows)
+        if (localTick >= nextLongAfkTick) {
+            nextLongAfkTick = localTick + HumanLookController.exponentialTicks(15000.0, 6000, 32000);
+            nextMedPauseTick = localTick + HumanLookController.exponentialTicks(3800.0, 1400, 9600);
+            nextShortPauseTick = localTick + HumanLookController.exponentialTicks(950.0, 360, 2400);
+            sessionBuildTicks = 0;
+            consecutiveBurst = 0;
+            boolean multiMinAfk = RNG.nextFloat() < 0.35f;
+            int afkTicks = multiMinAfk
+                    ? HumanLookController.logNormalTicks(3400.0, 0.35, 1800, 5600)
+                    : HumanLookController.logNormalTicks(1450.0, 0.38, 700, 3000);
+            delay += afkTicks;
+            deepAfkPauseActive = true;
+            deepAfkInitialTicks = delay;
+            statusText = multiMinAfk ? "AFK BREAK" : "INSPECTING";
+            if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
+        } else if (localTick >= nextMedPauseTick) {
+            nextMedPauseTick = localTick + HumanLookController.exponentialTicks(3800.0, 1400, 9600);
+            nextShortPauseTick = localTick + HumanLookController.exponentialTicks(950.0, 360, 2400);
+            consecutiveBurst = 0;
+            delay += HumanLookController.logNormalTicks(210.0, 0.42, 95, 480);
+            statusText = "INSPECTING";
+            if (mc != null && mc.player != null && mc.level != null
+                    && !isStandingOnScaffolding(mc.level, mc.player) && !mc.player.isInWater()
+                    && !ScaffoldController.isBusy() && RNG.nextFloat() < 0.40f) {
+                tryWalkStepBackAdmire(mc.player, mc.level);
+            }
+            if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
+            if (!HumanLookController.isActive() && mc != null && mc.player != null) {
+                double ang = Math.toRadians(mc.player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 80.0f + 90.0f);
+                Vec3 lookPt = mc.player.getEyePosition().add(
+                        Math.cos(ang) * 5.5, (RNG.nextDouble() - 0.30) * 2.8, Math.sin(ang) * 5.5);
+                HumanLookController.aimAt(lookPt);
+            }
+        } else if (localTick >= nextShortPauseTick) {
+            nextShortPauseTick = localTick + HumanLookController.exponentialTicks(950.0, 360, 2400);
+            consecutiveBurst = 0;
+            delay += HumanLookController.logNormalTicks(55.0, 0.42, 24, 130);
+            statusText = "INSPECTING";
+            if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
+        } else if (--blocksUntilMicroBreak <= 0) {
+            blocksUntilMicroBreak = HumanLookController.exponentialTicks(12.0, 5, 28);
+            consecutiveBurst = 0;
+            delay += HumanLookController.logNormalTicks(8.5, 0.38, 4, 20);
+        } else if (RNG.nextFloat() < cfg.pauseChance * 0.045f) {
+            delay += HumanLookController.logNormalTicks(20.0, 0.40, 10, 46);
+            statusText = "INSPECTING";
+            if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
+        }
+        cooldownTicks = delay;
+    }
+
+    private static ActionCandidate findVisibleReachableAction(LocalPlayer player, ClientLevel level, SleekConfig cfg) {
+        Vec3 eye = player.getEyePosition();
+
+        if (accidentalMisplacePos != null) {
+            BlockState stray = level.getBlockState(accidentalMisplacePos);
+            if (stray.canBeReplaced() || !canSafelyBreakWrongBlock(level, accidentalMisplacePos, stray)) {
+                accidentalMisplacePos = null;
+            } else {
+                SupportHit breakHit = findVisibleSelfFace(level, player, eye, accidentalMisplacePos);
+                if (breakHit != null) {
+                    return new ActionCandidate(ActionKind.BREAK_WRONG, accidentalMisplacePos, Blocks.AIR.defaultBlockState(),
+                            accidentalMisplacePos, breakHit.face(), breakHit.hitVec(), Items.AIR, false, false, -500.0);
+                }
+            }
+        }
+
+        if (!BlueprintManager.hasPlacement()) return null;
+
+        boolean onScaffold = isStandingOnScaffolding(level, player);
+        boolean applySneakDrop = !player.isCrouching() && !onScaffold;
+        boolean checkScaffoldSneak = onScaffold && !player.isCrouching();
+        Inventory inv = player.getInventory();
+        int currentSlot = inv.getSelectedSlot();
+        boolean hasHeadroom = HumanNavigator.isTraversableBlock(level, HumanNavigator.getPlayerFeetPos(player).above(2));
+        boolean allowJump = player.onGround() && !onScaffold && !player.isInWater() && hasHeadroom;
+        double maxDistSq = (BUILD_REACH + 0.5) * (BUILD_REACH + 0.5);
+        int maxLayerY = computeActiveLayerY(player, level);
+        ActionCandidate[] best = {null};
+
+        BlueprintManager.forEachBlockNear(eye, BUILD_REACH + 0.5, pb -> {
+            BlockPos worldPos = pb.worldPos();
+            if (worldPos.getY() > maxLayerY || !level.isLoaded(worldPos)) return;
+            BlockState expected = pb.expectedState();
+            if (isTemporarilySkipped(worldPos) || isPendingConfirm(worldPos)) return;
+
+            double distSq = eye.distanceToSqr(worldPos.getX() + 0.5, worldPos.getY() + 0.5, worldPos.getZ() + 0.5);
+            if (distSq > maxDistSq) return;
+
+            BlockState actual = level.getBlockState(worldPos);
+            if (BlueprintManager.isBlockSatisfied(level, worldPos, actual, expected)) return;
+
+            if (RedstonePlacementRules.needsRightClickConfig(actual, expected)) {
+                SupportHit tuneHit = findVisibleSelfFace(level, player, eye, worldPos);
+                if (tuneHit != null) {
+                    double score = worldPos.getY() * 4.5 + Math.sqrt(distSq) - 4.0;
+                    if (best[0] == null || score < best[0].score()) {
+                        best[0] = new ActionCandidate(ActionKind.CONFIGURE, worldPos, expected,
+                                worldPos, tuneHit.face(), tuneHit.hitVec(), Items.AIR, false, false, score);
+                    }
+                }
+                return;
+            }
+
+            if (RedstonePlacementRules.needsWaterlogging(level, worldPos, actual, expected)) {
+                if (BlueprintManager.isWaterReadyToPlace(level, worldPos)
+                        && SurvivalSupplyManager.hasSpendableWaterBucket(player, level)) {
+                    boolean interactive = RedstonePlacementRules.isInteractiveBlock(actual);
+                    SupportHit waterHit = interactive
+                            ? findVisibleFluidPourFace(level, player, eye, worldPos, cfg.aimJitter, applySneakDrop, checkScaffoldSneak, false)
+                            : findVisibleSelfFace(level, player, eye, worldPos);
+                    if (waterHit != null) {
+                        int wbSlot = SurvivalSupplyManager.findHotbarItem(inv, Items.WATER_BUCKET);
+                        double score = worldPos.getY() * 4.5 + Math.sqrt(distSq) + 5.0
+                                + (wbSlot == currentSlot ? -3.0 : (wbSlot >= 0 ? -1.0 : 1.0));
+                        if (best[0] == null || score < best[0].score()) {
+                            best[0] = new ActionCandidate(ActionKind.WATERLOG, worldPos, expected,
+                                    waterHit.clickedPos(), waterHit.face(), waterHit.hitVec(), Items.WATER_BUCKET,
+                                    false, waterHit.needsSneak(), score);
+                        }
+                    }
+                }
+                return;
+            }
+
+            if (RedstonePlacementRules.isWaterSource(expected)) {
+                if (!actual.canBeReplaced()) {
+                    if (canSafelyBreakWrongBlock(level, worldPos, actual)) {
+                        SupportHit breakHit = findVisibleSelfFace(level, player, eye, worldPos);
+                        if (breakHit != null) {
+                            double score = worldPos.getY() * 4.5 + Math.sqrt(distSq) - 1.5;
+                            if (best[0] == null || score < best[0].score()) {
+                                best[0] = new ActionCandidate(ActionKind.BREAK_WRONG, worldPos, expected,
+                                        worldPos, breakHit.face(), breakHit.hitVec(), Items.AIR, false, false, score);
+                            }
+                        }
+                    }
+                    return;
+                }
+                if (BlueprintManager.isWaterReadyToPlace(level, worldPos)
+                        && SurvivalSupplyManager.hasSpendableWaterBucket(player, level)) {
+                    SupportHit pourHit = findVisibleFluidPourFace(level, player, eye, worldPos, cfg.aimJitter, applySneakDrop, checkScaffoldSneak, false);
+                    if (pourHit != null) {
+                        int wbSlot = SurvivalSupplyManager.findHotbarItem(inv, Items.WATER_BUCKET);
+                        double score = worldPos.getY() * 4.5 + BlueprintManager.getBuildOrderBias(worldPos)
+                                + Math.sqrt(distSq)
+                                + (wbSlot == currentSlot ? -3.0 : (wbSlot >= 0 ? -1.0 : 1.0));
+                        if (best[0] == null || score < best[0].score()) {
+                            best[0] = new ActionCandidate(ActionKind.PLACE_WATER, worldPos, expected,
+                                    pourHit.clickedPos(), pourHit.face(), pourHit.hitVec(), Items.WATER_BUCKET,
+                                    false, pourHit.needsSneak(), score);
+                        }
+                    }
+                }
+                return;
+            }
+            if (RedstonePlacementRules.isLavaSource(expected)) {
+                if (!actual.canBeReplaced()) {
+                    if (canSafelyBreakWrongBlock(level, worldPos, actual)) {
+                        SupportHit breakHit = findVisibleSelfFace(level, player, eye, worldPos);
+                        if (breakHit != null) {
+                            double score = worldPos.getY() * 4.5 + Math.sqrt(distSq) - 1.5;
+                            if (best[0] == null || score < best[0].score()) {
+                                best[0] = new ActionCandidate(ActionKind.BREAK_WRONG, worldPos, expected,
+                                        worldPos, breakHit.face(), breakHit.hitVec(), Items.AIR, false, false, score);
+                            }
+                        }
+                    }
+                    return;
+                }
+                if (!player.getBoundingBox().inflate(0.38).intersects(new AABB(worldPos))
+                        && BlueprintManager.isLavaReadyToPlace(level, worldPos)
+                        && SurvivalSupplyManager.hasItemInInventory(inv, Items.LAVA_BUCKET)) {
+                    SupportHit pourHit = findVisibleFluidPourFace(level, player, eye, worldPos, cfg.aimJitter, applySneakDrop, checkScaffoldSneak, true);
+                    if (pourHit != null) {
+                        int lbSlot = SurvivalSupplyManager.findHotbarItem(inv, Items.LAVA_BUCKET);
+                        double score = worldPos.getY() * 4.5 + BlueprintManager.getBuildOrderBias(worldPos)
+                                + Math.sqrt(distSq)
+                                + (lbSlot == currentSlot ? -3.0 : (lbSlot >= 0 ? -1.0 : 1.0));
+                        if (best[0] == null || score < best[0].score()) {
+                            best[0] = new ActionCandidate(ActionKind.PLACE_LAVA, worldPos, expected,
+                                    pourHit.clickedPos(), pourHit.face(), pourHit.hitVec(), Items.LAVA_BUCKET,
+                                    false, pourHit.needsSneak(), score);
+                        }
+                    }
+                }
+                return;
+            }
+
+            boolean secondSlab = RedstonePlacementRules.needsSecondSlab(actual, expected);
+            boolean stackAdd = !secondSlab && RedstonePlacementRules.needsStackAdd(actual, expected);
+            boolean multifaceAdd = !secondSlab && !stackAdd && RedstonePlacementRules.needsMultifaceAdd(actual, expected);
+
+            if (!secondSlab && !stackAdd && !multifaceAdd && !actual.canBeReplaced()) {
+                if (canSafelyBreakWrongBlock(level, worldPos, actual)) {
+                    SupportHit breakHit = findVisibleSelfFace(level, player, eye, worldPos);
+                    if (breakHit != null) {
+                        double score = worldPos.getY() * 4.5 + Math.sqrt(distSq) - 1.5;
+                        if (best[0] == null || score < best[0].score()) {
+                            best[0] = new ActionCandidate(ActionKind.BREAK_WRONG, worldPos, expected,
+                                    worldPos, breakHit.face(), breakHit.hitVec(), Items.AIR, false, false, score);
+                        }
+                    }
+                }
+                return;
+            }
+
+            if (!secondSlab && (BlueprintManager.wouldSealUnfilledWater(level, worldPos)
+                    || BlueprintManager.wouldEncloseUnplacedDryBlock(level, worldPos, inv))) return;
+            if (!secondSlab && !RedstonePlacementRules.canBlockSurviveAt(level, worldPos, expected)) return;
+            if (!secondSlab && !stackAdd && !expected.getCollisionShape(level, worldPos).isEmpty()) {
+                AABB blockBox = new AABB(worldPos);
+                if (player.getBoundingBox().intersects(blockBox)
+                        || !level.getEntities(player, blockBox, e -> !e.isSpectator() && e.isPickable()).isEmpty()) {
+                    return;
+                }
+                if (expected.hasProperty(BlockStateProperties.BED_PART)
+                        && expected.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+                    AABB headBox = new AABB(worldPos.relative(expected.getValue(BlockStateProperties.HORIZONTAL_FACING)));
+                    if (player.getBoundingBox().intersects(headBox)
+                            || !level.getEntities(player, headBox, e -> !e.isSpectator() && e.isPickable()).isEmpty()) {
+                        return;
+                    }
+                }
+            }
+
+            double selfTrapPenalty = 0.0;
+            if (!onScaffold && !ScaffoldController.isOnTempPillar()
+                    && !secondSlab && !stackAdd && !expected.getCollisionShape(level, worldPos).isEmpty()) {
+                BlockPos bpOrigin = BlueprintManager.getOrigin();
+                BlockPos playerFeet = HumanNavigator.getPlayerFeetPos(player);
+                if (bpOrigin != null && playerFeet.getY() >= bpOrigin.getY() + 2 && worldPos.distManhattan(playerFeet) <= 3) {
+                    int trapImpact = evaluateSelfTrapRisk(level, playerFeet, worldPos);
+                    if (trapImpact >= 2) return;
+                    else if (trapImpact == 1) selfTrapPenalty = 14.0;
+                }
+            }
+
+            Item neededItem = RedstonePlacementRules.getRequiredItem(expected);
+            if (neededItem == Items.AIR || !SurvivalSupplyManager.hasItemInInventory(inv, neededItem)) return;
+
+            boolean crouchedFor6Way = player.isCrouching() && !onScaffold && RedstonePlacementRules.uses6WayLook(expected);
+            Vec3 supportEye = crouchedFor6Way ? eye.add(0, CROUCH_EYE_DROP, 0) : eye;
+            boolean supportSneakDrop = applySneakDrop || crouchedFor6Way;
+            SupportHit support = stackAdd
+                    ? findVisibleSelfFace(level, player, eye, worldPos)
+                    : (secondSlab
+                    ? findDoubleSlabFace(level, player, eye, worldPos, actual, cfg.aimJitter)
+                    : findVisibleSupportFace(level, player, supportEye, worldPos, expected, cfg.aimJitter, allowJump, supportSneakDrop, checkScaffoldSneak));
+            if (support == null) {
+                if (!secondSlab && RedstonePlacementRules.isReplaceableObstacle(level, worldPos, actual)) {
+                    SupportHit clearObs = findVisibleSelfFace(level, player, eye, worldPos);
+                    if (clearObs != null) {
+                        double obsScore = worldPos.getY() * 4.5 + Math.sqrt(distSq) - 1.5;
+                        if (best[0] == null || obsScore < best[0].score()) {
+                            best[0] = new ActionCandidate(ActionKind.BREAK_WRONG, worldPos, expected,
+                                    worldPos, clearObs.face(), clearObs.hitVec(), Items.AIR, false, false, obsScore);
+                        }
+                    }
+                }
+                return;
+            }
+            if (support.needsJump() && !secondSlab && !expected.getCollisionShape(level, worldPos).isEmpty()
+                    && player.getBoundingBox().move(0.0, 1.25, 0.0).intersects(new AABB(worldPos))) {
+                return;
+            }
+
+            int hotbarSlot = SurvivalSupplyManager.findHotbarItem(inv, neededItem);
+            double score = worldPos.getY() * 4.5
+                    + BlueprintManager.getBuildOrderBias(worldPos)
+                    + (secondSlab ? 0.0 : BlueprintManager.getEnclosingPenalty(level, worldPos, inv))
+                    + selfTrapPenalty
+                    + (support.needsJump() ? 2.8 : 0.0)
+                    + (secondSlab ? -5.5 : 0.0);
+            BlockPos anchorGoal = ScaffoldController.getSupportAnchorTarget();
+            if (anchorGoal != null && anchorGoal.equals(worldPos)) score -= 15.0;
+            if (onScaffold && support.needsSneak()) score += 2.2;
+            score += (cfg.clusterBuilding && lastPlacedPos != null)
+                    ? Math.sqrt(worldPos.distSqr(lastPlacedPos)) * 1.9
+                    : Math.sqrt(distSq);
+            if (hotbarSlot == currentSlot) score -= 3.5;
+            else if (hotbarSlot >= 0) score -= 1.8;
+            else score += 1.2;
+            // Subtle tie-jitter between equally safe adjacent blocks breaks grid-like print patterns
+            score += (RNG.nextFloat() - 0.5f) * 1.85f;
+
+            if (best[0] == null || score < best[0].score()) {
+                best[0] = new ActionCandidate(ActionKind.PLACE, worldPos, expected,
+                        support.clickedPos(), support.face(), support.hitVec(),
+                        neededItem, support.needsJump(), support.needsSneak(), score);
+            }
+        });
+        return best[0];
+    }
+
+    private static boolean tryWalkToBestBlueprintSpot(LocalPlayer player, ClientLevel level, SleekConfig cfg,
+                                                      Set<BlockPos> playerReachable, boolean reachableComplete) {
+        List<BlueprintManager.PlacedBlock> placedBlocks = BlueprintManager.getPlacedBlocks();
+        if (placedBlocks.isEmpty()) return false;
+
+        long deadline = System.nanoTime() + WALK_PLANNER_BUDGET_NANOS;
+        Inventory inv = player.getInventory();
+        int currentSlot = inv.getSelectedSlot();
+        Vec3 playerPos = player.position();
+
+        record TargetEntry(BlockPos pos, BlockState expected, BlockState actual, ActionKind kind, double score) {}
+        List<TargetEntry> targets = new ArrayList<>();
+        int maxLayerY = computeActiveLayerY(player, level);
+
+        for (int i = 0, n = placedBlocks.size(); i < n; i++) {
+            BlueprintManager.PlacedBlock pb = placedBlocks.get(i);
+            BlockPos worldPos = pb.worldPos();
+            if (worldPos.getY() > maxLayerY) continue;
+            BlockState expected = pb.expectedState();
+            if (isTemporarilySkipped(worldPos)) continue;
+
+            BlockState actual = level.getBlockState(worldPos);
+            if (BlueprintManager.isBlockSatisfied(level, worldPos, actual, expected)) continue;
+
+            double dist = Math.sqrt(playerPos.distanceToSqr(worldPos.getX() + 0.5, worldPos.getY(), worldPos.getZ() + 0.5));
+
+            if (RedstonePlacementRules.needsRightClickConfig(actual, expected)) {
+                targets.add(new TargetEntry(worldPos, expected, actual, ActionKind.CONFIGURE, worldPos.getY() * 6.5 + dist - 3.0));
+                continue;
+            }
+            if (RedstonePlacementRules.needsWaterlogging(level, worldPos, actual, expected)) {
+                if (BlueprintManager.isWaterReadyToPlace(level, worldPos)
+                        && SurvivalSupplyManager.hasSpendableWaterBucket(player, level)) {
+                    targets.add(new TargetEntry(worldPos, expected, actual, ActionKind.WATERLOG, worldPos.getY() * 6.5 + dist + 5.0));
+                }
+                continue;
+            }
+            if (RedstonePlacementRules.isWaterSource(expected)) {
+                if (!actual.canBeReplaced()) {
+                    if (canSafelyBreakWrongBlock(level, worldPos, actual)) {
+                        targets.add(new TargetEntry(worldPos, expected, actual, ActionKind.BREAK_WRONG, worldPos.getY() * 6.5 + dist - 1.5));
+                    }
+                    continue;
+                }
+                if (BlueprintManager.isWaterReadyToPlace(level, worldPos)
+                        && hasAnyFluidPourNeighbor(level, worldPos, false)
+                        && SurvivalSupplyManager.hasSpendableWaterBucket(player, level)) {
+                    targets.add(new TargetEntry(worldPos, expected, actual, ActionKind.PLACE_WATER,
+                            worldPos.getY() * 6.5 + dist + BlueprintManager.getBuildOrderBias(worldPos)));
+                }
+                continue;
+            }
+            if (RedstonePlacementRules.isLavaSource(expected)) {
+                if (!actual.canBeReplaced()) {
+                    if (canSafelyBreakWrongBlock(level, worldPos, actual)) {
+                        targets.add(new TargetEntry(worldPos, expected, actual, ActionKind.BREAK_WRONG, worldPos.getY() * 6.5 + dist - 1.5));
+                    }
+                    continue;
+                }
+                if (BlueprintManager.isLavaReadyToPlace(level, worldPos)
+                        && hasAnyFluidPourNeighbor(level, worldPos, true)
+                        && SurvivalSupplyManager.hasItemInInventory(inv, Items.LAVA_BUCKET)) {
+                    targets.add(new TargetEntry(worldPos, expected, actual, ActionKind.PLACE_LAVA,
+                            worldPos.getY() * 6.5 + dist + BlueprintManager.getBuildOrderBias(worldPos)));
+                }
+                continue;
+            }
+
+            boolean secondSlab = RedstonePlacementRules.needsSecondSlab(actual, expected)
+                    || RedstonePlacementRules.needsStackAdd(actual, expected)
+                    || RedstonePlacementRules.needsMultifaceAdd(actual, expected);
+            if (!secondSlab && !actual.canBeReplaced()) {
+                if (canSafelyBreakWrongBlock(level, worldPos, actual)) {
+                    targets.add(new TargetEntry(worldPos, expected, actual, ActionKind.BREAK_WRONG, worldPos.getY() * 6.5 + dist - 1.5));
+                }
+                continue;
+            }
+
+            if (!secondSlab && (BlueprintManager.wouldSealUnfilledWater(level, worldPos)
+                    || BlueprintManager.wouldEncloseUnplacedDryBlock(level, worldPos, inv))) continue;
+            Item neededItem = RedstonePlacementRules.getRequiredItem(expected);
+            if (neededItem == Items.AIR || !SurvivalSupplyManager.hasItemInInventory(inv, neededItem)) continue;
+            if (!secondSlab && !RedstonePlacementRules.hasValidPlacementSupport(level, worldPos, expected)) continue;
+            if (!secondSlab && !RedstonePlacementRules.canBlockSurviveAt(level, worldPos, expected)) continue;
+
+            int hotbarSlot = SurvivalSupplyManager.findHotbarItem(inv, neededItem);
+            double score = worldPos.getY() * 6.5 + dist
+                    + BlueprintManager.getBuildOrderBias(worldPos)
+                    + (secondSlab ? 0.0 : BlueprintManager.getEnclosingPenalty(level, worldPos, inv))
+                    + (secondSlab ? -5.5 : 0.0);
+            BlockPos anchorGoal = ScaffoldController.getSupportAnchorTarget();
+            if (anchorGoal != null && anchorGoal.equals(worldPos)) score -= 15.0;
+            if (cfg.clusterBuilding && hotbarSlot == currentSlot) score -= 2.5;
+            else if (hotbarSlot >= 0) score -= 1.0;
+
+            targets.add(new TargetEntry(worldPos, expected, actual, ActionKind.PLACE, score));
+        }
+
+        targets.sort(Comparator.comparingDouble(TargetEntry::score));
+
+        BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
+        unwalkableUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        Set<BlockPos> failedSpots = new HashSet<>();
+        int aStarBudget = 6;
+        int longRangeBudget = 2;
+        int checks = Math.min(40, targets.size());
+
+        for (int i = 0; i < checks; i++) {
+            if (System.nanoTime() > deadline) break;
+            TargetEntry t = targets.get(i);
+            List<BlockPos> vantages = findStandingVantages(level, player, t.pos(), t.expected(), t.actual(), t.kind(),
+                    playerReachable, reachableComplete, 4);
+            for (int v = 0; v < vantages.size(); v++) {
+                if (System.nanoTime() > deadline) break;
+                BlockPos spot = vantages.get(v);
+                if (spot.equals(feetNow) || isBadVantage(spot) || isUnwalkableSpot(spot) || failedSpots.contains(spot)) continue;
+                if (spot.equals(justArrivedSpot) && localTick < justArrivedSpotUntilTick) continue;
+
+                boolean far = feetNow.distSqr(spot) > HumanNavigator.MAX_ASTAR_RANGE * HumanNavigator.MAX_ASTAR_RANGE;
+                if (playerReachable != null) {
+                    if (playerReachable.contains(spot)) {
+                        if (HumanNavigator.navigateTo(level, player, spot)) {
+                            walkingForTarget = t.pos();
+                            walkingToSpot = spot;
+                            statusText = "WALKING";
+                            return true;
+                        }
+                        failedSpots.add(spot);
+                        unwalkableUntilTick.put(spot, localTick + 80);
+                        continue;
+                    }
+                    if (reachableComplete) {
+                        failedSpots.add(spot);
+                        continue;
+                    }
+                }
+
+                if (far) {
+                    if (longRangeBudget <= 0) continue;
+                    longRangeBudget--;
+                } else {
+                    if (aStarBudget <= 0) continue;
+                    aStarBudget--;
+                }
+
+                if (HumanNavigator.navigateTo(level, player, spot)) {
+                    walkingForTarget = t.pos();
+                    walkingToSpot = spot;
+                    statusText = "WALKING";
+                    return true;
+                }
+                failedSpots.add(spot);
+                unwalkableUntilTick.put(spot, localTick + 80);
+            }
+        }
+        return false;
+    }
+
+    private static List<BlockPos> findStandingVantages(ClientLevel level, LocalPlayer player, BlockPos targetPos,
+                                                       BlockState expected, BlockState actual, ActionKind kind,
+                                                       Set<BlockPos> onlyIfInSet, int maxNeeded) {
+        return findStandingVantages(level, player, targetPos, expected, actual, kind, onlyIfInSet, onlyIfInSet != null, maxNeeded);
+    }
+
+    private static List<BlockPos> findStandingVantages(ClientLevel level, LocalPlayer player, BlockPos targetPos,
+                                                       BlockState expected, BlockState actual, ActionKind kind,
+                                                       Set<BlockPos> playerReachable, boolean filterOnlyReachable, int maxNeeded) {
+        record RawSpot(BlockPos pos, double cheapScore, double eyeBoost, int heightAboveBase) {}
+        List<RawSpot> raw = new ArrayList<>();
+        boolean secondSlab = kind == ActionKind.PLACE && RedstonePlacementRules.needsSecondSlab(actual, expected);
+        boolean stackAdd = kind == ActionKind.PLACE && !secondSlab && RedstonePlacementRules.needsStackAdd(actual, expected);
+        boolean selfTarget = kind == ActionKind.CONFIGURE || kind == ActionKind.BREAK_WRONG || kind == ActionKind.WATERLOG || stackAdd;
+        boolean waterPour = kind == ActionKind.PLACE_WATER;
+        boolean lavaPour = kind == ActionKind.PLACE_LAVA;
+        BlockPos bpOrigin = BlueprintManager.getOrigin();
+        double maxGeomReachSq = (BUILD_REACH + 0.9) * (BUILD_REACH + 0.9);
+        Vec3 targetCenter = Vec3.atCenterOf(targetPos);
+
+        for (int dy = -5; dy <= 3; dy++) {
+            double approxEyeDy = dy + EYE_HEIGHT - 0.5;
+            double dySq = approxEyeDy * approxEyeDy;
+            if (dySq > maxGeomReachSq) continue;
+            for (int dx = -4; dx <= 4; dx++) {
+                for (int dz = -4; dz <= 4; dz++) {
+                    int horizSq = dx * dx + dz * dz;
+                    if (horizSq > 18 || (horizSq == 0 && dy > -2)) continue;
+
+                    BlockPos candidateFeet = targetPos.offset(dx, dy, dz);
+                    if (filterOnlyReachable && playerReachable != null && !playerReachable.contains(candidateFeet)) continue;
+                    if (WaterClutchController.wasJustStrandedPocket(candidateFeet)) continue;
+                    if (isBadVantage(candidateFeet) || isUnwalkableSpot(candidateFeet)) continue;
+                    if (candidateFeet.equals(justArrivedSpot) && localTick < justArrivedSpotUntilTick) continue;
+                    if (!selfTarget && !secondSlab && (candidateFeet.equals(targetPos) || candidateFeet.above().equals(targetPos))) {
+                        continue;
+                    }
+                    if (lavaPour && Math.abs(dx) <= 1 && Math.abs(dz) <= 1 && candidateFeet.getY() < targetPos.getY()) {
+                        continue;
+                    }
+                    boolean drySpot = HumanNavigator.isWalkableSpot(level, candidateFeet);
+                    boolean shallowWater = !drySpot && HumanNavigator.isShallowSurfaceWaterSpot(level, candidateFeet);
+                    boolean surfaceSwim = !drySpot && !shallowWater && HumanNavigator.isSurfaceSwimSpot(level, candidateFeet);
+                    if (!drySpot && !shallowWater && !surfaceSwim) continue;
+
+                    double surfY = drySpot ? HumanNavigator.getSurfaceY(level, candidateFeet) : candidateFeet.getY();
+                    double eyeBoost = surfaceSwim ? 0.30 : 0.0;
+                    double approxEyeY = surfY + eyeBoost + EYE_HEIGHT;
+                    double geomSq = targetCenter.distanceToSqr(candidateFeet.getX() + 0.5, approxEyeY, candidateFeet.getZ() + 0.5);
+                    if (geomSq > maxGeomReachSq) continue;
+
+                    double distToPlayer = Math.sqrt(player.position().distanceToSqr(
+                            candidateFeet.getX() + 0.5, surfY, candidateFeet.getZ() + 0.5));
+                    double reachBias = (playerReachable != null && !playerReachable.contains(candidateFeet)) ? 45.0 : 0.0;
+                    double comfortPenalty = Math.abs(Math.sqrt(horizSq) - preferredVantageDist) * 0.55;
+                    if (HumanNavigator.isAdjacentToLava(level, candidateFeet)) {
+                        comfortPenalty += 32.0;
+                    }
+                    if (lavaPour && horizSq <= 2 && dy <= 0) {
+                        comfortPenalty += 18.0;
+                    }
+                    if (shallowWater) {
+                        comfortPenalty += level.getFluidState(candidateFeet).isSource() ? 5.5 : 9.5;
+                    } else if (surfaceSwim) {
+                        comfortPenalty += 14.0;
+                    }
+                    int heightAboveBase = bpOrigin != null ? (candidateFeet.getY() - bpOrigin.getY()) : 0;
+                    raw.add(new RawSpot(candidateFeet, distToPlayer + comfortPenalty + reachBias, surfY - candidateFeet.getY() + eyeBoost, heightAboveBase));
+                }
+            }
+        }
+        if (raw.isEmpty()) return List.of();
+        raw.sort(Comparator.comparingDouble(RawSpot::cheapScore));
+
+        record Spot(BlockPos pos, double score) {}
+        List<Spot> verified = new ArrayList<>(maxNeeded);
+        int raycastCap = Math.min(72, raw.size());
+
+        for (int i = 0; i < raycastCap && verified.size() < maxNeeded; i++) {
+            RawSpot rs = raw.get(i);
+            BlockPos candidateFeet = rs.pos();
+            boolean inWaterVantage = HumanNavigator.isWaterFluid(level, candidateFeet);
+            Vec3 candidateEye = new Vec3(candidateFeet.getX() + 0.5, candidateFeet.getY() + rs.eyeBoost() + EYE_HEIGHT, candidateFeet.getZ() + 0.5);
+
+            SupportHit hit;
+            if (selfTarget) {
+                Vec3 testEye = (kind == ActionKind.WATERLOG && RedstonePlacementRules.isInteractiveBlock(actual))
+                        ? candidateEye.subtract(0, CROUCH_EYE_DROP, 0) : candidateEye;
+                hit = findVisibleSelfFace(level, player, testEye, targetPos);
+            } else if (waterPour || lavaPour) {
+                hit = findVisibleFluidPourFace(level, player, candidateEye, targetPos, 0f, true, false, lavaPour);
+            } else if (secondSlab) {
+                hit = findDoubleSlabFace(level, player, candidateEye, targetPos, actual, 0f);
+            } else {
+                boolean canJumpHere = !inWaterVantage && HumanNavigator.isTraversableBlock(level, candidateFeet.above(2));
+                hit = findVisibleSupportFace(level, player, candidateEye, targetPos, expected, 0f, canJumpHere, true);
+            }
+            if (hit == null) continue;
+
+            double extra = hit.needsJump() ? 3.5 : 0.0;
+            if (rs.heightAboveBase() >= 2) {
+                extra += rs.heightAboveBase() * 2.4;
+            }
+            if (rs.heightAboveBase() >= 3 && countSafeWalkExits(level, candidateFeet, null) <= 1) {
+                extra += 9.5;
+            }
+            verified.add(new Spot(candidateFeet, rs.cheapScore() + extra));
+        }
+
+        verified.sort(Comparator.comparingDouble(Spot::score));
+        List<BlockPos> out = new ArrayList<>(verified.size());
+        for (int i = 0; i < verified.size(); i++) out.add(verified.get(i).pos());
+        return out;
+    }
+
+    /**
+     * Rejects rays that thread through the hollow interior of an intervening Bamboo Scaffolding block
+     * (whose vanilla OUTLINE shape opens up when not holding Scaffolding) or graze a TripWire (String)
+     * hitbox by less than 0.06 blocks so live crosshairs don't hit scaffolding legs or string instead.
+     */
+    private static boolean hasClearRayPastThinAndScaffoldObstacles(ClientLevel level, Vec3 from, Vec3 to,
+                                                                   BlockPos clickedPos, boolean checkTripwireMargin) {
+        Vec3 delta = to.subtract(from);
+        double len = delta.length();
+        if (len <= 0.05) return true;
+        Vec3 toShort = to.subtract(delta.scale(0.03 / len));
+
+        int minX = Mth.floor(Math.min(from.x, toShort.x) - 0.08);
+        int maxX = Mth.floor(Math.max(from.x, toShort.x) + 0.08);
+        int minY = Mth.floor(Math.min(from.y, toShort.y) - 0.08);
+        int maxY = Mth.floor(Math.max(from.y, toShort.y) + 0.08);
+        int minZ = Mth.floor(Math.min(from.z, toShort.z) - 0.08);
+        int maxZ = Mth.floor(Math.max(from.z, toShort.z) + 0.08);
+
+        BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+        for (int x = minX; x <= maxX; x++) {
+            for (int y = minY; y <= maxY; y++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    if (x == clickedPos.getX() && y == clickedPos.getY() && z == clickedPos.getZ()) continue;
+                    cursor.set(x, y, z);
+                    BlockState st = level.getBlockState(cursor);
+                    if (st.isAir()) continue;
+                    if (st.is(Blocks.SCAFFOLDING)) {
+                        AABB scaffBox = new AABB(x, y, z, x + 1.0, y + 1.0, z + 1.0);
+                        if (scaffBox.contains(from) || scaffBox.clip(from, toShort).isPresent()) {
+                            return false;
+                        }
+                    } else if (checkTripwireMargin && st.is(Blocks.TRIPWIRE)) {
+                        VoxelShape wireShape = st.getShape(level, cursor);
+                        if (!wireShape.isEmpty()) {
+                            AABB wireBox = wireShape.bounds().move(x, y, z).inflate(0.02);
+                            if (wireBox.contains(from) || wireBox.clip(from, toShort).isPresent()) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
+    private static SupportHit findVisibleSelfFace(ClientLevel level, LocalPlayer player, Vec3 eye, BlockPos blockPos) {
+        BlockState state = level.getBlockState(blockPos);
+        VoxelShape shape = state.getShape(level, blockPos);
+        AABB box = shape.isEmpty() ? new AABB(blockPos) : shape.bounds().move(blockPos);
+
+        Vec3 center = box.getCenter();
+        if (eye.distanceToSqr(center) <= MAX_CLICK_REACH * MAX_CLICK_REACH) {
+            Vec3 end = center.add(center.subtract(eye).normalize().scale(0.25));
+            BlockHitResult clip = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+            if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(blockPos)
+                    && hasClearRayPastThinAndScaffoldObstacles(level, eye, clip.getLocation(), blockPos, false)) {
+                return new SupportHit(blockPos, clip.getDirection(), clip.getLocation(), false, false);
+            }
+        }
+
+        double cx = center.x, cy = center.y, cz = center.z;
+        Vec3[] facePoints = {
+                new Vec3(cx, box.maxY, cz),
+                new Vec3(cx - 0.30, box.maxY, cz), new Vec3(cx + 0.30, box.maxY, cz),
+                new Vec3(cx, box.maxY, cz - 0.30), new Vec3(cx, box.maxY, cz + 0.30),
+                new Vec3(cx, box.minY, cz),
+                new Vec3(box.minX, cy, cz), new Vec3(box.maxX, cy, cz),
+                new Vec3(cx, cy, box.minZ), new Vec3(cx, cy, box.maxZ)
+        };
+        for (Vec3 pt : facePoints) {
+            if (eye.distanceToSqr(pt) > MAX_CLICK_REACH * MAX_CLICK_REACH) continue;
+            Vec3 end = pt.add(pt.subtract(eye).normalize().scale(0.18));
+            BlockHitResult clip = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+            if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(blockPos)
+                    && hasClearRayPastThinAndScaffoldObstacles(level, eye, clip.getLocation(), blockPos, false)) {
+                return new SupportHit(blockPos, clip.getDirection(), clip.getLocation(), false, false);
+            }
+        }
+        return null;
+    }
+
+    private static SupportHit findVisibleFluidPourFace(ClientLevel level, LocalPlayer player, Vec3 eye,
+                                                       BlockPos targetPos, float jitterAmount, boolean applySneakDrop, boolean isLava) {
+        return findVisibleFluidPourFace(level, player, eye, targetPos, jitterAmount, applySneakDrop, false, isLava);
+    }
+
+    private static SupportHit findVisibleFluidPourFace(ClientLevel level, LocalPlayer player, Vec3 eye,
+                                                       BlockPos targetPos, float jitterAmount, boolean applySneakDrop,
+                                                       boolean checkScaffoldSneak, boolean isLava) {
+        Direction[] order = {Direction.DOWN, Direction.NORTH, Direction.SOUTH, Direction.EAST, Direction.WEST, Direction.UP};
+        SupportHit sneakFallback = null;
+
+        for (Direction neighborDir : order) {
+            BlockPos supportPos = targetPos.relative(neighborDir);
+            BlockState supportState = level.getBlockState(supportPos);
+            if (!RedstonePlacementRules.canSupportFluidPour(supportState, isLava)) continue;
+
+            Direction clickedFace = neighborDir.getOpposite();
+            boolean sneak = RedstonePlacementRules.needsSneakToPourFluid(supportState, isLava);
+            Vec3 testEye = (sneak && applySneakDrop) ? eye.subtract(0, CROUCH_EYE_DROP, 0) : eye;
+
+            VoxelShape supShape = supportState.getShape(level, supportPos);
+            AABB localBox = supShape.isEmpty() ? FULL_CUBE : supShape.bounds();
+
+            Vec3 faceCenter = computeShapeFacePoint(supportPos, localBox, clickedFace, false, false, 0f, 0.5);
+            if (faceCenter == null) continue;
+            Vec3 toEye = testEye.subtract(faceCenter);
+            if (toEye.x * clickedFace.getStepX() + toEye.y * clickedFace.getStepY() + toEye.z * clickedFace.getStepZ() <= 0.04) {
+                continue;
+            }
+
+            boolean isVertFace = clickedFace == Direction.UP || clickedFace == Direction.DOWN;
+            int attempts = isVertFace ? VERT_FACE_PTS.length : FLUID_HORIZ_HEIGHTS.length;
+
+            for (int attempt = 0; attempt < attempts; attempt++) {
+                float j = (attempt == 0) ? jitterAmount : 0.0f;
+                Vec3 aimPoint = isVertFace
+                        ? computeVerticalFacePoint(supportPos, localBox, clickedFace, VERT_FACE_PTS[attempt][0], VERT_FACE_PTS[attempt][1], j)
+                        : computeShapeFacePoint(supportPos, localBox, clickedFace, false, false, j, FLUID_HORIZ_HEIGHTS[attempt]);
+                if (aimPoint == null || testEye.distanceToSqr(aimPoint) > MAX_CLICK_REACH * MAX_CLICK_REACH) continue;
+
+                Vec3 rayEnd = aimPoint.add(aimPoint.subtract(testEye).normalize().scale(0.36));
+                BlockHitResult clip = level.clip(new ClipContext(testEye, rayEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+                if (clip.getType() == HitResult.Type.BLOCK
+                        && clip.getBlockPos().equals(supportPos)
+                        && clip.getDirection() == clickedFace
+                        && hasClearRayPastThinAndScaffoldObstacles(level, testEye, clip.getLocation(), supportPos, true)) {
+                    if (sneak && checkScaffoldSneak) {
+                        Vec3 sneakEye = eye.subtract(0, SCAFFOLD_SNEAK_EYE_DROP, 0);
+                        if (sneakEye.distanceToSqr(aimPoint) > MAX_CLICK_REACH * MAX_CLICK_REACH) continue;
+                        Vec3 sneakEnd = aimPoint.add(aimPoint.subtract(sneakEye).normalize().scale(0.36));
+                        BlockHitResult sneakClip = level.clip(new ClipContext(sneakEye, sneakEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+                        if (sneakClip.getType() != HitResult.Type.BLOCK
+                                || !sneakClip.getBlockPos().equals(supportPos)
+                                || sneakClip.getDirection() != clickedFace
+                                || !hasClearRayPastThinAndScaffoldObstacles(level, sneakEye, sneakClip.getLocation(), supportPos, true)) {
+                            continue;
+                        }
+                    }
+                    SupportHit found = new SupportHit(supportPos, clickedFace, clip.getLocation(), false, sneak);
+                    if (!sneak) return found;
+                    if (sneakFallback == null) sneakFallback = found;
+                    break;
+                }
+            }
+        }
+        return sneakFallback;
+    }
+
+    private static boolean hasAnyFluidPourNeighbor(ClientLevel level, BlockPos targetPos, boolean isLava) {
+        for (Direction d : Direction.values()) {
+            if (RedstonePlacementRules.canSupportFluidPour(level.getBlockState(targetPos.relative(d)), isLava)) return true;
+        }
+        return false;
+    }
+
+    private static SupportHit findDoubleSlabFace(ClientLevel level, LocalPlayer player, Vec3 eye,
+                                                 BlockPos slabPos, BlockState actualSlab, float jitterAmount) {
+        Direction innerFace = (actualSlab.getValue(SlabBlock.TYPE) == SlabType.BOTTOM) ? Direction.UP : Direction.DOWN;
+        VoxelShape shape = actualSlab.getShape(level, slabPos);
+        AABB box = shape.isEmpty() ? FULL_CUBE.move(slabPos) : shape.bounds().move(slabPos);
+        double innerY = (innerFace == Direction.UP) ? box.maxY : box.minY;
+        double spread = 0.14 * Math.clamp(jitterAmount, 0f, 1f);
+
+        for (int i = 0; i < SLAB_OFFSETS.length; i++) {
+            double jx = (i == 0) ? (RNG.nextDouble() * 2.0 - 1.0) * spread : 0.0;
+            double jz = (i == 0) ? (RNG.nextDouble() * 2.0 - 1.0) * spread : 0.0;
+            double fracX = Mth.clamp(SLAB_OFFSETS[i][0] + jx, 0.14, 0.86);
+            double fracZ = Mth.clamp(SLAB_OFFSETS[i][1] + jz, 0.14, 0.86);
+            Vec3 aimPoint = new Vec3(
+                    Mth.lerp(fracX, box.minX, box.maxX),
+                    innerY,
+                    Mth.lerp(fracZ, box.minZ, box.maxZ)
+            );
+            if (eye.distanceToSqr(aimPoint) > MAX_CLICK_REACH * MAX_CLICK_REACH) continue;
+            Vec3 rayEnd = aimPoint.add(aimPoint.subtract(eye).normalize().scale(0.25));
+            BlockHitResult clip = level.clip(new ClipContext(eye, rayEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+            if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(slabPos) && clip.getDirection() == innerFace
+                    && hasClearRayPastThinAndScaffoldObstacles(level, eye, clip.getLocation(), slabPos, false)) {
+                return new SupportHit(slabPos, innerFace, clip.getLocation(), false, false);
+            }
+        }
+        // Fallback: merge into double slab by clicking the opposite half of an adjacent block's horizontal face
+        SlabType neededHalf = (actualSlab.getValue(SlabBlock.TYPE) == SlabType.BOTTOM) ? SlabType.TOP : SlabType.BOTTOM;
+        BlockState halfWantedState = actualSlab.setValue(SlabBlock.TYPE, neededHalf);
+        return findVisibleSupportFace(level, player, eye, slabPos, halfWantedState, jitterAmount, false, true, false);
+    }
+
+    private static SupportHit findVisibleSupportFace(ClientLevel level, LocalPlayer player, Vec3 eye,
+                                                     BlockPos targetPos, BlockState expected,
+                                                     float jitterAmount, boolean allowJumpCheck, boolean applySneakDrop) {
+        return findVisibleSupportFace(level, player, eye, targetPos, expected, jitterAmount, allowJumpCheck, applySneakDrop, false);
+    }
+
+    private static SupportHit findVisibleSupportFace(ClientLevel level, LocalPlayer player, Vec3 eye,
+                                                     BlockPos targetPos, BlockState expected,
+                                                     float jitterAmount, boolean allowJumpCheck, boolean applySneakDrop,
+                                                     boolean checkScaffoldSneak) {
+        boolean wantsTopHalf = RedstonePlacementRules.wantsTopHalf(expected);
+        boolean wantsBottomHalf = RedstonePlacementRules.wantsBottomHalf(expected);
+        boolean prefersCeiling = wantsTopHalf || RedstonePlacementRules.requiresUpwardLook6Way(expected);
+
+        Direction[] baseOrder = prefersCeiling ? ORDER_TOP_HALF : ORDER_BOTTOM_HALF;
+
+        Direction[] order = baseOrder;
+        if (expected.getBlock() instanceof ChestBlock
+                && expected.hasProperty(BlockStateProperties.CHEST_TYPE)
+                && expected.getValue(BlockStateProperties.CHEST_TYPE) != ChestType.SINGLE) {
+            Direction partnerDir = ChestBlock.getConnectedDirection(expected);
+            Direction[] reordered = new Direction[6];
+            reordered[0] = partnerDir;
+            int idx = 1;
+            for (Direction d : baseOrder) {
+                if (d != partnerDir) reordered[idx++] = d;
+            }
+            order = reordered;
+        }
+
+        boolean allowAngleCrouch = applySneakDrop && !checkScaffoldSneak
+                && RedstonePlacementRules.uses6WayLook(expected)
+                && !(expected.getBlock() instanceof ChestBlock);
+        for (int mode = 0; mode < 3; mode++) {
+            if (mode == 1 && !allowAngleCrouch) continue;
+            if (mode == 2 && !allowJumpCheck) continue;
+            boolean angleCrouch = (mode == 1);
+            boolean jumping = (mode == 2);
+            Vec3 baseEye = jumping ? eye.add(0, JUMP_EYE_BOOST, 0) : eye;
+            SupportHit sneakFallback = null;
+            SupportHit thinFallback = null;
+
+            for (Direction neighborDir : order) {
+                BlockPos supportPos = targetPos.relative(neighborDir);
+                BlockState supportState = level.getBlockState(supportPos);
+                if (supportState.canBeReplaced()) continue;
+
+                Direction clickedFace = neighborDir.getOpposite();
+                if (jumping && clickedFace != Direction.UP) continue;
+                if (!RedstonePlacementRules.isMissingMultifaceFace(level.getBlockState(targetPos), expected, clickedFace)) {
+                    continue;
+                }
+
+                boolean baseSneak = RedstonePlacementRules.needsSneakToPlace(supportState, expected);
+                if (angleCrouch && baseSneak) continue;
+                boolean sneak = angleCrouch || baseSneak;
+                if (!RedstonePlacementRules.isValidChestPlacement(level, targetPos, expected, supportPos, clickedFace, sneak)) {
+                    continue;
+                }
+                boolean partnerChestMerge = RedstonePlacementRules.isPartnerChestSideMerge(
+                        level, targetPos, expected, supportPos, clickedFace, sneak);
+
+                Vec3 testEye = (sneak && applySneakDrop)
+                        ? baseEye.subtract(0, CROUCH_EYE_DROP, 0) : baseEye;
+
+                VoxelShape supShape = supportState.getShape(level, supportPos);
+                AABB localBox = supShape.isEmpty() ? FULL_CUBE : supShape.bounds();
+                boolean isThinFace = isThinFaceBox(localBox, clickedFace);
+
+                Vec3 faceCenter = computeShapeFacePoint(supportPos, localBox, clickedFace, wantsTopHalf, wantsBottomHalf, 0f, 0.5);
+                if (faceCenter == null) continue;
+                Vec3 toEye = testEye.subtract(faceCenter);
+                double faceMinClearance = jumping ? 0.14 : 0.04;
+                if (toEye.x * clickedFace.getStepX() + toEye.y * clickedFace.getStepY() + toEye.z * clickedFace.getStepZ() <= faceMinClearance) {
+                    continue;
+                }
+
+                boolean isHorizScaffold = supportState.is(Blocks.SCAFFOLDING) && clickedFace.getAxis().isHorizontal();
+                boolean isVertFace = clickedFace == Direction.UP || clickedFace == Direction.DOWN;
+                int attempts = isThinFace ? THIN_FACE_PTS.length : (isHorizScaffold ? 3 : (isVertFace ? VERT_FACE_PTS.length : HORIZ_FACE_PTS.length));
+
+                for (int attempt = 0; attempt < attempts; attempt++) {
+                    float j = (attempt == 0 && !isThinFace) ? jitterAmount : 0.0f;
+                    Vec3 aimPoint;
+                    if (isThinFace) {
+                        aimPoint = isVertFace
+                                ? computeVerticalFacePoint(supportPos, localBox, clickedFace, THIN_FACE_PTS[attempt][0], THIN_FACE_PTS[attempt][1], 0f)
+                                : computeShapeFacePoint(supportPos, localBox, clickedFace, wantsTopHalf, wantsBottomHalf, 0f,
+                                        THIN_FACE_PTS[attempt][0], THIN_FACE_PTS[attempt][1]);
+                    } else if (isHorizScaffold) {
+                        aimPoint = computeScaffoldingSidePoint(supportPos, clickedFace, wantsTopHalf, wantsBottomHalf, attempt);
+                    } else if (isVertFace) {
+                        aimPoint = computeVerticalFacePoint(supportPos, localBox, clickedFace, VERT_FACE_PTS[attempt][0], VERT_FACE_PTS[attempt][1], j);
+                    } else {
+                        aimPoint = computeShapeFacePoint(supportPos, localBox, clickedFace, wantsTopHalf, wantsBottomHalf, j,
+                                HORIZ_FACE_PTS[attempt][0], HORIZ_FACE_PTS[attempt][1]);
+                    }
+                    if (aimPoint == null || testEye.distanceToSqr(aimPoint) > MAX_CLICK_REACH * MAX_CLICK_REACH) continue;
+
+                    if (!partnerChestMerge && !RedstonePlacementRules.matchesPlacementRule(
+                            level, targetPos, supportState, expected, clickedFace, testEye, aimPoint)) {
+                        continue;
+                    }
+
+                    Vec3 rayEnd = aimPoint.add(aimPoint.subtract(testEye).normalize().scale(0.36));
+                    BlockHitResult clip = level.clip(new ClipContext(testEye, rayEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+                    if (clip.getType() == HitResult.Type.BLOCK
+                            && clip.getBlockPos().equals(supportPos)
+                            && clip.getDirection() == clickedFace) {
+                        if (clickedFace.getAxis().isHorizontal()) {
+                            double hitFracY = clip.getLocation().y - supportPos.getY();
+                            if (wantsTopHalf && hitFracY <= 0.505) continue;
+                            if (wantsBottomHalf && hitFracY >= 0.495) continue;
+                        }
+                        if (!hasClearRayPastThinAndScaffoldObstacles(level, testEye, clip.getLocation(), supportPos, true)) {
+                            continue;
+                        }
+                        if (sneak && checkScaffoldSneak && !jumping) {
+                            Vec3 sneakEye = baseEye.subtract(0, SCAFFOLD_SNEAK_EYE_DROP, 0);
+                            if (sneakEye.distanceToSqr(aimPoint) > MAX_CLICK_REACH * MAX_CLICK_REACH) continue;
+                            if (!partnerChestMerge && !RedstonePlacementRules.matchesPlacementRule(
+                                    level, targetPos, supportState, expected, clickedFace, sneakEye, aimPoint)) {
+                                continue;
+                            }
+                            Vec3 sneakEnd = aimPoint.add(aimPoint.subtract(sneakEye).normalize().scale(0.36));
+                            BlockHitResult sneakClip = level.clip(new ClipContext(sneakEye, sneakEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+                            if (sneakClip.getType() != HitResult.Type.BLOCK
+                                    || !sneakClip.getBlockPos().equals(supportPos)
+                                    || sneakClip.getDirection() != clickedFace) {
+                                continue;
+                            }
+                            if (clickedFace.getAxis().isHorizontal()) {
+                                double sneakFracY = sneakClip.getLocation().y - supportPos.getY();
+                                if (wantsTopHalf && sneakFracY <= 0.505) continue;
+                                if (wantsBottomHalf && sneakFracY >= 0.495) continue;
+                            }
+                            if (!hasClearRayPastThinAndScaffoldObstacles(level, sneakEye, sneakClip.getLocation(), supportPos, true)) {
+                                continue;
+                            }
+                        }
+                        // On tiny faces (Redstone Torch, End Rod, Chain, Pane), aim straight through dead-center/sampled face!
+                        Vec3 finalHitVec = isThinFace ? aimPoint : clip.getLocation();
+                        SupportHit found = new SupportHit(supportPos, clickedFace, finalHitVec, jumping, sneak);
+                        if (isThinFace) {
+                            if (thinFallback == null) thinFallback = found;
+                            break;
+                        }
+                        if (!sneak || partnerChestMerge) return found;
+                        if (sneakFallback == null) sneakFallback = found;
+                        break;
+                    }
+                }
+            }
+            if (sneakFallback != null) return sneakFallback;
+            if (thinFallback != null) return thinFallback;
+        }
+        return null;
+    }
+
+    private static boolean isThinFaceBox(AABB box, Direction face) {
+        double wx = box.maxX - box.minX;
+        double wy = box.maxY - box.minY;
+        double wz = box.maxZ - box.minZ;
+        return switch (face.getAxis()) {
+            case Y -> wx <= 0.26 || wz <= 0.26;
+            case X -> wy <= 0.26 || wz <= 0.26;
+            case Z -> wx <= 0.26 || wy <= 0.26;
+        };
+    }
+
+    private static double safeFaceCoord(double min, double max, double frac, double jitterAmt) {
+        double span = max - min;
+        if (span <= 0.0) return min;
+        if (span <= 0.26) return Mth.clamp((min + max) * 0.5 + (RNG.nextDouble() * 2.0 - 1.0) * span * 0.12, min + 0.01, max - 0.01);
+        double margin = Math.min(0.035, span * 0.16);
+        double j = Math.clamp(jitterAmt, 0.15f, 1.0f);
+        double spread = Math.min(0.30 * j + 0.05, span * 0.36);
+        double triNoise = ((RNG.nextDouble() + RNG.nextDouble()) - 1.0) * spread;
+        return Mth.clamp(Mth.lerp(frac, min, max) + triNoise, min + margin, max - margin);
+    }
+
+    private static Vec3 computeShapeFacePoint(BlockPos supportPos, AABB box, Direction face,
+                                              boolean topHalf, boolean bottomHalf, float jitterAmt, double horizYFrac) {
+        return computeShapeFacePoint(supportPos, box, face, topHalf, bottomHalf, jitterAmt, 0.5, horizYFrac);
+    }
+
+    private static Vec3 computeShapeFacePoint(BlockPos supportPos, AABB box, Direction face,
+                                              boolean topHalf, boolean bottomHalf, float jitterAmt,
+                                              double horizUFrac, double horizYFrac) {
+        double approachX = 0.0, approachZ = 0.0;
+        if (jitterAmt > 0.0f && !topHalf && !bottomHalf && lastPlacedPos != null
+                && lastPlacedPos.distManhattan(supportPos) <= 3) {
+            approachX = Mth.clamp((lastPlacedPos.getX() - supportPos.getX()) * 0.14, -0.18, 0.18);
+            approachZ = Mth.clamp((lastPlacedPos.getZ() - supportPos.getZ()) * 0.14, -0.18, 0.18);
+        }
+        double ox = switch (face) {
+            case EAST -> box.maxX;
+            case WEST -> box.minX;
+            default -> safeFaceCoord(box.minX, box.maxX, Mth.clamp(horizUFrac + approachX, 0.12, 0.88), jitterAmt);
+        };
+        double oz = switch (face) {
+            case SOUTH -> box.maxZ;
+            case NORTH -> box.minZ;
+            default -> safeFaceCoord(box.minZ, box.maxZ, Mth.clamp(horizUFrac + approachZ, 0.12, 0.88), jitterAmt);
+        };
+        double oy;
+        if (face == Direction.UP) {
+            oy = box.maxY;
+        } else if (face == Direction.DOWN) {
+            oy = box.minY;
+        } else if (topHalf) {
+            if (box.maxY <= 0.52) return null;
+            double lo = Math.max(0.55, box.minY + 0.04);
+            double hi = Math.max(lo, box.maxY - 0.04);
+            double spread = Math.min(0.056 * Math.clamp(jitterAmt, 0f, 1f), (hi - lo) * 0.25);
+            double jy = (RNG.nextDouble() * 2.0 - 1.0) * spread;
+            oy = Mth.clamp(Mth.lerp(Mth.clamp(horizYFrac, 0.15, 0.90), lo, hi) + jy, lo, hi);
+        } else if (bottomHalf) {
+            if (box.minY >= 0.48) return null;
+            double lo = box.minY + 0.04;
+            double hi = Math.max(lo, Math.min(0.45, box.maxY - 0.04));
+            double spread = Math.min(0.056 * Math.clamp(jitterAmt, 0f, 1f), (hi - lo) * 0.25);
+            double jy = (RNG.nextDouble() * 2.0 - 1.0) * spread;
+            oy = Mth.clamp(Mth.lerp(Mth.clamp(horizYFrac, 0.15, 0.90), lo, hi) + jy, lo, hi);
+        } else {
+            oy = safeFaceCoord(box.minY, box.maxY, horizYFrac, jitterAmt);
+        }
+
+        return new Vec3(supportPos.getX() + ox, supportPos.getY() + oy, supportPos.getZ() + oz);
+    }
+
+    private static Vec3 computeVerticalFacePoint(BlockPos supportPos, AABB box, Direction face,
+                                                 double fracX, double fracZ, float jitterAmt) {
+        double ax = 0.0, az = 0.0;
+        if (jitterAmt > 0.0f && lastPlacedPos != null && lastPlacedPos.distManhattan(supportPos) <= 3) {
+            ax = Mth.clamp((lastPlacedPos.getX() - supportPos.getX()) * 0.14, -0.18, 0.18);
+            az = Mth.clamp((lastPlacedPos.getZ() - supportPos.getZ()) * 0.14, -0.18, 0.18);
+        }
+        double ox = safeFaceCoord(box.minX, box.maxX, Mth.clamp(fracX + ax, 0.12, 0.88), jitterAmt);
+        double oz = safeFaceCoord(box.minZ, box.maxZ, Mth.clamp(fracZ + az, 0.12, 0.88), jitterAmt);
+        double oy = (face == Direction.UP) ? box.maxY : box.minY;
+        return new Vec3(supportPos.getX() + ox, supportPos.getY() + oy, supportPos.getZ() + oz);
+    }
+
+    private static Vec3 computeScaffoldingSidePoint(BlockPos supportPos, Direction face,
+                                                    boolean topHalf, boolean bottomHalf, int attempt) {
+        double edgePos;
+        double oy;
+        double jitterEdge = (RNG.nextDouble() * 2.0 - 1.0) * 0.035;
+        double jitterY = (RNG.nextDouble() * 2.0 - 1.0) * 0.04;
+        if (bottomHalf) {
+            if (attempt == 2) return null;
+            edgePos = Mth.clamp(((attempt == 0) ? 0.075 : 0.925) + jitterEdge * 0.5, 0.04, 0.96);
+            oy = Mth.clamp(0.26 + jitterY, 0.14, 0.40);
+        } else if (topHalf) {
+            edgePos = switch (attempt) {
+                case 0 -> Mth.clamp(0.50 + jitterEdge * 3.0, 0.28, 0.72);
+                case 1 -> Mth.clamp(0.075 + jitterEdge * 0.5, 0.04, 0.11);
+                default -> Mth.clamp(0.925 + jitterEdge * 0.5, 0.89, 0.96);
+            };
+            oy = (attempt == 0) ? Mth.clamp(0.93 + jitterY * 0.5, 0.89, 0.965) : Mth.clamp(0.72 + jitterY, 0.60, 0.84);
+        } else {
+            edgePos = switch (attempt) {
+                case 0 -> Mth.clamp(0.50 + jitterEdge * 3.0, 0.28, 0.72);
+                case 1 -> Mth.clamp(0.075 + jitterEdge * 0.5, 0.04, 0.11);
+                default -> Mth.clamp(0.925 + jitterEdge * 0.5, 0.89, 0.96);
+            };
+            oy = (attempt == 0) ? Mth.clamp(0.93 + jitterY * 0.5, 0.89, 0.965) : Mth.clamp(0.45 + jitterY * 1.5, 0.28, 0.65);
+        }
+
+        double ox = (face == Direction.EAST) ? 1.0 : (face == Direction.WEST ? 0.0 : edgePos);
+        double oz = (face == Direction.SOUTH) ? 1.0 : (face == Direction.NORTH ? 0.0 : edgePos);
+        return new Vec3(supportPos.getX() + ox, supportPos.getY() + oy, supportPos.getZ() + oz);
+    }
+
+    private static boolean hasAnySolidNeighbor(ClientLevel level, BlockPos pos) {
+        for (Direction d : Direction.values()) {
+            if (!level.getBlockState(pos.relative(d)).canBeReplaced()) return true;
+        }
+        return false;
+    }
+
+    private static boolean isTemporarilySkipped(BlockPos pos) {
+        Long until = skippedUntilTick.get(pos);
+        return until != null && localTick < until;
+    }
+
+    private static boolean isPendingConfirm(BlockPos pos) {
+        Long until = pendingConfirmUntilTick.get(pos);
+        if (until == null) return false;
+        if (localTick >= until) {
+            pendingConfirmUntilTick.remove(pos);
+            return false;
+        }
+        return true;
+    }
+
+    private static int computePingConfirmTicks(Minecraft mc, LocalPlayer player) {
+        int pingMs = 60;
+        if (mc != null && mc.getConnection() != null && player != null) {
+            var info = mc.getConnection().getPlayerInfo(player.getUUID());
+            if (info != null && info.getLatency() > 0) {
+                pingMs = info.getLatency();
+            }
+        }
+        return Math.clamp(pingMs / 35 + 2, 3, 14);
+    }
+
+    private static Item findSilkTouchItemInBag(Inventory inv) {
+        for (int i = 9; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && hasSilkTouch(st)) return st.getItem();
+        }
+        return null;
+    }
+
+    private static boolean isBadVantage(BlockPos pos) {
+        Long until = badVantageUntilTick.get(pos);
+        return until != null && localTick < until;
+    }
+
+    private static boolean isUnwalkableSpot(BlockPos pos) {
+        Long until = unwalkableUntilTick.get(pos);
+        return until != null && localTick < until;
+    }
+
+    private static void clearActiveAim(Minecraft mc) {
+        boolean hadWaterAnchor = activeWaterAnchor != null;
+        activeAction = null;
+        activeWaterAnchor = null;
+        activeActionIsMistake = false;
+        activeActionIsMissSwing = false;
+        activeActionIsOrientMistake = false;
+        activeActionIsLookOnly = false;
+        lookOnlyHoldTicks = 0;
+        activeActionIsChangeMind = false;
+        changeMindAbortTicks = 0;
+        activeActionIsWrongTap = false;
+        activeHotbarSlot = -1;
+        aimTicks = 0;
+        blockedAimTicks = 0;
+        lostLosGraceTicks = 0;
+        clickNoOpCount = 0;
+        scaffoldSneakCommitted = false;
+        settleTicks = 0;
+        miningTicks = 0;
+        isBreakingActive = false;
+        jumpTriggered = false;
+        jumpAirTicks = 0;
+        jumpAttempts = 0;
+        releaseAttackKey(mc);
+        if (hadWaterAnchor) {
+            HumanNavigator.releaseAllKeys(mc);
+        } else if (mc != null && mc.options != null) {
+            mc.options.keyJump.setDown(false);
+            if (postSneakHoldTicks <= 0) {
+                mc.options.keyShift.setDown(false);
+            }
+        }
+        HumanLookController.clear();
+    }
+
+    private static Vec3 findOffEdgeAirPoint(ClientLevel level, LocalPlayer player, BlockPos clickedPos, Direction face) {
+        Vec3 eye = player.getEyePosition();
+        Vec3 center = Vec3.atCenterOf(clickedPos).add(face.getStepX() * 0.45, face.getStepY() * 0.45, face.getStepZ() * 0.45);
+        for (int tries = 0; tries < 6; tries++) {
+            double rx = (face.getAxis() == Direction.Axis.X) ? 0.0 : (RNG.nextBoolean() ? 1 : -1) * (0.62 + RNG.nextDouble() * 0.22);
+            double ry = (face.getAxis() == Direction.Axis.Y) ? 0.0 : (RNG.nextBoolean() ? 1 : -1) * (0.62 + RNG.nextDouble() * 0.22);
+            double rz = (face.getAxis() == Direction.Axis.Z) ? 0.0 : (RNG.nextBoolean() ? 1 : -1) * (0.62 + RNG.nextDouble() * 0.22);
+            Vec3 cand = center.add(rx, ry, rz);
+            if (eye.distanceToSqr(cand) > BUILD_REACH * BUILD_REACH) continue;
+            Vec3 rayEnd = eye.add(cand.subtract(eye).normalize().scale(4.5));
+            HitResult hr = level.clip(new ClipContext(eye, rayEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+            if (hr.getType() == HitResult.Type.MISS) {
+                return cand;
+            }
+        }
+        return null;
+    }
+
+    private static void tryWalkStepBackAdmire(LocalPlayer player, ClientLevel level) {
+        BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
+        Set<BlockPos> reach = getOrComputeReachable(level, feet);
+        if (reach == null || reach.isEmpty()) return;
+        BlockPos bestSpot = null;
+        double bestScore = -1.0;
+        for (BlockPos cand : reach) {
+            double dSq = cand.distSqr(feet);
+            if (dSq < 9.0 || dSq > 42.0) continue; // 3–6.5 blocks away
+            if (!HumanNavigator.isWalkableSpot(level, cand)) continue;
+            double score = RNG.nextDouble() * 10.0 - Math.abs(Math.sqrt(dSq) - 4.5);
+            if (score > bestScore) {
+                bestScore = score;
+                bestSpot = cand;
+            }
+        }
+        if (bestSpot != null) {
+            HumanNavigator.navigateTo(level, player, bestSpot);
+        }
+    }
+
+    private static void tryGlanceAtNearbyFriend(Minecraft mc) {
+        if (mc.level == null || mc.player == null) return;
+        AbstractClientPlayer nearest = null;
+        double bestDistSq = 7.0 * 7.0;
+        for (AbstractClientPlayer other : mc.level.players()) {
+            if (other == mc.player) continue;
+            double dSq = other.distanceToSqr(mc.player);
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                nearest = other;
+            }
+        }
+        if (nearest != null) HumanLookController.aimAt(nearest.getEyePosition());
+    }
+
+    private static boolean isPhysicalMovementPressed(Minecraft mc) {
+        if (mc != null && mc.options != null) {
+            return isPhysicalKeyDown(mc.options.keyUp)
+                    || isPhysicalKeyDown(mc.options.keyDown)
+                    || isPhysicalKeyDown(mc.options.keyLeft)
+                    || isPhysicalKeyDown(mc.options.keyRight);
+        }
+        return InputConstants.isKeyDown(InputConstants.KEY_W)
+                || InputConstants.isKeyDown(InputConstants.KEY_A)
+                || InputConstants.isKeyDown(InputConstants.KEY_S)
+                || InputConstants.isKeyDown(InputConstants.KEY_D);
+    }
+
+    private static boolean isPhysicalKeyDown(KeyMapping mapping) {
+        if (mapping == null) return false;
+        InputConstants.Key bound = KeyMappingHelper.getBoundKeyOf(mapping);
+        if (bound == null || bound.getType() != InputConstants.Type.KEYBOARD) return false;
+        int code = bound.getValue();
+        return code != InputConstants.UNKNOWN.getValue() && InputConstants.isKeyDown(code);
+    }
+
+    private static int evaluateSelfTrapRisk(ClientLevel level, BlockPos feet, BlockPos hypotheticalSolid) {
+        int before = countSafeWalkExits(level, feet, null);
+        if (before <= 0) return 0;
+        int after = countSafeWalkExits(level, feet, hypotheticalSolid);
+        if (after == 0) return 2;
+        if (after < before && after == 1) return 1;
+        return 0;
+    }
+
+    private static void treadWaterIfFloating(Minecraft mc, LocalPlayer player, ClientLevel level) {
+        if (mc == null || mc.options == null || player == null || level == null) return;
+        if (!player.isInWater() || player.onGround() || isStandingOnScaffolding(level, player)) return;
+        if (--waterBobTicks <= 0) {
+            waterBobTicks = 7 + RNG.nextInt(10);
+            waterBobTarget = 0.08 + RNG.nextDouble() * 0.30;
+        }
+        BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
+        boolean shouldFloat = player.isUnderWater() || player.getY() < feet.getY() + waterBobTarget;
+        mc.options.keyJump.setDown(shouldFloat);
+    }
+
+    private static int countSafeWalkExits(ClientLevel level, BlockPos feet, BlockPos blockedPos) {
+        int exits = 0;
+        double curSurfaceY = HumanNavigator.getSurfaceY(level, feet);
+        boolean curInWater = HumanNavigator.isWaterFluid(level, feet);
+        int[][] cardinals = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+
+        for (int[] d : cardinals) {
+            int dx = d[0], dz = d[1];
+            BlockPos flat = feet.offset(dx, 0, dz);
+            boolean flatPass = !flat.equals(blockedPos) && HumanNavigator.isTraversableBlock(level, flat);
+            boolean flatHeadPass = !flat.above().equals(blockedPos) && HumanNavigator.isTraversableBlock(level, flat.above());
+
+            if (flatPass && flatHeadPass && HumanNavigator.isSurfaceOrDrySpot(level, flat)
+                    && (curInWater || HumanNavigator.isWaterFluid(level, flat)
+                    || HumanNavigator.getSurfaceY(level, flat) - curSurfaceY <= 1.22)) {
+                exits++;
+                continue;
+            }
+            BlockPos up = feet.offset(dx, 1, dz);
+            if (!feet.above(2).equals(blockedPos) && HumanNavigator.isTraversableBlock(level, feet.above(2))
+                    && !up.equals(blockedPos) && !up.above().equals(blockedPos)
+                    && HumanNavigator.isSurfaceOrDrySpot(level, up)
+                    && (curInWater
+                    ? (HumanNavigator.getSurfaceY(level, up) - feet.getY() <= 1.15)
+                    : (HumanNavigator.getSurfaceY(level, up) - curSurfaceY <= 1.22))) {
+                exits++;
+                continue;
+            }
+            if (flatPass && flatHeadPass) {
+                for (int drop = 1; drop <= 3; drop++) {
+                    BlockPos down = feet.offset(dx, -drop, dz);
+                    if (down.equals(blockedPos)) break;
+                    if (HumanNavigator.isSurfaceOrDrySpot(level, down)
+                            && (HumanNavigator.isWaterFluid(level, down)
+                            || curSurfaceY - HumanNavigator.getSurfaceY(level, down) <= 3.0)) {
+                        exits++;
+                        break;
+                    }
+                    if (!HumanNavigator.isTraversableBlock(level, down)) break;
+                }
+            }
+        }
+        return exits;
+    }
+
+    private static void pauseWithNotice(Minecraft mc, String message) {
+        SleekClient.setPaused(true);
+        clearActiveAim(mc);
+        HumanNavigator.stop(mc);
+        ScaffoldController.pause(mc);
+        WaterClutchController.stop(mc);
+        SurvivalSupplyManager.stop(mc);
+        walkingForTarget = null;
+        walkingToSpot = null;
+        lastObservedPlayerPos = null;
+        lastObservedTimeMs = 0L;
+        mc.gui.hud.setOverlayMessage(Component.literal(message), false);
+    }
+}

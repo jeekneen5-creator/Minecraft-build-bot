@@ -1,0 +1,22 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.sleek.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "LocalPlayerAccessor",
+    "LocalPlayerMixin",
+    "ConnectionMixin",
+    "ClientCommonPacketListenerImplMixin",
+    "ClientHandshakePacketListenerImplMixin",
+    "ClientBrandRetrieverMixin",
+    "ClientLanguageMixin",
+    "TranslatableContentsMixin",
+    "KeybindContentsMixin",
+    "AbstractSignEditScreenMixin",
+    "AnvilScreenMixin",
+    "AnvilMenuMixin"],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

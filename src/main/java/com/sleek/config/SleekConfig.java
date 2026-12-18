@@ -1,0 +1,187 @@
+package com.sleek.config;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import net.fabricmc.loader.api.FabricLoader;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+
+public class SleekConfig {
+    private static final Logger LOGGER = LoggerFactory.getLogger("SleekClient");
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final Path CONFIG_PATH = FabricLoader.getInstance()
+            .getConfigDir()
+            .resolve("sleek-client.json");
+
+    private static SleekConfig instance = new SleekConfig();
+
+    // --- Humanizer Settings ---
+    public String preset = "Hyper-Realistic";
+    public float aimSmoothness = 0.80f;      // 0.15 (snappy) -> 1.0 (very smooth curved)
+    public float buildSpeed = 0.55f;         // 0.10 (chill)  -> 1.0 (fast survival)
+    public float aimJitter = 0.35f;          // Natural randomness on target block face
+    public float pauseChance = 0.25f;        // Occasional 1-3s thinking pauses
+    public boolean clusterBuilding = true;   // Group nearby same-material blocks instead of layer-printing
+    public boolean layerByLayer = false;     // Finish layer 1 completely before starting layer 2, etc.
+    public boolean glanceAtPlayers = true;   // Briefly glance at nearby friends
+    public boolean microMistakes = true;     // Rare intentional misplace -> break -> fix
+
+    // --- Survival & Chests ---
+    public boolean useBambooScaffolding = true;
+    public boolean cleanupScaffolding = true;
+    public boolean keepScaffoldingUntilDone = true; // Leave towers standing until build completes (less repetitive)
+    public boolean useTempSolidBlocks = true;       // Solid temp blocks (Cobblestone + Pickaxe) fallback/anchors
+    public boolean cleanupTempSolidBlocks = true;   // Mine back temp solid blocks cleanly after use
+    public boolean autoRestockChests = true;
+    public boolean autoSortHotbar = true;
+    public float restockThreshold = 0.20f;   // Restock when stack drops below 20%
+
+    // --- Main Account Safety & HUD ---
+    public boolean pauseOnManualInput = true; // Touch WASD = instant pause
+    public boolean autoEat = true;
+    public boolean pauseOnDamage = true;
+    public boolean ignoreMinorFallDamage = true;  // Ignore tiny <=2 heart fall scrapes (always pause for mobs/players)
+    public boolean waterBucketClutch = true;       // Planned safe ledge/roof descents using a water bucket
+    public boolean emergencyWaterClutch = false;   // Unplanned mid-air emergency MLG reflex (off = more human)
+    public float minHealthHearts = 6.0f;           // Pause if health drops below 6 hearts
+    public boolean showHud = true;
+    public boolean debugLogs = false;        // Keep latest.log vanilla-clean unless debugging
+
+    // --- Vanilla Conformance / Protocol Parity ---
+    public VanillaParityConfig vanillaParity = new VanillaParityConfig();
+
+    public static final class VanillaParityConfig {
+        // Commit 1: Protocol Trace Mode
+        public boolean traceMode = false;               // Log inbound & outbound packets with timestamp & client tick
+        public boolean traceMovementPackets = true;     // Include ServerboundMovePlayerPacket when traceMode is enabled
+        public int traceRingBufferSize = 128;           // Recent packet ring buffer dumped when disconnected/kicked
+
+        // Commit 2: Single-Click Arbiter (MultiPlace / Timer)
+        public boolean singleClickArbiter = true;       // Cap KeyMapping.click to <= 1/tick across all controllers
+
+        // Commit 3: Rotation Freeze (RotationPlace)
+        public boolean freezeRotationOnClick = true;    // Pin yaw/pitch & stop frame glide across click -> sendPosition()
+
+        // Commit 4: Stationary Placement Gate (PositionPlace / FabricatedPlace)
+        public boolean stationaryPlacementGate = true;  // Require pos delta <= maxStationaryDelta for >= minStationaryTicks
+        public double maxStationaryDelta = 1.0e-4;      // Max Euclidean drift from LocalPlayer last-sent position (blocks)
+        public int minStationaryTicks = 1;              // Consecutive stationary ticks required before placement click
+
+        // Commit 5: Per-Face Reach Cap (FarPlace)
+        public boolean enforcePerFaceReach = true;      // Measure closest point on clicked block face + live hit point
+        public double maxPlaceReach = 3.0;              // Hard place/interact reach cap (blocks)
+        public double maxBreakReach = 3.0;              // Hard break reach cap (blocks)
+
+        // Commit 6: ±180° Yaw Unwrap + Walk-Blend Continuity
+        public boolean unwrapYawTurns = true;           // Continuous yaw unwrapping + per-tick speed cap + walk-blend tick
+
+        // Commit 7: Vanilla Brand & Plugin Channel Filter
+        public boolean spoofVanillaBrand = true;        // Force "vanilla" brand once in CONFIGURATION after login ack
+        public boolean filterRegisterChannels = true;   // Filter outbound minecraft:register & mod custom payloads
+        public List<String> registerChannelWhitelist = new ArrayList<>(); // Empty default = 0 plugin channels (vanilla)
+
+        // Commit 8: Sign & Anvil Translation Suppression (MC-265322)
+        public boolean suppressModTranslationsInProbes = true; // Suppress mod keys in Sign & Anvil paths; vanilla intact
+        public List<String> suppressedTranslationPrefixes = new ArrayList<>(List.of("key.sleek.", "sleek."));
+
+        // Commit 9: Scaffold Pacing
+        public boolean throttleScaffoldCadence = true;  // Pace tower/bridge/temp clicks to human survival intervals
+        public int minScaffoldClickDelayTicks = 6;      // Minimum ticks between scaffold placements (~3.3 blk/s peak)
+        public int maxScaffoldClickDelayTicks = 10;     // Upper median ticks between scaffold placements
+
+        public void clamp() {
+            this.traceRingBufferSize = Math.clamp(this.traceRingBufferSize, 16, 1024);
+            this.maxStationaryDelta = Math.clamp(Double.isFinite(this.maxStationaryDelta) ? this.maxStationaryDelta : 1.0e-4, 1.0e-6, 0.05);
+            this.minStationaryTicks = Math.clamp(this.minStationaryTicks, 1, 5);
+            this.maxPlaceReach = Math.clamp(Double.isFinite(this.maxPlaceReach) ? this.maxPlaceReach : 3.0, 2.5, 4.5);
+            this.maxBreakReach = Math.clamp(Double.isFinite(this.maxBreakReach) ? this.maxBreakReach : 3.0, 2.5, 4.5);
+            if (this.registerChannelWhitelist == null) this.registerChannelWhitelist = new ArrayList<>();
+            if (this.suppressedTranslationPrefixes == null) {
+                this.suppressedTranslationPrefixes = new ArrayList<>(List.of("key.sleek.", "sleek."));
+            }
+            this.minScaffoldClickDelayTicks = Math.clamp(this.minScaffoldClickDelayTicks, 2, 40);
+            this.maxScaffoldClickDelayTicks = Math.clamp(this.maxScaffoldClickDelayTicks, this.minScaffoldClickDelayTicks, 60);
+        }
+    }
+
+    public static SleekConfig get() {
+        return instance;
+    }
+
+    public static void load() {
+        if (Files.exists(CONFIG_PATH)) {
+            try {
+                String json = Files.readString(CONFIG_PATH);
+                SleekConfig loaded = GSON.fromJson(json, SleekConfig.class);
+                if (loaded != null) {
+                    instance = loaded;
+                }
+            } catch (Exception e) {
+                LOGGER.error("Failed to load Sleek Client config, using defaults.", e);
+            }
+        }
+        instance.clampValues();
+        save();
+    }
+
+    private void clampValues() {
+        this.aimSmoothness = Math.clamp(Float.isFinite(this.aimSmoothness) ? this.aimSmoothness : 0.80f, 0.15f, 1.0f);
+        this.buildSpeed = Math.clamp(Float.isFinite(this.buildSpeed) ? this.buildSpeed : 0.55f, 0.10f, 1.0f);
+        this.aimJitter = Math.clamp(Float.isFinite(this.aimJitter) ? this.aimJitter : 0.35f, 0.0f, 1.0f);
+        this.pauseChance = Math.clamp(Float.isFinite(this.pauseChance) ? this.pauseChance : 0.25f, 0.0f, 1.0f);
+        this.restockThreshold = Math.clamp(Float.isFinite(this.restockThreshold) ? this.restockThreshold : 0.20f, 0.05f, 0.50f);
+        this.minHealthHearts = Math.clamp(Float.isFinite(this.minHealthHearts) ? this.minHealthHearts : 6.0f, 2.0f, 9.5f);
+        if (this.preset == null || this.preset.isBlank()) this.preset = "Hyper-Realistic";
+        if (this.vanillaParity == null) this.vanillaParity = new VanillaParityConfig();
+        this.vanillaParity.clamp();
+    }
+
+    public static void save() {
+        try {
+            Files.createDirectories(CONFIG_PATH.getParent());
+            Files.writeString(CONFIG_PATH, GSON.toJson(instance));
+        } catch (IOException e) {
+            LOGGER.error("Failed to save Sleek Client config.", e);
+        }
+    }
+
+    public void applyPreset(String presetName) {
+        this.preset = presetName;
+        switch (presetName) {
+            case "Hyper-Realistic" -> {
+                this.aimSmoothness = 0.85f;
+                this.buildSpeed = 0.48f;
+                this.aimJitter = 0.42f;
+                this.pauseChance = 0.32f;
+                this.clusterBuilding = true;
+                this.glanceAtPlayers = true;
+                this.microMistakes = true;
+            }
+            case "Chill Survival" -> {
+                this.aimSmoothness = 0.72f;
+                this.buildSpeed = 0.65f;
+                this.aimJitter = 0.28f;
+                this.pauseChance = 0.18f;
+                this.clusterBuilding = true;
+                this.glanceAtPlayers = true;
+                this.microMistakes = true;
+            }
+            case "Fast Builder" -> {
+                this.aimSmoothness = 0.45f;
+                this.buildSpeed = 0.92f;
+                this.aimJitter = 0.15f;
+                this.pauseChance = 0.05f;
+                this.clusterBuilding = true;
+                this.glanceAtPlayers = false;
+                this.microMistakes = false;
+            }
+        }
+        save();
+    }
+}

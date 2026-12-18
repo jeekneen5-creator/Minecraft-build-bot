@@ -1,0 +1,3206 @@
+package com.sleek.survival;
+
+import com.sleek.SleekClient;
+import com.sleek.blueprint.BlueprintManager;
+import com.sleek.blueprint.MaterialTracker;
+import com.sleek.config.SleekConfig;
+import com.sleek.config.SleekSessionStore;
+import com.sleek.human.HumanHotbarController;
+import com.sleek.human.HumanLookController;
+import com.sleek.human.HumanNavigator;
+import com.sleek.human.HumanPlacer;
+import com.sleek.human.RedstonePlacementRules;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.entity.monster.Shulker;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.projectile.ProjectileUtil;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ChestMenu;
+import net.minecraft.world.inventory.ContainerInput;
+import net.minecraft.world.inventory.ShulkerBoxMenu;
+import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.BundleItem;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.BarrelBlock;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.ShulkerBoxBlock;
+import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import java.util.Set;
+
+public final class SurvivalSupplyManager {
+    private static final Random RNG = new Random();
+    private static final double REACH = 4.25;
+    private static final double EYE_HEIGHT = 1.62;
+    private static final Item[] SAFE_TEMP_SOLID_ITEMS = {
+            Items.COBBLESTONE, Items.COBBLED_DEEPSLATE, Items.MOSSY_COBBLESTONE,
+            Items.STONE, Items.SMOOTH_STONE, Items.DEEPSLATE, Items.STONE_BRICKS,
+            Items.NETHERRACK, Items.TUFF, Items.ANDESITE, Items.DIORITE, Items.GRANITE,
+            Items.BLACKSTONE, Items.BASALT, Items.SANDSTONE, Items.RED_SANDSTONE,
+            Items.NETHER_BRICKS, Items.END_STONE, Items.TERRACOTTA,
+            Items.DIRT, Items.COARSE_DIRT, Items.ROOTED_DIRT, Items.MOSS_BLOCK, Items.MUD,
+            Items.OAK_PLANKS, Items.SPRUCE_PLANKS, Items.BIRCH_PLANKS, Items.JUNGLE_PLANKS,
+            Items.ACACIA_PLANKS, Items.DARK_OAK_PLANKS, Items.MANGROVE_PLANKS,
+            Items.CHERRY_PLANKS, Items.BAMBOO_PLANKS
+    };
+
+    public enum Phase {
+        IDLE,
+        SORTING_HOTBAR,
+        EATING,
+        WALK_TO_CHEST,
+        OPEN_CHEST,
+        LOOT_CHEST,
+        CLOSE_CHEST,
+        WALK_TO_WATER,
+        SCOOP_REFILL_WATER
+    }
+
+    private static final Map<ResourceKey<Level>, Set<BlockPos>> taggedChestsByDim = new HashMap<>();
+    private static final Map<ResourceKey<Level>, Map<BlockPos, Map<Item, Integer>>> chestMemoryByDim = new HashMap<>();
+    private static final Map<ResourceKey<Level>, Set<BlockPos>> taggedWaterSourcesByDim = new HashMap<>();
+    private static final Set<BlockPos> checkedThisTrip = new HashSet<>();
+    private static final Set<Item> withdrawnItemsThisTrip = new HashSet<>();
+    private static final Set<Item> depositedItemsThisTrip = new HashSet<>();
+    private static final Map<BlockPos, Long> badChestUntilTick = new HashMap<>();
+    private static final Map<BlockPos, Long> chestMemorySavedAtTick = new HashMap<>();
+    private static final Set<Integer> lootBlockedDepositSlots = new HashSet<>();
+    private static long lastChestMemoryPurgeTick = -400;
+    private static long noExtraWaterChestRetryUntilTick = -400;
+    private static boolean lastRestockBlockedByFullBag = false;
+    private static int passiveMenuContainerId = -1;
+    private static BlockPos passiveOpenChestPos = null;
+    private static boolean passiveChestMemoryDirty = false;
+    private static int cursorSwapPlayerMenuSlot = -1;
+    private static int cursorSwapChestMenuSlot = -1;
+
+    private static Phase phase = Phase.IDLE;
+    private static BlockPos targetChest = null;
+    private static BlockPos standSpot = null;
+    private static int phaseTicks = 0;
+    private static int actionCooldown = 0;
+    private static boolean chestMisclickDoneThisTrip = false;
+    private static int lastClickedMenuSlot = -1;
+    private static boolean sortAbortedCheck = false;
+    private static boolean sortWasIntentionalAbort = false;
+    private static boolean pendingPickupAll = false;
+    private static int pickupAllSlot = -1;
+    private static int tidyBagFromSlot = -1;
+    private static int tidyBagToSlot = -1;
+    private static int tidyStage = 0;
+    private static boolean useManualPickupSwap = false;
+    private static int dragSlipEmptySlot = -1;
+    private static boolean chestTamperingDetected = false;
+    private static int settleTicks = 0;
+    private static boolean aimStarted = false;
+    private static int chestOpenAttemptIndex = 0;
+    private static final float SESSION_DRAG_SWAP_PROB = RNG.nextBoolean() ? 0.78f : 0.22f;
+    private static int lootNoChangeTicks = 0;
+    private static long lootPrevFingerprint = 0L;
+
+    // Stationary hotbar sort state (0=open inv, 1=swap, 2=close inv, 3=select slot)
+        private static int pendingSwapBagSlot = -1;
+    private static int pendingSwapHotbarSlot = -1;
+    private static int sortStage = 0;
+    private static int mergeStage = 0;
+    private static Item expectedSwappedInItem = null;
+    private static Item displacedBySwapItem = null;
+    private static final Map<Item, Long> bagSwapCooldownUntil = new HashMap<>();
+
+    // Auto-eat state
+    private static int eatingSlot = -1;
+    private static int previousSlotBeforeEat = -1;
+    private static boolean eatingLookAwayStarted = false;
+    private static int eatingLookAwayTicks = 0;
+
+    // Infinite water refill state
+    private static BlockPos targetWaterSource = null;
+    private static int refillBucketSlot = -1;
+    private static int waterBucketsBeforeRefill = 0;
+    private static long lastWaterRefillAttemptTick = -200;
+
+    private static long lastRestockAttemptTick = -200;
+    private static long lastRestockNoPathTick = -400;
+    private static BlockPos lastRestockNoPathPos = null;
+    private static long localTick = 0;
+
+    private SurvivalSupplyManager() {}
+
+    private static Set<BlockPos> currentTaggedChests() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) return Collections.emptySet();
+        return taggedChestsByDim.computeIfAbsent(mc.level.dimension(), k -> new LinkedHashSet<>());
+    }
+
+    private static Map<BlockPos, Map<Item, Integer>> currentChestMemory() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) return Collections.emptyMap();
+        return chestMemoryByDim.computeIfAbsent(mc.level.dimension(), k -> new HashMap<>());
+    }
+
+    private static Set<BlockPos> currentTaggedWaterSources() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) return Collections.emptySet();
+        return taggedWaterSourcesByDim.computeIfAbsent(mc.level.dimension(), k -> new LinkedHashSet<>());
+    }
+
+    // ---------------- Tagged Water Source API ----------------
+
+    public static Set<BlockPos> getTaggedWaterSources() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) return Collections.emptySet();
+        Set<BlockPos> set = taggedWaterSourcesByDim.get(mc.level.dimension());
+        return set == null ? Collections.emptySet() : Collections.unmodifiableSet(set);
+    }
+
+    public static int getTaggedWaterCount() {
+        return getTaggedWaterSources().size();
+    }
+
+    public static void clearTaggedWaterSources() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            taggedWaterSourcesByDim.clear();
+            return;
+        }
+        taggedWaterSourcesByDim.remove(mc.level.dimension());
+        SleekSessionStore.saveCurrentWorld();
+    }
+
+    public static int scanNearbyWaterSources(int radius) {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc.level;
+        LocalPlayer player = mc.player;
+        if (level == null || player == null) return 0;
+
+        Set<BlockPos> tagged = currentTaggedWaterSources();
+        BlockPos center = player.blockPosition();
+        int added = 0;
+
+        for (int dy = -8; dy <= 8; dy++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    if (dx * dx + dz * dz > radius * radius) continue;
+                    BlockPos p = center.offset(dx, dy, dz);
+                    if (!isInfiniteWaterSource(level, p)) continue;
+                    if (isNearAnyPos(tagged, p, 4)) continue; // 1 clean tag per pool!
+                    if (tagged.add(p.immutable())) {
+                        added++;
+                    }
+                }
+            }
+        }
+        mc.gui.hud.setOverlayMessage(
+                Component.literal("§b[Sleek] " + tagged.size() + " water source(s) tagged (+" + added + " new)"),
+                false
+        );
+        SleekSessionStore.saveCurrentWorld();
+        return added;
+    }
+
+    public static boolean toggleLookedAtWaterSource() {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc.level;
+        LocalPlayer player = mc.player;
+        if (level == null || player == null) return false;
+
+        Vec3 eye = player.getEyePosition();
+        Vec3 rayEnd = eye.add(player.getViewVector(1.0f).scale(5.5));
+        BlockHitResult hit = level.clip(new ClipContext(eye, rayEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player));
+        if (hit.getType() != HitResult.Type.BLOCK) return false;
+
+        BlockPos pos = hit.getBlockPos().immutable();
+        if (!level.getBlockState(pos).is(Blocks.WATER) || !level.getFluidState(pos).isSource()) {
+            return false;
+        }
+
+        Set<BlockPos> tagged = currentTaggedWaterSources();
+        // If looking near an already-tagged water pool, untag it cleanly
+        BlockPos existing = findNearPos(tagged, pos, 2);
+        if (existing != null) {
+            tagged.remove(existing);
+            SleekSessionStore.saveCurrentWorld();
+            mc.gui.hud.setOverlayMessage(Component.literal("§e[Sleek] Water source untagged"), false);
+            return true;
+        }
+
+        tagged.add(pos);
+        SleekSessionStore.saveCurrentWorld();
+        boolean infinite = isInfiniteWaterSource(level, pos);
+        mc.gui.hud.setOverlayMessage(
+                Component.literal(infinite
+                        ? "§b[Sleek] Infinite water source tagged!"
+                        : "§e[Sleek] Water source tagged (2x2 recommended for infinite refill)"),
+                false
+        );
+        return true;
+    }
+
+    private static boolean isNearAnyPos(Set<BlockPos> set, BlockPos target, int maxDist) {
+        return findNearPos(set, target, maxDist) != null;
+    }
+
+    private static BlockPos findNearPos(Set<BlockPos> set, BlockPos target, int maxDist) {
+        int maxSq = maxDist * maxDist;
+        for (BlockPos p : set) {
+            if (p.distSqr(target) <= maxSq) return p;
+        }
+        return null;
+    }
+
+    private static boolean isInfiniteWaterSource(ClientLevel level, BlockPos p) {
+        if (BlueprintManager.isOccupiedByBlueprint(p)) return false;
+        if (!level.getBlockState(p).is(Blocks.WATER) || !level.getFluidState(p).isSource()) return false;
+        if (!level.getBlockState(p.above()).isAir()) return false;
+        BlockState below = level.getBlockState(p.below());
+        if (below.canBeReplaced() && !level.getFluidState(p.below()).isSource()) return false;
+        int adjSources = 0;
+        for (Direction d : Direction.Plane.HORIZONTAL) {
+            BlockPos nb = p.relative(d);
+            if (!BlueprintManager.isOccupiedByBlueprint(nb)
+                    && level.getBlockState(nb).is(Blocks.WATER)
+                    && level.getFluidState(nb).isSource()) {
+                adjSources++;
+            }
+        }
+        return adjSources >= 2;
+    }
+
+    // ---------------- Supply Chest Tagging API ----------------
+
+    public static boolean isTaggedChestBlock(ClientLevel level, BlockPos pos) {
+        if (level == null || pos == null) return false;
+        Set<BlockPos> set = taggedChestsByDim.get(level.dimension());
+        if (set == null || set.isEmpty()) return false;
+        BlockState st = level.getBlockState(pos);
+        return isSupplyContainer(st) && set.contains(canonicalChestPos(level, pos, st));
+    }
+
+    public static boolean isHotbarSwapOnCooldown(Item item) {
+        return item != null && localTick < bagSwapCooldownUntil.getOrDefault(item, 0L);
+    }
+
+    public static boolean hasAnyActiveLayerShortage(LocalPlayer player, ClientLevel level, int minScaffNeeded) {
+        if (player == null || level == null) return false;
+        Inventory inv = player.getInventory();
+        for (Item item : BlueprintManager.getActiveLayerItems(player, level)) {
+            if (item == Items.WATER_BUCKET) {
+                if (!hasSpendableWaterBucket(player, level)) return true;
+            } else if (!hasItemInInventory(inv, item)) {
+                return true;
+            }
+        }
+        return SleekConfig.get().useBambooScaffolding
+                && minScaffNeeded > 0
+                && countItemInInventory(inv, Items.SCAFFOLDING) < minScaffNeeded;
+    }
+
+    /**
+     * True when the lowest pending blueprint layer lacks an item (or spendable water) AND
+     * at least one reachable/unblocked supply chest is either unchecked or known to hold it.
+     */
+    public static boolean hasActionableActiveLayerRestock(LocalPlayer player, ClientLevel level) {
+        if (player == null || level == null || !SleekConfig.get().autoRestockChests) return false;
+        Set<BlockPos> tagged = currentTaggedChests();
+        if (tagged.isEmpty()) return false;
+
+        Inventory inv = player.getInventory();
+        Set<Item> missingActive = new HashSet<>();
+        for (Item item : BlueprintManager.getActiveLayerItems(player, level)) {
+            if (item == Items.WATER_BUCKET) {
+                if (!hasSpendableWaterBucket(player, level)) {
+                    missingActive.add(Items.WATER_BUCKET);
+                    missingActive.add(Items.BUCKET);
+                }
+            } else if (!hasItemInInventory(inv, item)) {
+                missingActive.add(item);
+            }
+        }
+        if (missingActive.isEmpty()) return false;
+
+        Map<BlockPos, Map<Item, Integer>> mem = currentChestMemory();
+        for (BlockPos chestPos : tagged) {
+            if (localTick < badChestUntilTick.getOrDefault(chestPos, 0L)) continue;
+            if (level.isLoaded(chestPos)
+                    && (!isSupplyContainer(level.getBlockState(chestPos)) || isContainerInteractBlocked(level, chestPos))) {
+                continue;
+            }
+            Map<Item, Integer> contents = mem.get(chestPos);
+            if (contents == null) return true;
+            for (Item item : missingActive) {
+                if (contents.getOrDefault(item, 0) > 0) return true;
+            }
+        }
+        return false;
+    }
+
+    public static Set<BlockPos> getTaggedChests() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) return Collections.emptySet();
+        Set<BlockPos> set = taggedChestsByDim.get(mc.level.dimension());
+        return set == null ? Collections.emptySet() : Collections.unmodifiableSet(set);
+    }
+
+    public static int getTaggedCount() {
+        return getTaggedChests().size();
+    }
+
+    public static boolean wasRestockBlockedByFullBag() {
+        return lastRestockBlockedByFullBag;
+    }
+
+    public static void clearTaggedChests() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null) {
+            clearAllDimensions();
+            return;
+        }
+        ResourceKey<Level> dim = mc.level.dimension();
+        taggedChestsByDim.remove(dim);
+        chestMemoryByDim.remove(dim);
+        checkedThisTrip.clear();
+        withdrawnItemsThisTrip.clear();
+        depositedItemsThisTrip.clear();
+        badChestUntilTick.clear();
+        chestMemorySavedAtTick.clear();
+        lootBlockedDepositSlots.clear();
+        noExtraWaterChestRetryUntilTick = -400;
+        SleekSessionStore.saveCurrentWorld();
+    }
+
+    public static Map<ResourceKey<Level>, Set<BlockPos>> exportTaggedChestsByDim() {
+        return taggedChestsByDim;
+    }
+
+    public static Map<ResourceKey<Level>, Set<BlockPos>> exportTaggedWaterByDim() {
+        return taggedWaterSourcesByDim;
+    }
+
+    public static Map<ResourceKey<Level>, Map<BlockPos, Map<Item, Integer>>> exportChestMemoryByDim() {
+        return chestMemoryByDim;
+    }
+
+    public static void importSavedChestMemory(Map<ResourceKey<Level>, Map<BlockPos, Map<Item, Integer>>> savedMemory) {
+        if (savedMemory == null) return;
+        for (var dimEntry : savedMemory.entrySet()) {
+            Map<BlockPos, Map<Item, Integer>> dst = chestMemoryByDim.computeIfAbsent(dimEntry.getKey(), k -> new HashMap<>());
+            for (var chestEntry : dimEntry.getValue().entrySet()) {
+                dst.put(chestEntry.getKey().immutable(), new HashMap<>(chestEntry.getValue()));
+                chestMemorySavedAtTick.put(chestEntry.getKey().immutable(), localTick);
+            }
+        }
+    }
+
+    public static boolean isWaterRefillOnCooldown() {
+        return localTick - lastWaterRefillAttemptTick < 25;
+    }
+
+    public static void importSavedTags(Map<ResourceKey<Level>, Set<BlockPos>> savedChests,
+                                       Map<ResourceKey<Level>, Set<BlockPos>> savedWater) {
+        if (savedChests != null) {
+            for (var e : savedChests.entrySet()) {
+                taggedChestsByDim.computeIfAbsent(e.getKey(), k -> new LinkedHashSet<>()).addAll(e.getValue());
+            }
+        }
+        if (savedWater != null) {
+            for (var e : savedWater.entrySet()) {
+                taggedWaterSourcesByDim.computeIfAbsent(e.getKey(), k -> new LinkedHashSet<>()).addAll(e.getValue());
+            }
+        }
+    }
+
+    public static void clearAllDimensions() {
+        taggedChestsByDim.clear();
+        chestMemoryByDim.clear();
+        taggedWaterSourcesByDim.clear();
+        checkedThisTrip.clear();
+        withdrawnItemsThisTrip.clear();
+        depositedItemsThisTrip.clear();
+        badChestUntilTick.clear();
+        chestMemorySavedAtTick.clear();
+        lootBlockedDepositSlots.clear();
+        noExtraWaterChestRetryUntilTick = -400;
+        stop(Minecraft.getInstance());
+    }
+
+    public static int scanNearbyChests(int radius) {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc.level;
+        LocalPlayer player = mc.player;
+        if (level == null || player == null) return 0;
+
+        Set<BlockPos> taggedChests = currentTaggedChests();
+        Map<BlockPos, Map<Item, Integer>> chestMemory = currentChestMemory();
+        BlockPos center = player.blockPosition();
+        int added = 0;
+
+        for (int dy = -8; dy <= 8; dy++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    if (dx * dx + dz * dz > radius * radius) continue;
+                    BlockPos p = center.offset(dx, dy, dz);
+                    if (BlueprintManager.isOccupiedByBlueprint(p)) continue;
+                    BlockState st = level.getBlockState(p);
+                    if (!isSupplyContainer(st)) continue;
+
+                    BlockPos partner = getDoubleChestPartner(level, p);
+                    if (partner != null && BlueprintManager.isOccupiedByBlueprint(partner)) continue;
+
+                    BlockPos canonical = canonicalChestPos(level, p, st).immutable();
+                    if (partner != null) {
+                        BlockPos alias = canonical.equals(p) ? partner : p;
+                        taggedChests.remove(alias);
+                        chestMemory.remove(alias);
+                        badChestUntilTick.remove(alias);
+                    }
+                    if (taggedChests.add(canonical)) {
+                        added++;
+                    }
+                }
+            }
+        }
+        mc.gui.hud.setOverlayMessage(
+                Component.literal("§b[Sleek] " + taggedChests.size() + " supply chest(s) tagged (+" + added + " new)"),
+                false
+        );
+        SleekSessionStore.saveCurrentWorld();
+        return added;
+    }
+
+    public static boolean toggleLookedAtChest() {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc.level;
+        LocalPlayer player = mc.player;
+        if (level == null || player == null) return false;
+
+        BlockPos pos = null;
+        if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
+            pos = bhr.getBlockPos();
+        }
+        if (pos == null || !isSupplyContainer(level.getBlockState(pos))) {
+            // Passthrough for ItemFrames / entities mounted in front of chest faces
+            Vec3 eye = player.getEyePosition();
+            Vec3 rayEnd = eye.add(player.getViewVector(1.0f).scale(5.5));
+            BlockHitResult clip = level.clip(new ClipContext(eye, rayEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+            if (clip.getType() == HitResult.Type.BLOCK) {
+                pos = clip.getBlockPos();
+            }
+        }
+        if (pos == null) return false;
+        BlockState st = level.getBlockState(pos);
+        if (!isSupplyContainer(st)) return false;
+
+        Set<BlockPos> taggedChests = currentTaggedChests();
+        Map<BlockPos, Map<Item, Integer>> chestMemory = currentChestMemory();
+        BlockPos canonical = canonicalChestPos(level, pos, st).immutable();
+        BlockPos partner = getDoubleChestPartner(level, pos);
+        BlockPos alias = partner != null ? (canonical.equals(pos) ? partner : pos) : null;
+        boolean added;
+        if (taggedChests.contains(canonical) || (alias != null && taggedChests.contains(alias))) {
+            taggedChests.remove(canonical);
+            chestMemory.remove(canonical);
+            badChestUntilTick.remove(canonical);
+            if (alias != null) {
+                taggedChests.remove(alias);
+                chestMemory.remove(alias);
+                badChestUntilTick.remove(alias);
+            }
+            added = false;
+        } else {
+            if (alias != null) {
+                taggedChests.remove(alias);
+                chestMemory.remove(alias);
+            }
+            taggedChests.add(canonical);
+            badChestUntilTick.remove(canonical);
+            added = true;
+        }
+        mc.gui.hud.setOverlayMessage(
+                Component.literal(added ? "§a[Sleek] Supply chest tagged!" : "§e[Sleek] Supply chest untagged"),
+                false
+        );
+        SleekSessionStore.saveCurrentWorld();
+        return true;
+    }
+
+    // ---------------- State & Stationary Inventory API ----------------
+
+    public static boolean isBusy() {
+        return phase != Phase.IDLE;
+    }
+
+    public static String getStatusText() {
+        return switch (phase) {
+            case SORTING_HOTBAR -> "SORTING HOTBAR";
+            case EATING -> "EATING FOOD";
+            case WALK_TO_CHEST -> "WALK TO CHEST";
+            case OPEN_CHEST -> "OPENING CHEST";
+            case LOOT_CHEST, CLOSE_CHEST -> "RESTOCKING";
+            case WALK_TO_WATER -> "WALK TO WATER";
+            case SCOOP_REFILL_WATER -> "REFILLING BUCKET";
+            case IDLE -> "IDLE";
+        };
+    }
+
+    public static boolean consumeChestTamperingAlert() {
+        if (!chestTamperingDetected) return false;
+        chestTamperingDetected = false;
+        return true;
+    }
+
+    public static void stop(Minecraft mc) {
+        if (phase == Phase.EATING && mc != null && mc.options != null) {
+            mc.options.keyUse.setDown(false);
+        }
+        if (mc != null && mc.player != null
+                && (mc.player.containerMenu != mc.player.inventoryMenu || mc.gui.screen() instanceof InventoryScreen)) {
+            mc.player.closeContainer();
+        }
+        phase = Phase.IDLE;
+        targetChest = null;
+        standSpot = null;
+        cursorSwapPlayerMenuSlot = -1;
+        cursorSwapChestMenuSlot = -1;
+        chestOpenAttemptIndex = 0;
+        lootNoChangeTicks = 0;
+        lootPrevFingerprint = 0L;
+        phaseTicks = 0;
+        actionCooldown = 0;
+        chestMisclickDoneThisTrip = false;
+        lastClickedMenuSlot = -1;
+        sortAbortedCheck = false;
+        pendingPickupAll = false;
+        pickupAllSlot = -1;
+        tidyBagFromSlot = -1;
+        tidyBagToSlot = -1;
+        tidyStage = 0;
+        useManualPickupSwap = false;
+        dragSlipEmptySlot = -1;
+        settleTicks = 0;
+        aimStarted = false;
+        pendingSwapBagSlot = -1;
+        pendingSwapHotbarSlot = -1;
+        sortStage = 0;
+        mergeStage = 0;
+        expectedSwappedInItem = null;
+        displacedBySwapItem = null;
+        eatingSlot = -1;
+        eatingLookAwayStarted = false;
+        eatingLookAwayTicks = 0;
+        targetWaterSource = null;
+        refillBucketSlot = -1;
+        HumanNavigator.stop(mc);
+        HumanLookController.clear();
+    }
+
+    public static boolean hasItemInInventory(Inventory inv, Item item) {
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && st.is(item)) return true;
+        }
+        return false;
+    }
+
+    public static int countItemInInventory(Inventory inv, Item item) {
+        int total = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && st.is(item)) total += st.getCount();
+        }
+        return total;
+    }
+
+    private static boolean canChestsSupplyExtraWater(ClientLevel level) {
+        if (level == null || !SleekConfig.get().autoRestockChests) return false;
+        Set<BlockPos> tagged = currentTaggedChests();
+        if (tagged.isEmpty() || localTick < noExtraWaterChestRetryUntilTick) return false;
+        Map<BlockPos, Map<Item, Integer>> mem = currentChestMemory();
+        for (BlockPos pos : tagged) {
+            if (localTick < badChestUntilTick.getOrDefault(pos, 0L)) continue;
+            Map<Item, Integer> contents = mem.get(pos);
+            if (contents == null) return true;
+            if (contents.getOrDefault(Items.WATER_BUCKET, 0) > 0) return true;
+            if (contents.getOrDefault(Items.BUCKET, 0) > 0) return true;
+        }
+        return false;
+    }
+
+    /**
+     * When Water Bucket Clutch is enabled in Survival, reserves 1 filled Water Bucket strictly for
+     * emergency fall clutching so building/waterlogging never consumes your last clutch bucket
+     * (unless only 1 bucket exists and no refillable empty bucket or chest reserve can be obtained).
+     */
+    public static int getReservedClutchWaterBuckets(LocalPlayer player, ClientLevel level) {
+        if (player == null || level == null) return 0;
+        if (!SleekConfig.get().waterBucketClutch) return 0;
+        if (player.getAbilities().invulnerable || level.dimension().equals(Level.NETHER)) return 0;
+        Inventory inv = player.getInventory();
+        int filled = countItemInInventory(inv, Items.WATER_BUCKET);
+        if (filled == 1 && BlueprintManager.hasRemainingWaterWork(level)) {
+            if (!hasItemInInventory(inv, Items.BUCKET) && !canChestsSupplyExtraWater(level)) {
+                return 0;
+            }
+        }
+        return 1;
+    }
+
+    public static boolean hasSpendableWaterBucket(LocalPlayer player, ClientLevel level) {
+        if (player == null || level == null) return false;
+        int filled = countItemInInventory(player.getInventory(), Items.WATER_BUCKET);
+        return filled > getReservedClutchWaterBuckets(player, level);
+    }
+
+    private static int countHotbarItem(Inventory inv, Item item) {
+        int count = 0;
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && st.is(item)) count++;
+        }
+        return count;
+    }
+
+    /**
+     * Picks a hotbar Water Bucket to pour while leaving the first hotbar Water Bucket slot untouched
+     * for clutching when 2+ filled Water Buckets are on the hotbar (or triggers a 2nd-bucket bag swap
+     * when a spare filled bucket sits in the main inventory).
+     */
+    public static int findSpendableHotbarWaterBucket(Inventory inv, boolean reserveClutchSlot) {
+        int first = -1;
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && st.is(Items.WATER_BUCKET)) {
+                if (first < 0) {
+                    first = i;
+                    if (!reserveClutchSlot) return i;
+                } else {
+                    return i; // Prefer spending the 2nd hotbar water bucket so the 1st stays in the clutch slot!
+                }
+            }
+        }
+        if (first >= 0 && reserveClutchSlot
+                && findMainBagItem(inv, Items.WATER_BUCKET) >= 9
+                && !isHotbarSwapOnCooldown(Items.WATER_BUCKET)
+                && pickSafeHotbarSlot(inv, false, Items.WATER_BUCKET) >= 0) {
+            return -1;
+        }
+        return first;
+    }
+
+    public static int findHotbarItem(Inventory inv, Item item) {
+        int selected = inv.getSelectedSlot();
+        ItemStack held = inv.getItem(selected);
+        if (!held.isEmpty() && held.is(item)) return selected;
+
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && st.is(item)) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * Stops the player completely still, waits a realistic human inventory pause,
+     * swaps the exact needed item from main bag -> hotbar, then holds a short beat before resuming.
+     */
+    public static boolean hasEmptyHotbarSlot(Inventory inv) {
+        for (int i = 0; i < 9; i++) {
+            if (inv.getItem(i).isEmpty()) return true;
+        }
+        return false;
+    }
+
+    public static boolean tryStartBagSwap(Minecraft mc, Item item) {
+        if (phase != Phase.IDLE) return false;
+        LocalPlayer player = mc.player;
+        if (player == null || mc.gameMode == null || player.containerMenu != player.inventoryMenu) return false;
+
+        Inventory inv = player.getInventory();
+        if (!hasEmptyHotbarSlot(inv) && localTick < bagSwapCooldownUntil.getOrDefault(item, 0L)) return false;
+        boolean swapSecondWater = item == Items.WATER_BUCKET
+                && mc.level != null
+                && getReservedClutchWaterBuckets(player, mc.level) > 0
+                && countHotbarItem(inv, Items.WATER_BUCKET) == 1
+                && findMainBagItem(inv, Items.WATER_BUCKET) >= 9;
+        if (findHotbarItem(inv, item) >= 0 && !swapSecondWater) return false;
+
+        int bagSlot = (item == Items.BUCKET) ? findScoopableMainBagBucketSlot(inv) : findMainBagItem(inv, item);
+        if (bagSlot < 9) return false;
+
+        int targetHotbar = pickSafeHotbarSlot(inv, item == Items.SCAFFOLDING, item);
+        if (targetHotbar < 0) return false;
+        if (swapSecondWater && inv.getItem(targetHotbar).is(Items.WATER_BUCKET)) return false;
+
+        // Come to a complete standstill before touching inventory!
+        HumanNavigator.stop(mc);
+        HumanLookController.clear();
+
+        ItemStack displaced = inv.getItem(targetHotbar);
+        expectedSwappedInItem = item;
+        displacedBySwapItem = displaced.isEmpty() ? null : displaced.getItem();
+        pendingSwapBagSlot = bagSlot;
+        pendingSwapHotbarSlot = targetHotbar;
+        sortStage = 0;
+        phase = Phase.SORTING_HOTBAR;
+        phaseTicks = 0;
+        actionCooldown = 2 + RNG.nextInt(3); // Brief stop beat before hitting E to open inventory
+        return true;
+    }
+
+    /**
+     * Ensures the hotbar holds enough Bamboo Scaffolding (pulling a larger stack from the main bag
+     * into the existing scaffolding slot or a safe hotbar slot when the hotbar stack runs low).
+     */
+    public static boolean tryStartScaffoldingRefill(Minecraft mc, int minDesired) {
+        if (phase != Phase.IDLE) return false;
+        if (localTick < bagSwapCooldownUntil.getOrDefault(Items.SCAFFOLDING, 0L)) return false;
+        LocalPlayer player = mc.player;
+        if (player == null || mc.gameMode == null || player.containerMenu != player.inventoryMenu) return false;
+
+        Inventory inv = player.getInventory();
+        int hotbarTotal = 0;
+        int smallestHotbarSlot = -1;
+        int smallestHotbarCount = Integer.MAX_VALUE;
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && st.is(Items.SCAFFOLDING)) {
+                hotbarTotal += st.getCount();
+                if (st.getCount() < smallestHotbarCount) {
+                    smallestHotbarCount = st.getCount();
+                    smallestHotbarSlot = i;
+                }
+            }
+        }
+        if (hotbarTotal >= minDesired) return false;
+
+        int bestBagSlot = -1;
+        int bestBagCount = 0;
+        for (int i = 9; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && st.is(Items.SCAFFOLDING) && st.getCount() > bestBagCount) {
+                bestBagCount = st.getCount();
+                bestBagSlot = i;
+            }
+        }
+        if (bestBagSlot < 9) return false;
+
+        int targetHotbar;
+        if (smallestHotbarSlot >= 0 && (bestBagCount > smallestHotbarCount
+                || (smallestHotbarCount < 64 && bestBagCount + smallestHotbarCount <= 64))) {
+            targetHotbar = smallestHotbarSlot;
+        } else if (smallestHotbarSlot < 0) {
+            targetHotbar = pickSafeHotbarSlot(inv, true, Items.SCAFFOLDING);
+        } else {
+            // Pull a 2nd scaffolding stack ONLY into an empty or unused slot so we never ping-pong active build blocks!
+            targetHotbar = pickEmptyOrUnusedHotbarSlot(inv, mc.level, player);
+        }
+        if (targetHotbar < 0) return false;
+
+        HumanNavigator.stop(mc);
+        HumanLookController.clear();
+
+        ItemStack displaced = inv.getItem(targetHotbar);
+        expectedSwappedInItem = Items.SCAFFOLDING;
+        displacedBySwapItem = displaced.isEmpty() ? null : displaced.getItem();
+        pendingSwapBagSlot = bestBagSlot;
+        pendingSwapHotbarSlot = targetHotbar;
+        sortStage = 0;
+        phase = Phase.SORTING_HOTBAR;
+        phaseTicks = 0;
+        actionCooldown = 2 + RNG.nextInt(3);
+        return true;
+    }
+
+    public static boolean tryStartAutoEat(Minecraft mc) {
+        return tryStartAutoEat(mc, true);
+    }
+
+    public static boolean tryStartAutoEat(Minecraft mc, boolean allowChestRestock) {
+        if (phase != Phase.IDLE || !SleekConfig.get().autoEat) return false;
+        LocalPlayer player = mc.player;
+        if (player == null || player.getAbilities().invulnerable) return false;
+
+        int food = player.getFoodData().getFoodLevel();
+        boolean harshEnv = mc.level != null && (mc.level.dimension().equals(Level.NETHER)
+                || mc.level.getDifficulty() == net.minecraft.world.Difficulty.HARD);
+        int foodThreshold = harshEnv ? 17 : 15;
+        boolean lowFood = food <= foodThreshold || (food <= 17 && player.getHealth() < player.getMaxHealth() - 1.5f);
+        if (!lowFood) return false;
+
+        Inventory inv = player.getInventory();
+        int hotbarFood = findHotbarFood(inv);
+        if (hotbarFood < 0) {
+            // If food is in main bag, stop completely still and pull it to hotbar first!
+            Item bagFoodItem = findMainBagFoodItem(inv);
+            if (bagFoodItem != null) {
+                return tryStartBagSwap(mc, bagFoodItem);
+            }
+            // Out of food completely -> only walk to supply chests if caller says we're safely on ground
+            return allowChestRestock && tryStartRestock(mc);
+        }
+
+        previousSlotBeforeEat = inv.getSelectedSlot();
+        eatingSlot = hotbarFood;
+        eatingLookAwayStarted = false;
+        eatingLookAwayTicks = 0;
+        HumanHotbarController.stepTowardSlot(player, hotbarFood);
+        actionCooldown = 2 + RNG.nextInt(3);
+        HumanNavigator.stop(mc);
+        HumanLookController.clear();
+        phase = Phase.EATING;
+        phaseTicks = 0;
+        return true;
+    }
+
+    /**
+     * True when the player is hungry, has zero safe food in their entire inventory,
+     * and has tagged chests available to restock food from (used to safely descend scaffolding first).
+     */
+    public static boolean needsFoodFromChest(Minecraft mc) {
+        if (phase != Phase.IDLE || !SleekConfig.get().autoEat || !SleekConfig.get().autoRestockChests) return false;
+        if (currentTaggedChests().isEmpty()) return false;
+        LocalPlayer player = mc.player;
+        if (player == null || player.getAbilities().invulnerable) return false;
+
+        int food = player.getFoodData().getFoodLevel();
+        boolean lowFood = food <= 15 || (food <= 17 && player.getHealth() < player.getMaxHealth() - 1.5f);
+        if (!lowFood) return false;
+
+        Inventory inv = player.getInventory();
+        return findHotbarFood(inv) < 0 && findMainBagFoodItem(inv) == null;
+    }
+
+    /**
+     * When holding an empty Bucket and the blueprint still needs water/waterlogging:
+     * 1. First checks ALL tagged water sources (works at ANY distance via native long-range A*!).
+     * 2. Falls back to scanning nearby (22b) for a regenerating infinite water source and auto-tags it
+     *    so Sleek remembers its location forever even as you build far away!
+     */
+    private static int findScoopableHotbarBucketSlot(Inventory inv) {
+        int emptyBag = countEmptyBagSlots(inv);
+        int stacked = -1;
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && st.is(Items.BUCKET)) {
+                if (st.getCount() == 1) return i;
+                if (stacked < 0 && emptyBag >= 1) stacked = i;
+            }
+        }
+        return stacked;
+    }
+
+    private static int findScoopableMainBagBucketSlot(Inventory inv) {
+        int emptyBag = countEmptyBagSlots(inv);
+        int stacked = -1;
+        for (int i = 9; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && st.is(Items.BUCKET)) {
+                if (st.getCount() == 1) return i;
+                if (stacked < 0 && emptyBag >= 1) stacked = i;
+            }
+        }
+        return stacked;
+    }
+
+    public static boolean tryStartWaterRefill(Minecraft mc) {
+        if (phase != Phase.IDLE) return false;
+        if (localTick - lastWaterRefillAttemptTick < 25) return false;
+
+        LocalPlayer player = mc.player;
+        ClientLevel level = mc.level;
+        if (player == null || level == null || level.dimension().equals(Level.NETHER)) return false;
+
+        Inventory inv = player.getInventory();
+        int emptySlot = findScoopableHotbarBucketSlot(inv);
+        if (emptySlot < 0) {
+            if (findScoopableMainBagBucketSlot(inv) >= 9) {
+                return tryStartBagSwap(mc, Items.BUCKET);
+            }
+            return false;
+        }
+
+        lastWaterRefillAttemptTick = localTick;
+        BlockPos[] poolAndStand = findBestTaggedWaterSource(level, player);
+        if (poolAndStand == null) {
+            poolAndStand = findNearbyInfiniteWaterSource(level, player);
+            if (poolAndStand != null) {
+                // Auto-remember & persist this infinite water pool across relogs!
+                Set<BlockPos> tagged = currentTaggedWaterSources();
+                if (!isNearAnyPos(tagged, poolAndStand[0], 4)) {
+                    tagged.add(poolAndStand[0].immutable());
+                    SleekSessionStore.saveCurrentWorld();
+                }
+            }
+        }
+        if (poolAndStand == null) return false;
+
+        targetWaterSource = poolAndStand[0];
+        standSpot = poolAndStand[1];
+        refillBucketSlot = emptySlot;
+        waterBucketsBeforeRefill = countItemInInventory(inv, Items.WATER_BUCKET);
+        BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
+        if (!standSpot.equals(feetNow)) {
+            if (!HumanNavigator.navigateTo(level, player, standSpot)) {
+                stop(mc);
+                return false;
+            }
+        }
+        phase = Phase.WALK_TO_WATER;
+        phaseTicks = 0;
+        aimStarted = false;
+        settleTicks = 0;
+        return true;
+    }
+
+    public static boolean tryStartRestock(Minecraft mc) {
+        if (phase != Phase.IDLE || !SleekConfig.get().autoRestockChests) return false;
+        if (currentTaggedChests().isEmpty()) return false;
+        if (localTick - lastRestockAttemptTick < 80) return false;
+
+        LocalPlayer player = mc.player;
+        ClientLevel level = mc.level;
+        if (player == null || level == null) return false;
+        BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
+        if (lastRestockNoPathPos != null && feetNow.distSqr(lastRestockNoPathPos) <= 2 && localTick - lastRestockNoPathTick < 80) {
+            return false;
+        }
+
+        checkedThisTrip.clear();
+        withdrawnItemsThisTrip.clear();
+        depositedItemsThisTrip.clear();
+        lootBlockedDepositSlots.clear();
+        MaterialTracker.invalidateCache();
+        Map<Item, Integer> shoppingList = buildShoppingList(player, false);
+        boolean wantsFood = needsFoodRestock(player);
+        if (shoppingList.isEmpty() && !wantsFood) {
+            lastRestockBlockedByFullBag = false;
+            return false;
+        }
+        Inventory inv = player.getInventory();
+        boolean hasRoomOrSwap = countEmptyBagSlots(inv) >= 1
+                || canTopUpAnyItem(inv, shoppingList, wantsFood)
+                || canSwapForAnyNeeded(inv, level, player, shoppingList, wantsFood);
+        if (!hasRoomOrSwap) {
+            lastRestockBlockedByFullBag = true;
+            lastRestockAttemptTick = localTick;
+            return false;
+        }
+        lastRestockBlockedByFullBag = false;
+
+        if (pickNextChestAndWalk(level, player, shoppingList, wantsFood)) {
+            lastRestockAttemptTick = localTick;
+            lastRestockNoPathPos = null;
+            return true;
+        }
+        if (shoppingList.getOrDefault(Items.WATER_BUCKET, 0) > 0
+                && countItemInInventory(inv, Items.WATER_BUCKET) <= 1) {
+            noExtraWaterChestRetryUntilTick = localTick + 240;
+        }
+        lastRestockAttemptTick = localTick;
+        lastRestockNoPathTick = localTick;
+        lastRestockNoPathPos = feetNow.immutable();
+        return false;
+    }
+
+    // ---------------- Main Tick Loop ----------------
+
+    public static void tickClock() {
+        localTick++;
+    }
+
+    public static void tickPassiveMemory(Minecraft mc) {
+        if (mc == null || mc.player == null || mc.level == null) return;
+        LocalPlayer player = mc.player;
+        if (player.containerMenu != player.inventoryMenu) {
+            recordPassiveOpenChestIfNearby(mc, player);
+            return;
+        }
+        if (passiveChestMemoryDirty) {
+            passiveChestMemoryDirty = false;
+            SleekSessionStore.saveCurrentWorld();
+        }
+        passiveMenuContainerId = -1;
+        passiveOpenChestPos = null;
+    }
+
+    public static void tick(Minecraft mc) {
+        LocalPlayer player = mc.player;
+        ClientLevel level = mc.level;
+        if (player == null || level == null || mc.gameMode == null) return;
+
+        if (phase == Phase.IDLE) {
+            tickPassiveMemory(mc);
+            return;
+        }
+
+        if (phase == Phase.IDLE) return;
+
+        // Guarantee ZERO movement keys while sorting hotbar!
+        if (phase == Phase.SORTING_HOTBAR) {
+            tickSortingHotbar(mc, player);
+            return;
+        }
+
+        phaseTicks++;
+        if (actionCooldown > 0) {
+            actionCooldown--;
+            return;
+        }
+
+        switch (phase) {
+            case EATING -> tickEating(mc, player);
+            case WALK_TO_CHEST -> tickWalkToChest(mc, player);
+            case OPEN_CHEST -> tickOpenChest(mc, player, level);
+            case LOOT_CHEST -> tickLootChest(mc, player, level);
+            case CLOSE_CHEST -> tickCloseChest(mc, player, level);
+            case WALK_TO_WATER -> tickWalkToWater(mc, player);
+            case SCOOP_REFILL_WATER -> tickScoopRefillWater(mc, player, level);
+            default -> {}
+        }
+    }
+
+    /**
+     * Stands 100% still (zero WASD, zero jumping, zero head rotation) and performs an authentic
+     * vanilla inventory swap: open InventoryScreen -> pause -> ContainerInput.SWAP -> pause ->
+     * player.closeContainer() (sends ServerboundContainerClosePacket(0)) -> pause -> select slot.
+     */
+    private static void tickSortingHotbar(Minecraft mc, LocalPlayer player) {
+        HumanNavigator.releaseAllKeys(mc);
+        phaseTicks++;
+        if (phaseTicks > 120) {
+            if (expectedSwappedInItem != null) {
+                bagSwapCooldownUntil.put(expectedSwappedInItem, localTick + 60);
+            }
+            // Never batch PICKUP + ContainerClose in the same tick: route cleanly through stage 2!
+            if (player.containerMenu == player.inventoryMenu && !player.containerMenu.getCarried().isEmpty() && phaseTicks <= 135) {
+                sortStage = 2;
+                actionCooldown = 0;
+            } else {
+                if (player.containerMenu == player.inventoryMenu && mc.gui.screen() instanceof InventoryScreen) {
+                    player.closeContainer();
+                }
+                stop(mc);
+                return;
+            }
+        }
+
+        // Strict zero-drift guard before opening InventoryScreen or sending containerId=0 clicks
+        // (allows standing firmly grounded in shallow wading water, blocks airborne/drifting swaps)
+        Vec3 vel = player.getDeltaMovement();
+        boolean driftingOrUnstable = !player.onGround()
+                || (vel.x * vel.x + vel.z * vel.z) > 4.0e-4;
+        if (sortStage == 0 && driftingOrUnstable) {
+            if (phaseTicks > 40) {
+                if (expectedSwappedInItem != null) {
+                    bagSwapCooldownUntil.put(expectedSwappedInItem, localTick + 40);
+                }
+                stop(mc);
+            }
+            return;
+        }
+        if ((sortStage == 1 || sortStage == 4) && !player.hasInfiniteMaterials() && driftingOrUnstable) {
+            if (phaseTicks > 65) {
+                if (player.containerMenu == player.inventoryMenu && mc.gui.screen() instanceof InventoryScreen) {
+                    player.closeContainer();
+                }
+                stop(mc);
+            }
+            return;
+        }
+
+        if (actionCooldown > 0) {
+            actionCooldown--;
+            return;
+        }
+
+        switch (sortStage) {
+            case 0 -> {
+                HumanLookController.resetAll();
+                if (!player.hasInfiniteMaterials()) {
+                    if (player.containerMenu != player.inventoryMenu) {
+                        stop(mc);
+                        return;
+                    }
+                    if (mc.gui.screen() == null) {
+                        mc.gui.setScreen(new InventoryScreen(player));
+                    }
+                }
+                lastClickedMenuSlot = -1;
+                tidyBagFromSlot = -1;
+                tidyBagToSlot = -1;
+                tidyStage = 0;
+                useManualPickupSwap = !player.hasInfiniteMaterials() && RNG.nextFloat() < SESSION_DRAG_SWAP_PROB;
+                dragSlipEmptySlot = -1;
+                sortWasIntentionalAbort = false;
+                sortAbortedCheck = SleekConfig.get().microMistakes && !player.hasInfiniteMaterials() && RNG.nextFloat() < 0.08f;
+                if (useManualPickupSwap && !sortAbortedCheck && SleekConfig.get().microMistakes && RNG.nextFloat() < 0.08f) {
+                    Inventory invNow = player.getInventory();
+                    for (int offset : new int[]{1, -1, 9, -9}) {
+                        int cand = pendingSwapBagSlot + offset;
+                        if (cand >= 9 && cand < 36 && cand != pendingSwapBagSlot && invNow.getItem(cand).isEmpty()) {
+                            dragSlipEmptySlot = cand;
+                            break;
+                        }
+                    }
+                }
+                if (!sortAbortedCheck && !player.hasInfiniteMaterials() && RNG.nextFloat() < 0.22f) {
+                    findUnrelatedBagTidyPair(player.getInventory(), pendingSwapBagSlot);
+                }
+                sortStage = 1;
+                actionCooldown = fittsUiDelayTicks(player.inventoryMenu, Math.max(0, pendingSwapBagSlot), 0.24f);
+            }
+            case 1 -> {
+                if (sortAbortedCheck) {
+                    sortAbortedCheck = false;
+                    sortWasIntentionalAbort = true;
+                    sortStage = 2;
+                    actionCooldown = humanUiDelayTicks(8, 15, 0.35f, 16, 24); // Opened inventory, scanned, closed cleanly
+                    return;
+                }
+                if (pendingSwapBagSlot >= 9 && pendingSwapBagSlot < 36
+                        && pendingSwapHotbarSlot >= 0 && pendingSwapHotbarSlot < 9) {
+                    Inventory inv = player.getInventory();
+                    ItemStack fromBag = inv.getItem(pendingSwapBagSlot);
+                    ItemStack fromHotbar = inv.getItem(pendingSwapHotbarSlot);
+                    boolean mergeScaffolding = fromBag.is(Items.SCAFFOLDING)
+                            && fromHotbar.is(Items.SCAFFOLDING)
+                            && fromHotbar.getCount() < fromHotbar.getMaxStackSize();
+                    if (player.hasInfiniteMaterials()) {
+                        if (mergeScaffolding) {
+                            if (mergeStage == 0) {
+                                int total = fromBag.getCount() + fromHotbar.getCount();
+                                int putHotbar = Math.min(fromHotbar.getMaxStackSize(), total);
+                                ItemStack newHotbar = fromHotbar.copyWithCount(putHotbar);
+                                inv.setItem(pendingSwapHotbarSlot, newHotbar);
+                                mc.gameMode.handleCreativeModeItemAdd(newHotbar, 36 + pendingSwapHotbarSlot);
+                                mergeStage = 1;
+                                actionCooldown = humanUiDelayTicks(3, 6, 0.18f, 8, 13);
+                                return;
+                            } else {
+                                int total = fromBag.getCount() + fromHotbar.getCount();
+                                int putHotbar = Math.min(fromHotbar.getMaxStackSize(), total);
+                                int remBag = total - putHotbar;
+                                ItemStack newBag = remBag > 0 ? fromBag.copyWithCount(remBag) : ItemStack.EMPTY;
+                                inv.setItem(pendingSwapBagSlot, newBag);
+                                mc.gameMode.handleCreativeModeItemAdd(newBag, pendingSwapBagSlot);
+                                mergeStage = 0;
+                            }
+                        } else {
+                            if (mergeStage == 0) {
+                                ItemStack copyBag = fromBag.copy();
+                                inv.setItem(pendingSwapHotbarSlot, copyBag);
+                                inv.setItem(pendingSwapBagSlot, fromHotbar.copy());
+                                mc.gameMode.handleCreativeModeItemAdd(copyBag, 36 + pendingSwapHotbarSlot);
+                                mergeStage = 1;
+                                actionCooldown = humanUiDelayTicks(3, 6, 0.18f, 8, 13);
+                                return;
+                            } else {
+                                ItemStack bagStackNow = inv.getItem(pendingSwapBagSlot).copy();
+                                mc.gameMode.handleCreativeModeItemAdd(bagStackNow, pendingSwapBagSlot);
+                                mergeStage = 0;
+                            }
+                        }
+                    } else if (player.containerMenu == player.inventoryMenu) {
+                        if (mergeScaffolding) {
+                            if (mergeStage == 0) {
+                                if (!player.containerMenu.getCarried().isEmpty()) {
+                                    sortStage = 2;
+                                    actionCooldown = humanUiDelayTicks(3, 6, 0.15f, 8, 13);
+                                    return;
+                                }
+                                mc.gameMode.handleContainerInput(
+                                        player.inventoryMenu.containerId, pendingSwapBagSlot, 0, ContainerInput.PICKUP, player);
+                                mergeStage = 1;
+                                actionCooldown = fittsUiDelayTicks(player.inventoryMenu, 36 + pendingSwapHotbarSlot, 0.18f);
+                                return;
+                            } else if (mergeStage == 1) {
+                                mc.gameMode.handleContainerInput(
+                                        player.inventoryMenu.containerId, 36 + pendingSwapHotbarSlot, 0, ContainerInput.PICKUP, player);
+                                if (!player.containerMenu.getCarried().isEmpty()) {
+                                    mergeStage = 2;
+                                    actionCooldown = fittsUiDelayTicks(player.inventoryMenu, pendingSwapBagSlot, 0.18f);
+                                    return;
+                                }
+                                mergeStage = 0;
+                            } else {
+                                if (!player.containerMenu.getCarried().isEmpty()) {
+                                    mc.gameMode.handleContainerInput(
+                                            player.inventoryMenu.containerId, pendingSwapBagSlot, 0, ContainerInput.PICKUP, player);
+                                }
+                                mergeStage = 0;
+                            }
+                        } else if (useManualPickupSwap) {
+                            // Authentic mouse-drag swap (PICKUP bag -> PICKUP hotbar -> PICKUP displaced back),
+                            // occasionally including a harmless 1-slot drag slip & instant recovery!
+                            if (mergeStage == 0) {
+                                if (!player.containerMenu.getCarried().isEmpty()) {
+                                    sortStage = 2;
+                                    actionCooldown = humanUiDelayTicks(3, 6, 0.15f, 8, 13);
+                                    return;
+                                }
+                                mc.gameMode.handleContainerInput(
+                                        player.inventoryMenu.containerId, pendingSwapBagSlot, 0, ContainerInput.PICKUP, player);
+                                if (dragSlipEmptySlot >= 9 && dragSlipEmptySlot < 36
+                                        && player.getInventory().getItem(dragSlipEmptySlot).isEmpty()) {
+                                    mergeStage = 10; // Accidental drop into neighbor empty slot before correcting
+                                    actionCooldown = fittsUiDelayTicks(player.inventoryMenu, dragSlipEmptySlot, 0.15f);
+                                } else {
+                                    mergeStage = 1;
+                                    actionCooldown = fittsUiDelayTicks(player.inventoryMenu, 36 + pendingSwapHotbarSlot, 0.20f);
+                                }
+                                return;
+                            } else if (mergeStage == 10) {
+                                if (!player.containerMenu.getCarried().isEmpty()
+                                        && player.getInventory().getItem(dragSlipEmptySlot).isEmpty()) {
+                                    mc.gameMode.handleContainerInput(
+                                            player.inventoryMenu.containerId, dragSlipEmptySlot, 0, ContainerInput.PICKUP, player);
+                                    mergeStage = 11;
+                                    actionCooldown = humanUiDelayTicks(4, 8, 0.25f, 9, 13); // Notice wrong slot
+                                    return;
+                                }
+                                mergeStage = 1;
+                                actionCooldown = fittsUiDelayTicks(player.inventoryMenu, 36 + pendingSwapHotbarSlot, 0.18f);
+                                return;
+                            } else if (mergeStage == 11) {
+                                mc.gameMode.handleContainerInput(
+                                        player.inventoryMenu.containerId, dragSlipEmptySlot, 0, ContainerInput.PICKUP, player);
+                                dragSlipEmptySlot = -1;
+                                mergeStage = 1;
+                                actionCooldown = fittsUiDelayTicks(player.inventoryMenu, 36 + pendingSwapHotbarSlot, 0.20f);
+                                return;
+                            } else if (mergeStage == 1) {
+                                mc.gameMode.handleContainerInput(
+                                        player.inventoryMenu.containerId, 36 + pendingSwapHotbarSlot, 0, ContainerInput.PICKUP, player);
+                                if (!player.containerMenu.getCarried().isEmpty()) {
+                                    mergeStage = 2;
+                                    actionCooldown = fittsUiDelayTicks(player.inventoryMenu, pendingSwapBagSlot, 0.18f);
+                                    return;
+                                }
+                                mergeStage = 0;
+                            } else {
+                                if (!player.containerMenu.getCarried().isEmpty()) {
+                                    mc.gameMode.handleContainerInput(
+                                            player.inventoryMenu.containerId, pendingSwapBagSlot, 0, ContainerInput.PICKUP, player);
+                                }
+                                mergeStage = 0;
+                            }
+                        } else {
+                            swapBagToHotbar(mc, player, pendingSwapBagSlot, pendingSwapHotbarSlot);
+                        }
+                    }
+                }
+                mergeStage = 0;
+                if (tidyBagFromSlot >= 9 && tidyBagToSlot >= 9
+                        && player.containerMenu == player.inventoryMenu
+                        && player.containerMenu.getCarried().isEmpty()) {
+                    sortStage = 4;
+                    tidyStage = 0;
+                    actionCooldown = fittsUiDelayTicks(player.inventoryMenu, tidyBagFromSlot, 0.22f);
+                } else {
+                    sortStage = 2;
+                    // Natural pause/check inside inventory before closing (~18% longer visual glance)
+                    actionCooldown = humanUiDelayTicks(4, 8, 0.28f, 10, 19);
+                }
+            }
+            case 4 -> {
+                // Occasional organic unrelated stack merge in main bag while inventory is open
+                if (player.containerMenu == player.inventoryMenu) {
+                    if (tidyStage == 0) {
+                        if (!player.containerMenu.getCarried().isEmpty()
+                                || player.getInventory().getItem(tidyBagFromSlot).isEmpty()) {
+                            sortStage = 2;
+                            actionCooldown = humanUiDelayTicks(3, 6, 0.20f, 8, 14);
+                            return;
+                        }
+                        mc.gameMode.handleContainerInput(
+                                player.inventoryMenu.containerId, tidyBagFromSlot, 0, ContainerInput.PICKUP, player);
+                        tidyStage = 1;
+                        actionCooldown = fittsUiDelayTicks(player.inventoryMenu, tidyBagToSlot, 0.18f);
+                        return;
+                    } else if (tidyStage == 1) {
+                        mc.gameMode.handleContainerInput(
+                                player.inventoryMenu.containerId, tidyBagToSlot, 0, ContainerInput.PICKUP, player);
+                        if (!player.containerMenu.getCarried().isEmpty()) {
+                            tidyStage = 2;
+                            actionCooldown = fittsUiDelayTicks(player.inventoryMenu, tidyBagFromSlot, 0.16f);
+                            return;
+                        }
+                    } else if (!player.containerMenu.getCarried().isEmpty()) {
+                        mc.gameMode.handleContainerInput(
+                                player.inventoryMenu.containerId, tidyBagFromSlot, 0, ContainerInput.PICKUP, player);
+                    }
+                }
+                tidyBagFromSlot = -1;
+                tidyBagToSlot = -1;
+                tidyStage = 0;
+                sortStage = 2;
+                actionCooldown = humanUiDelayTicks(4, 8, 0.25f, 9, 17);
+            }
+            case 2 -> {
+                if (!player.hasInfiniteMaterials() && player.containerMenu == player.inventoryMenu
+                        && !player.containerMenu.getCarried().isEmpty()) {
+                    int putBack = (pendingSwapBagSlot >= 9 && pendingSwapBagSlot < 36
+                            && player.getInventory().getItem(pendingSwapBagSlot).isEmpty())
+                            ? pendingSwapBagSlot
+                            : findEmptyPlayerMenuSlot(player.inventoryMenu, player.getInventory(), player.containerMenu.getCarried());
+                    if (putBack >= 0) {
+                        mc.gameMode.handleContainerInput(player.inventoryMenu.containerId, putBack, 0, ContainerInput.PICKUP, player);
+                        actionCooldown = humanUiDelayTicks(2, 5, 0.10f, 6, 9);
+                        return;
+                    }
+                }
+                // Sends ServerboundContainerClosePacket(0) and closes InventoryScreen cleanly!
+                if (!player.hasInfiniteMaterials() || mc.gui.screen() != null) {
+                    player.closeContainer();
+                }
+                sortStage = 3;
+                actionCooldown = humanUiDelayTicks(3, 6, 0.22f, 8, 15); // Brief beat after closing inventory before selecting slot
+            }
+            default -> {
+                if (!sortWasIntentionalAbort && pendingSwapHotbarSlot >= 0 && pendingSwapHotbarSlot < 9) {
+                    if (player.getInventory().getSelectedSlot() != pendingSwapHotbarSlot && phaseTicks < 95) {
+                        if (!HumanHotbarController.stepTowardSlot(player, pendingSwapHotbarSlot)) {
+                            return;
+                        }
+                    } else if (player.getInventory().getSelectedSlot() != pendingSwapHotbarSlot) {
+                        player.getInventory().setSelectedSlot(pendingSwapHotbarSlot);
+                    }
+                    if (expectedSwappedInItem != null
+                            && !player.getInventory().getItem(pendingSwapHotbarSlot).is(expectedSwappedInItem)) {
+                        SleekClient.debugLog("[Sleek] Hotbar swap did not land {} in slot {} (got {})",
+                                expectedSwappedInItem, pendingSwapHotbarSlot,
+                                player.getInventory().getItem(pendingSwapHotbarSlot).getItem());
+                        bagSwapCooldownUntil.put(expectedSwappedInItem, localTick + 40);
+                    } else if (displacedBySwapItem != null && displacedBySwapItem != expectedSwappedInItem) {
+                        bagSwapCooldownUntil.put(displacedBySwapItem, localTick + 25);
+                    }
+                }
+                phase = Phase.IDLE;
+                pendingSwapBagSlot = -1;
+                pendingSwapHotbarSlot = -1;
+                sortStage = 0;
+                mergeStage = 0;
+                sortWasIntentionalAbort = false;
+                expectedSwappedInItem = null;
+                displacedBySwapItem = null;
+            }
+        }
+    }
+
+    private static void tickEating(Minecraft mc, LocalPlayer player) {
+        HumanNavigator.releaseAllKeys(mc);
+        if (eatingSlot < 0 || !isSafeFood(player.getInventory().getItem(eatingSlot))
+                || player.getFoodData().getFoodLevel() >= 19 || phaseTicks > 75) {
+            mc.options.keyUse.setDown(false);
+            HumanLookController.clear();
+            if (previousSlotBeforeEat >= 0 && previousSlotBeforeEat < 9
+                    && player.getInventory().getSelectedSlot() != previousSlotBeforeEat) {
+                if (!HumanHotbarController.stepTowardSlot(player, previousSlotBeforeEat)) return;
+            }
+            phase = Phase.IDLE;
+            eatingSlot = -1;
+            eatingLookAwayStarted = false;
+            eatingLookAwayTicks = 0;
+            return;
+        }
+
+        if (player.getInventory().getSelectedSlot() != eatingSlot) {
+            if (!HumanHotbarController.stepTowardSlot(player, eatingSlot)) return;
+        }
+
+        // If crosshair is pointing at a chest, lever, repeater, door, etc., smoothly glance slightly away
+        // before pressing right-click; otherwise keep subtle natural head sway while eating!
+        if (!player.isUsingItem() && mc.level != null && isLookingAtInteractiveBlock(mc, mc.level)) {
+            mc.options.keyUse.setDown(false);
+            if (!eatingLookAwayStarted) {
+                double yawRad = Math.toRadians(player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 24.0);
+                double hx = -Math.sin(yawRad);
+                double hz = Math.cos(yawRad);
+                Vec3 safePoint = player.getEyePosition().add(hx * (3.0 + RNG.nextDouble() * 1.5),
+                        1.1 + RNG.nextDouble() * 1.6, hz * (3.0 + RNG.nextDouble() * 1.5));
+                HumanLookController.aimAt(safePoint);
+                eatingLookAwayStarted = true;
+                eatingLookAwayTicks = 0;
+            }
+            HumanLookController.tick(player);
+            if (++eatingLookAwayTicks < 16) {
+                return;
+            }
+        } else {
+            if (eatingLookAwayStarted) {
+                HumanLookController.clear();
+                eatingLookAwayStarted = false;
+            }
+            HumanLookController.tickIdleOrEating(player);
+        }
+
+        mc.options.keyUse.setDown(true);
+    }
+
+    private static boolean isLookingAtInteractiveBlock(Minecraft mc, ClientLevel level) {
+        if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
+            BlockState st = level.getBlockState(bhr.getBlockPos());
+            return RedstonePlacementRules.isInteractiveBlock(st);
+        }
+        return false;
+    }
+
+    private static double minEyeDistSqToChest(ClientLevel level, Vec3 eye, BlockPos chestPos) {
+        double best = eye.distanceToSqr(Vec3.atCenterOf(chestPos));
+        if (level != null) {
+            BlockPos partner = getDoubleChestPartner(level, chestPos);
+            if (partner != null) {
+                best = Math.min(best, eye.distanceToSqr(Vec3.atCenterOf(partner)));
+            }
+        }
+        return best;
+    }
+
+    private static void tickWalkToChest(Minecraft mc, LocalPlayer player) {
+        if (targetChest == null || standSpot == null || mc.level == null) {
+            stop(mc);
+            return;
+        }
+        if (HumanNavigator.isMoving()) {
+            // Refine distant unloaded chest stand spot once chunks load nearby
+            if ((standSpot.equals(targetChest) || standSpot.equals(targetChest.above()))
+                    && mc.level.isLoaded(targetChest)
+                    && player.position().distanceToSqr(Vec3.atCenterOf(targetChest)) <= 14.0 * 14.0) {
+                BlockPos refined = findStandingSpotForChest(mc.level, player, targetChest);
+                if (refined != null && !refined.equals(standSpot)) {
+                    standSpot = refined;
+                    HumanNavigator.navigateTo(mc.level, player, standSpot);
+                }
+            }
+            if (!HumanNavigator.tick(mc)) return;
+        }
+        if (mc.level.isLoaded(targetChest)
+                && (!isSupplyContainer(mc.level.getBlockState(targetChest))
+                || isContainerInteractBlocked(mc.level, targetChest))) {
+            badChestUntilTick.put(targetChest, localTick + 240);
+            checkedThisTrip.add(targetChest);
+            if (!pickNextChestAndWalk(mc.level, player, buildShoppingList(player, false), needsFoodRestock(player))) {
+                stop(mc);
+            }
+            return;
+        }
+        double dSq = minEyeDistSqToChest(mc.level, player.getEyePosition(), targetChest);
+        boolean hasLos = mc.level.isLoaded(targetChest) && findVisibleChestPoint(mc.level, player, targetChest) != null;
+        if (!hasLos || dSq > (REACH + 0.15) * (REACH + 0.15)) {
+            if (!HumanNavigator.didLastWalkFail() && mc.level.isLoaded(targetChest)) {
+                BlockPos refined = findStandingSpotForChest(mc.level, player, targetChest);
+                if (refined != null && !refined.equals(standSpot) && HumanNavigator.navigateTo(mc.level, player, refined)) {
+                    standSpot = refined;
+                    return;
+                }
+            }
+            checkedThisTrip.add(targetChest);
+            if (!pickNextChestAndWalk(mc.level, player, buildShoppingList(player, false), needsFoodRestock(player))) {
+                stop(mc);
+            }
+            return;
+        }
+        HumanNavigator.releaseAllKeys(mc);
+        phase = Phase.OPEN_CHEST;
+        phaseTicks = 0;
+        aimStarted = false;
+        settleTicks = 0;
+        chestOpenAttemptIndex = 0;
+    }
+
+    private static void tickOpenChest(Minecraft mc, LocalPlayer player, ClientLevel level) {
+        HumanNavigator.releaseAllKeys(mc);
+        if (player.isInWater() && standSpot != null) {
+            HumanNavigator.holdStationInWater(mc, player, standSpot.getX() + 0.5, standSpot.getZ() + 0.5, 0.18);
+            if (!player.onGround() && (player.isUnderWater() || player.getY() < standSpot.getY() + 0.12)) {
+                mc.options.keyJump.setDown(true);
+            }
+        }
+        if (player.containerMenu != player.inventoryMenu) {
+            HumanLookController.clear();
+            phase = Phase.LOOT_CHEST;
+            phaseTicks = 0;
+            HumanLookController.resetAll();
+            lootNoChangeTicks = 0;
+            lootPrevFingerprint = 0L;
+            chestMisclickDoneThisTrip = false;
+            pendingPickupAll = false;
+            pickupAllSlot = -1;
+            lastClickedMenuSlot = -1;
+            actionCooldown = chestOpenScanTicks();
+            return;
+        }
+
+        boolean blocked = targetChest == null || !isSupplyContainer(level.getBlockState(targetChest))
+                || isContainerInteractBlocked(level, targetChest);
+        if (blocked || phaseTicks > 85 || chestOpenAttemptIndex >= 5) {
+            if (targetChest != null) {
+                if (blocked || phaseTicks > 85 || chestOpenAttemptIndex >= 5) {
+                    SleekClient.debugLog("[Sleek] Skipping {} supply chest at {} — trying next chest",
+                            blocked ? "blocked" : "unresponsive", targetChest.toShortString());
+                    badChestUntilTick.put(targetChest, localTick + 240);
+                }
+                checkedThisTrip.add(targetChest);
+            }
+            if (!pickNextChestAndWalk(level, player, buildShoppingList(player, false), needsFoodRestock(player))) {
+                stop(mc);
+            }
+            return;
+        }
+
+        mc.options.keyShift.setDown(false);
+
+        if (!aimStarted) {
+            Vec3 aim = findVisibleChestPoint(level, player, targetChest, chestOpenAttemptIndex);
+            if (aim == null) {
+                badChestUntilTick.put(targetChest, localTick + 240);
+                checkedThisTrip.add(targetChest);
+                if (!pickNextChestAndWalk(level, player, buildShoppingList(player, false), needsFoodRestock(player))) {
+                    stop(mc);
+                }
+                return;
+            }
+            HumanLookController.aimAt(aim);
+            aimStarted = true;
+            settleTicks = 0;
+        } else if (phaseTicks > 0 && phaseTicks % 24 == 0 && settleTicks == 0) {
+            chestOpenAttemptIndex++;
+            aimStarted = false;
+            return;
+        }
+
+        HumanLookController.tick(player);
+
+        boolean lookReady = (player.isInWater() || !player.onGround())
+                ? HumanLookController.isAirborneTrackingReady()
+                : HumanLookController.isFullySettled();
+        if (lookReady) {
+            if (mc.hitResult instanceof BlockHitResult bhr
+                    && bhr.getType() == HitResult.Type.BLOCK
+                    && isSameChest(level, bhr.getBlockPos(), targetChest)) {
+                int neededSettle = player.isInWater() ? 1 : 2;
+                if (++settleTicks >= neededSettle) {
+                    HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
+                    actionCooldown = 8;
+                    settleTicks = 0;
+                    chestOpenAttemptIndex++;
+                    aimStarted = false;
+                }
+            } else if (++settleTicks >= 5) {
+                chestOpenAttemptIndex++;
+                aimStarted = false;
+                settleTicks = 0;
+            }
+        }
+    }
+
+    private static void tickLootChest(Minecraft mc, LocalPlayer player, ClientLevel level) {
+        HumanNavigator.releaseAllKeys(mc);
+        AbstractContainerMenu menu = player.containerMenu;
+        if (menu == player.inventoryMenu) {
+            if (targetChest != null) {
+                badChestUntilTick.put(targetChest, localTick + 200);
+                checkedThisTrip.add(targetChest);
+            }
+            stop(mc);
+            return;
+        }
+
+        updateChestMemory(targetChest, menu, player.getInventory());
+
+        MaterialTracker.invalidateCache();
+        Inventory inv = player.getInventory();
+        long fp = computeMenuFingerprint(menu);
+        if (fp == lootPrevFingerprint) {
+            lootNoChangeTicks++;
+        } else {
+            lootPrevFingerprint = fp;
+            lootNoChangeTicks = 0;
+        }
+        if (phaseTicks > 140 || (lootNoChangeTicks > 28 && menu.getCarried().isEmpty())) {
+            checkedThisTrip.add(targetChest);
+            phase = Phase.CLOSE_CHEST;
+            phaseTicks = 0;
+            actionCooldown = humanUiDelayTicks(5, 9, 0.25f, 11, 20);
+            return;
+        }
+
+        // Complete any in-progress double-click gather or 3-step cursor swap before inspecting slots again
+        if (!menu.getCarried().isEmpty()) {
+            ItemStack carried = menu.getCarried();
+            if (pendingPickupAll && pickupAllSlot >= 0 && pickupAllSlot < menu.slots.size()) {
+                int gatherSlot = pickupAllSlot;
+                pendingPickupAll = false;
+                pickupAllSlot = -1;
+                mc.gameMode.handleContainerInput(menu.containerId, gatherSlot, 0, ContainerInput.PICKUP_ALL, player);
+                actionCooldown = fittsUiDelayTicks(menu, Math.max(0, cursorSwapPlayerMenuSlot), 0.16f);
+                return;
+            }
+            pendingPickupAll = false;
+            pickupAllSlot = -1;
+            if (cursorSwapPlayerMenuSlot >= 0 && cursorSwapPlayerMenuSlot < menu.slots.size()) {
+                Slot ps = menu.slots.get(cursorSwapPlayerMenuSlot);
+                if (ps.container == inv && ps.mayPlace(carried)) {
+                    int clickedSlot = cursorSwapPlayerMenuSlot;
+                    mc.gameMode.handleContainerInput(menu.containerId, clickedSlot, 0, ContainerInput.PICKUP, player);
+                    cursorSwapPlayerMenuSlot = -1;
+                    actionCooldown = fittsUiDelayTicks(menu, clickedSlot, 0.20f);
+                    return;
+                }
+                cursorSwapPlayerMenuSlot = -1;
+            }
+            if (cursorSwapChestMenuSlot >= 0 && cursorSwapChestMenuSlot < menu.slots.size()) {
+                Slot cs = menu.slots.get(cursorSwapChestMenuSlot);
+                if (cs.mayPlace(carried)) {
+                    int clickedSlot = cursorSwapChestMenuSlot;
+                    mc.gameMode.handleContainerInput(menu.containerId, clickedSlot, 0, ContainerInput.PICKUP, player);
+                    cursorSwapChestMenuSlot = -1;
+                    actionCooldown = fittsUiDelayTicks(menu, clickedSlot, 0.20f);
+                    return;
+                }
+                cursorSwapChestMenuSlot = -1;
+            }
+            int returnSlot = findEmptyContainerSlot(menu, inv, carried);
+            if (returnSlot < 0) returnSlot = findEmptyPlayerMenuSlot(menu, inv, carried);
+            if (returnSlot >= 0) {
+                mc.gameMode.handleContainerInput(menu.containerId, returnSlot, 0, ContainerInput.PICKUP, player);
+                actionCooldown = fittsUiDelayTicks(menu, returnSlot, 0.15f);
+                return;
+            }
+            checkedThisTrip.add(targetChest);
+            phase = Phase.CLOSE_CHEST;
+            phaseTicks = 0;
+            actionCooldown = humanUiDelayTicks(4, 7, 0.15f, 9, 15);
+            return;
+        }
+
+        // Occasional harmless empty-slot chest click / brief hesitation when microMistakes enabled
+        if (SleekConfig.get().microMistakes && !chestMisclickDoneThisTrip && RNG.nextFloat() < 0.045f) {
+            int emptyChestSlot = -1;
+            for (int i = 0; i < menu.slots.size(); i++) {
+                Slot s = menu.slots.get(i);
+                if (s.container != inv && s.getItem().isEmpty()) {
+                    emptyChestSlot = i;
+                    if (RNG.nextFloat() < 0.35f) break;
+                }
+            }
+            if (emptyChestSlot >= 0) {
+                chestMisclickDoneThisTrip = true;
+                mc.gameMode.handleContainerInput(menu.containerId, emptyChestSlot, 0, ContainerInput.PICKUP, player);
+                actionCooldown = fittsUiDelayTicks(menu, emptyChestSlot, 0.45f);
+                return;
+            }
+        }
+
+        int freeSlots = countEmptyBagSlots(inv);
+        Map<Item, Integer> needed = buildShoppingList(player, freeSlots > 5);
+        boolean wantsFood = needsFoodRestock(player);
+
+        if (!needed.isEmpty() || wantsFood) {
+            Set<Item> immediateDry = BlueprintManager.getImmediateLayerDryItems(player, level);
+            Set<Item> activeLayer = BlueprintManager.getActiveLayerItems(player, level);
+            boolean hasAnyFoodInInv = hasAnySafeFoodInInventory(inv);
+            int scaffHave = countItemInInventory(inv, Items.SCAFFOLDING);
+
+            int bestFitSlot = -1;
+            int bestFitPrio = Integer.MAX_VALUE;
+            double bestFitDistPx = Double.MAX_VALUE;
+            int bestSwapSlot = -1;
+            int bestSwapDepositInv = -1;
+            int bestSwapPrio = Integer.MAX_VALUE;
+            double refX = (lastClickedMenuSlot >= 0 && lastClickedMenuSlot < menu.slots.size())
+                    ? menu.slots.get(lastClickedMenuSlot).x : 8.0;
+            double refY = (lastClickedMenuSlot >= 0 && lastClickedMenuSlot < menu.slots.size())
+                    ? menu.slots.get(lastClickedMenuSlot).y : 18.0;
+
+            int totalSlots = menu.slots.size();
+            for (int i = 0; i < totalSlots; i++) {
+                Slot slot = menu.slots.get(i);
+                if (slot.container == inv) continue;
+                ItemStack stack = slot.getItem();
+                if (stack.isEmpty()) continue;
+
+                Item stackItem = stack.getItem();
+                boolean takeForBuild = needed.getOrDefault(stackItem, 0) > 0;
+                boolean takeForFood = wantsFood && isSafeFood(stack);
+                if (!takeForBuild && !takeForFood) continue;
+
+                boolean missingType = takeForBuild && !hasItemInInventory(inv, stackItem);
+                boolean waterNeededForActive = activeLayer.contains(Items.WATER_BUCKET)
+                        && (stackItem == Items.WATER_BUCKET || stackItem == Items.BUCKET);
+                boolean immediate = takeForBuild && (immediateDry.contains(stackItem) || waterNeededForActive);
+                boolean onActiveLayer = takeForBuild && (activeLayer.contains(stackItem)
+                        || (stackItem == Items.SCAFFOLDING && scaffHave < 32));
+
+                int prio;
+                if (missingType && immediate) prio = 0;
+                else if (missingType && onActiveLayer) prio = 1;
+                else if (missingType || (takeForFood && !hasAnyFoodInInv)) prio = 2;
+                else if (immediate || onActiveLayer) prio = 3;
+                else prio = 4;
+
+                if (canFitItem(inv, stack, freeSlots)) {
+                    double distPx = Math.hypot(slot.x - refX, slot.y - refY) + RNG.nextDouble() * 14.0;
+                    if (prio < bestFitPrio || (prio == bestFitPrio && distPx < bestFitDistPx)) {
+                        bestFitPrio = prio;
+                        bestFitDistPx = distPx;
+                        bestFitSlot = i;
+                    }
+                } else if (prio < bestSwapPrio) {
+                    int depositInv = findBestDepositInvSlotFor(inv, level, player, stackItem, takeForFood && !takeForBuild);
+                    if (depositInv >= 0) {
+                        ItemStack depositStack = inv.getItem(depositInv);
+                        int emptyChestSlot = findEmptyContainerSlot(menu, inv, depositStack);
+                        if (emptyChestSlot >= 0 || slot.mayPlace(depositStack)) {
+                            bestSwapPrio = prio;
+                            bestSwapSlot = i;
+                            bestSwapDepositInv = depositInv;
+                        }
+                    }
+                }
+            }
+
+            if (bestFitSlot >= 0) {
+                ItemStack fitStack = menu.slots.get(bestFitSlot).getItem();
+                Item takenItem = fitStack.getItem();
+                int reqCount = needed.getOrDefault(takenItem, 0);
+                withdrawnItemsThisTrip.add(takenItem);
+                // Mix occasional right-click half-stack split (button=1) into an empty bag slot with normal shift-clicks
+                if (freeSlots >= 1 && fitStack.getCount() >= 8 && reqCount > 0
+                        && reqCount < fitStack.getCount() * 0.60 && RNG.nextFloat() < 0.22f) {
+                    int emptyBagMenu = findEmptyPlayerMenuSlot(menu, inv, fitStack);
+                    if (emptyBagMenu >= 0) {
+                        cursorSwapPlayerMenuSlot = emptyBagMenu;
+                        cursorSwapChestMenuSlot = -1;
+                        mc.gameMode.handleContainerInput(menu.containerId, bestFitSlot, 1, ContainerInput.PICKUP, player);
+                        actionCooldown = fittsUiDelayTicks(menu, bestFitSlot, 0.22f);
+                        return;
+                    }
+                }
+                // Mix double-click stack gather (PICKUP -> PICKUP_ALL) when multiple partial stacks exist in chest
+                if (freeSlots >= 1 && fitStack.getCount() < fitStack.getMaxStackSize() && RNG.nextFloat() < 0.22f) {
+                    int matchingPartials = 0;
+                    for (int s = 0; s < menu.slots.size(); s++) {
+                        Slot sl = menu.slots.get(s);
+                        if (sl.container != inv && sl.getItem().is(takenItem) && sl.getItem().getCount() < sl.getItem().getMaxStackSize()) {
+                            matchingPartials++;
+                        }
+                    }
+                    int emptyBagMenu = matchingPartials >= 2 ? findEmptyPlayerMenuSlot(menu, inv, fitStack) : -1;
+                    if (emptyBagMenu >= 0) {
+                        cursorSwapPlayerMenuSlot = emptyBagMenu;
+                        cursorSwapChestMenuSlot = -1;
+                        pendingPickupAll = true;
+                        pickupAllSlot = bestFitSlot;
+                        mc.gameMode.handleContainerInput(menu.containerId, bestFitSlot, 0, ContainerInput.PICKUP, player);
+                        actionCooldown = humanUiDelayTicks(2, 4, 0.08f, 5, 7);
+                        return;
+                    }
+                }
+                mc.gameMode.handleContainerInput(menu.containerId, bestFitSlot, 0, ContainerInput.QUICK_MOVE, player);
+                // Distance-scaled Fitts' Law chest click pacing (far cross-chest slots take longer than adjacent ones)
+                actionCooldown = fittsUiDelayTicks(menu, bestFitSlot, 0.26f);
+                return;
+            }
+
+            if (bestSwapSlot >= 0 && bestSwapDepositInv >= 0) {
+                int depositMenuSlot = findMenuSlotForPlayerInv(menu, inv, bestSwapDepositInv);
+                if (depositMenuSlot >= 0) {
+                    ItemStack depositStack = inv.getItem(bestSwapDepositInv);
+                    Item depositItem = depositStack.getItem();
+                    Item takeItem = menu.slots.get(bestSwapSlot).getItem().getItem();
+                    int emptyChestSlot = findEmptyContainerSlot(menu, inv, depositStack);
+                    if (emptyChestSlot >= 0) {
+                        depositedItemsThisTrip.add(depositItem);
+                        lootBlockedDepositSlots.add(bestSwapDepositInv);
+                        mc.gameMode.handleContainerInput(menu.containerId, depositMenuSlot, 0, ContainerInput.QUICK_MOVE, player);
+                        actionCooldown = fittsUiDelayTicks(menu, depositMenuSlot, 0.24f);
+                        return;
+                    } else if (menu.slots.get(bestSwapSlot).mayPlace(depositStack)) {
+                        depositedItemsThisTrip.add(depositItem);
+                        withdrawnItemsThisTrip.add(takeItem);
+                        cursorSwapPlayerMenuSlot = depositMenuSlot;
+                        cursorSwapChestMenuSlot = bestSwapSlot;
+                        mc.gameMode.handleContainerInput(menu.containerId, bestSwapSlot, 0, ContainerInput.PICKUP, player);
+                        actionCooldown = fittsUiDelayTicks(menu, bestSwapSlot, 0.22f);
+                        return;
+                    }
+                }
+            }
+        }
+
+        checkedThisTrip.add(targetChest);
+        phase = Phase.CLOSE_CHEST;
+        phaseTicks = 0;
+        actionCooldown = humanUiDelayTicks(5, 9, 0.25f, 12, 22);
+    }
+
+    private static void tickCloseChest(Minecraft mc, LocalPlayer player, ClientLevel level) {
+        HumanNavigator.releaseAllKeys(mc);
+        if (player.containerMenu != player.inventoryMenu) {
+            if (!player.containerMenu.getCarried().isEmpty()) {
+                ItemStack carried = player.containerMenu.getCarried();
+                int putSlot = findEmptyContainerSlot(player.containerMenu, player.getInventory(), carried);
+                if (putSlot < 0) putSlot = findEmptyPlayerMenuSlot(player.containerMenu, player.getInventory(), carried);
+                if (putSlot >= 0) {
+                    mc.gameMode.handleContainerInput(player.containerMenu.containerId, putSlot, 0, ContainerInput.PICKUP, player);
+                    actionCooldown = humanUiDelayTicks(3, 6, 0.15f, 8, 13);
+                    return;
+                }
+            }
+            cursorSwapPlayerMenuSlot = -1;
+            cursorSwapChestMenuSlot = -1;
+            player.closeContainer();
+            SleekSessionStore.saveCurrentWorld();
+            actionCooldown = humanUiDelayTicks(4, 8, 0.22f, 10, 18);
+            return;
+        }
+
+        Map<Item, Integer> stillNeeded = buildShoppingList(player, false);
+        boolean stillWantsFood = needsFoodRestock(player);
+        Inventory inv = player.getInventory();
+        if ((!stillNeeded.isEmpty() || stillWantsFood)
+                && (countEmptyBagSlots(inv) >= 1
+                || canTopUpAnyItem(inv, stillNeeded, stillWantsFood)
+                || canSwapForAnyNeeded(inv, level, player, stillNeeded, stillWantsFood))) {
+            if (pickNextChestAndWalk(level, player, stillNeeded, stillWantsFood)) {
+                return;
+            }
+        }
+
+        if (stillNeeded.getOrDefault(Items.WATER_BUCKET, 0) > 0
+                && countItemInInventory(inv, Items.WATER_BUCKET) <= 1) {
+            noExtraWaterChestRetryUntilTick = localTick + 240;
+        }
+
+        phase = Phase.IDLE;
+        targetChest = null;
+        standSpot = null;
+        actionCooldown = humanUiDelayTicks(3, 6, 0.16f, 8, 14);
+    }
+
+    private static int fittsUiDelayTicks(AbstractContainerMenu menu, int targetSlot, float pauseChance) {
+        double distPx = 36.0;
+        if (menu != null && targetSlot >= 0 && targetSlot < menu.slots.size()) {
+            Slot dst = menu.slots.get(targetSlot);
+            double x1 = 88.0;
+            double y1 = 88.0;
+            if (lastClickedMenuSlot >= 0 && lastClickedMenuSlot < menu.slots.size()) {
+                Slot src = menu.slots.get(lastClickedMenuSlot);
+                x1 = src.x;
+                y1 = src.y;
+            }
+            distPx = Math.hypot(dst.x - x1, dst.y - y1);
+            lastClickedMenuSlot = targetSlot;
+        }
+        // Fitts' Law: base motor time scales logarithmically with pixel distance across GUI slots
+        double indexOfDifficulty = Math.log1p(distPx / 18.0) / Math.log(2.0);
+        int fastMin = Math.max(3, (int) Math.round(2.4 + indexOfDifficulty * 2.25));
+        int fastMax = fastMin + 2 + (distPx > 90.0 ? 2 : 1);
+        return humanUiDelayTicks(fastMin, fastMax, pauseChance, fastMax + 3, fastMax + 11);
+    }
+
+    private static int humanUiDelayTicks(int fastMin, int fastMax, float pauseChance, int pauseMin, int pauseMax) {
+        float speedScale = 1.25f - SleekConfig.get().buildSpeed * 0.50f;
+        float r = RNG.nextFloat();
+        if (r < pauseChance * 0.25f) {
+            return HumanLookController.logNormalTicks((pauseMax + 4) * speedScale, 0.28, pauseMin, pauseMax + 14);
+        }
+        if (r < pauseChance) {
+            double mid = ((pauseMin + pauseMax) * 0.5) * speedScale;
+            return HumanLookController.logNormalTicks(mid, 0.30, Math.max(2, pauseMin - 1), pauseMax + 6);
+        }
+        double median = ((fastMin + fastMax) * 0.5) * speedScale;
+        return HumanLookController.logNormalTicks(median, 0.32, Math.max(2, fastMin), fastMax + 5);
+    }
+
+    private static int chestOpenScanTicks() {
+        float r = RNG.nextFloat();
+        if (r < 0.55f) return 8 + RNG.nextInt(6);      // 8..13 ticks
+        if (r < 0.88f) return 14 + RNG.nextInt(7);     // 14..20 ticks
+        return 21 + RNG.nextInt(8);                    // 21..28 ticks
+    }
+
+    private static void tickWalkToWater(Minecraft mc, LocalPlayer player) {
+        if (targetWaterSource == null || standSpot == null || mc.level == null) {
+            stop(mc);
+            return;
+        }
+        boolean walkFailed = false;
+        if (HumanNavigator.isMoving()) {
+            // If we walked from far away toward a water source whose chunk just loaded, refine to exact dry edge spot!
+            if (standSpot.equals(targetWaterSource.above())
+                    && mc.level.isLoaded(targetWaterSource)
+                    && player.position().distanceToSqr(Vec3.atCenterOf(targetWaterSource)) <= 14.0 * 14.0) {
+                BlockPos refined = findStandingSpotForWater(mc.level, player, targetWaterSource);
+                if (refined != null) {
+                    standSpot = refined;
+                    HumanNavigator.navigateTo(mc.level, player, standSpot);
+                }
+            }
+            if (!HumanNavigator.tick(mc)) return;
+            walkFailed = HumanNavigator.didLastWalkFail();
+        }
+        Vec3 waterAim = new Vec3(targetWaterSource.getX() + 0.5, targetWaterSource.getY() + 0.80, targetWaterSource.getZ() + 0.5);
+        double dSq = player.getEyePosition().distanceToSqr(waterAim);
+        if (dSq > (REACH + 0.25) * (REACH + 0.25)) {
+            // Arrived near distant target (e.g. long-range horizon trek) -> refine exact edge spot once more
+            BlockPos refined = mc.level.isLoaded(targetWaterSource)
+                    ? findStandingSpotForWater(mc.level, player, targetWaterSource) : null;
+            if (refined != null && !refined.equals(standSpot) && HumanNavigator.navigateTo(mc.level, player, refined)) {
+                standSpot = refined;
+                return;
+            }
+            stop(mc);
+            return;
+        }
+        HumanNavigator.releaseAllKeys(mc);
+        phase = Phase.SCOOP_REFILL_WATER;
+        phaseTicks = 0;
+        aimStarted = false;
+        settleTicks = 0;
+    }
+
+    private static void tickScoopRefillWater(Minecraft mc, LocalPlayer player, ClientLevel level) {
+        HumanNavigator.releaseAllKeys(mc);
+        if (player.isInWater() && standSpot != null) {
+            HumanNavigator.holdStationInWater(mc, player, standSpot.getX() + 0.5, standSpot.getZ() + 0.5, 0.18);
+            if (!player.onGround() && (player.isUnderWater() || player.getY() < standSpot.getY() + 0.12)) {
+                mc.options.keyJump.setDown(true);
+            }
+        }
+        if (targetWaterSource == null || !level.getFluidState(targetWaterSource).isSource() || phaseTicks > 65) {
+            stop(mc);
+            return;
+        }
+
+        Inventory inv = player.getInventory();
+        int nowFilledTop = countItemInInventory(inv, Items.WATER_BUCKET);
+        int desiredWaterTop = getDesiredWaterBucketsTotal(player, level);
+        if (nowFilledTop > waterBucketsBeforeRefill) {
+            int nextEmpty = (nowFilledTop < desiredWaterTop) ? findScoopableHotbarBucketSlot(inv) : -1;
+            if (nextEmpty >= 0) {
+                refillBucketSlot = nextEmpty;
+                waterBucketsBeforeRefill = nowFilledTop;
+                phaseTicks = 0;
+            } else {
+                phase = Phase.IDLE;
+                targetWaterSource = null;
+                standSpot = null;
+                refillBucketSlot = -1;
+                lastRestockAttemptTick = localTick - 80;
+                HumanLookController.clear();
+                return;
+            }
+        }
+
+        int emptySlot = findScoopableHotbarBucketSlot(inv);
+        if (refillBucketSlot >= 0 && refillBucketSlot < 9) {
+            ItemStack cur = inv.getItem(refillBucketSlot);
+            if (cur.is(Items.BUCKET) && (cur.getCount() == 1 || countEmptyBagSlots(inv) >= 1)) {
+                emptySlot = refillBucketSlot;
+            }
+        }
+        if (emptySlot < 0) {
+            stop(mc);
+            return;
+        }
+        if (inv.getSelectedSlot() != emptySlot) {
+            if (HumanHotbarController.stepTowardSlot(player, emptySlot)) {
+                actionCooldown = 2 + RNG.nextInt(3);
+            }
+            return;
+        }
+
+        if (!aimStarted || (phaseTicks > 0 && phaseTicks % 24 == 0 && settleTicks == 0)) {
+            Vec3 aim = new Vec3(
+                    targetWaterSource.getX() + 0.5 + (RNG.nextDouble() - 0.5) * 0.22,
+                    targetWaterSource.getY() + 0.80,
+                    targetWaterSource.getZ() + 0.5 + (RNG.nextDouble() - 0.5) * 0.22
+            );
+            HumanLookController.aimAt(aim);
+            aimStarted = true;
+            settleTicks = 0;
+        }
+
+        HumanLookController.tick(player);
+
+        boolean lookReady = (player.isInWater() || !player.onGround())
+                ? HumanLookController.isAirborneTrackingReady()
+                : HumanLookController.isFullySettled();
+        if (lookReady) {
+            Vec3 eye = player.getEyePosition();
+            Vec3 lookVec = player.getViewVector(1.0f);
+            BlockHitResult fluidHit = level.clip(new ClipContext(
+                    eye, eye.add(lookVec.scale(4.4)), ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player
+            ));
+            if (fluidHit.getType() == HitResult.Type.BLOCK && fluidHit.getBlockPos().equals(targetWaterSource)) {
+                int neededSettle = player.isInWater() ? 1 : 2;
+                if (++settleTicks >= neededSettle) {
+                    BlockHitResult solidHit = (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) ? bhr : null;
+                    HumanPlacer.performLegitUseItemOn(mc, player, solidHit, true, true);
+                    settleTicks = 0;
+                    actionCooldown = 4 + RNG.nextInt(4);
+                    int nowFilled = countItemInInventory(inv, Items.WATER_BUCKET);
+                    if (nowFilled > waterBucketsBeforeRefill || !inv.getItem(emptySlot).is(Items.BUCKET)) {
+                        int desiredWater = getDesiredWaterBucketsTotal(player, level);
+                        int nextEmpty = (nowFilled < desiredWater) ? findScoopableHotbarBucketSlot(inv) : -1;
+                        if (nextEmpty >= 0) {
+                            refillBucketSlot = nextEmpty;
+                            waterBucketsBeforeRefill = nowFilled;
+                            phaseTicks = 0;
+                            return;
+                        }
+                        phase = Phase.IDLE;
+                        targetWaterSource = null;
+                        standSpot = null;
+                        refillBucketSlot = -1;
+                        lastRestockAttemptTick = localTick - 80;
+                        HumanLookController.clear();
+                    }
+                }
+            } else {
+                aimStarted = false;
+                settleTicks = 0;
+            }
+        }
+    }
+
+    private static BlockPos[] findBestTaggedWaterSource(ClientLevel level, LocalPlayer player) {
+        Set<BlockPos> tagged = currentTaggedWaterSources();
+        if (tagged.isEmpty()) return null;
+
+        List<BlockPos> sorted = new ArrayList<>(tagged);
+        sorted.sort(Comparator.comparingDouble(p -> player.position().distanceToSqr(p.getX() + 0.5, p.getY(), p.getZ() + 0.5)));
+
+        for (BlockPos waterPos : sorted) {
+            if (BlueprintManager.isOccupiedByBlueprint(waterPos)) continue;
+            if (level.isLoaded(waterPos)) {
+                if (!level.getBlockState(waterPos).is(Blocks.WATER) || !level.getFluidState(waterPos).isSource()) {
+                    continue;
+                }
+                BlockPos stand = findStandingSpotForWater(level, player, waterPos);
+                if (stand != null) {
+                    return new BlockPos[]{waterPos, stand};
+                }
+            } else {
+                // Distant unloaded water source: horizon A* navigates toward it and refines exact edge once loaded!
+                return new BlockPos[]{waterPos, waterPos.above()};
+            }
+        }
+        return null;
+    }
+
+    private static BlockPos findStandingSpotForWater(ClientLevel level, LocalPlayer player, BlockPos waterPos) {
+        BlockPos origin = HumanNavigator.getPlayerFeetPos(player);
+        record Spot(BlockPos pos, double dSq) {}
+        List<Spot> spots = new ArrayList<>();
+
+        for (int dy = -1; dy <= 2; dy++) {
+            for (int dx = -3; dx <= 3; dx++) {
+                for (int dz = -3; dz <= 3; dz++) {
+                    int hSq = dx * dx + dz * dz;
+                    if (hSq < 1 || hSq > 9) continue;
+                    BlockPos stand = waterPos.offset(dx, dy, dz);
+                    boolean dry = HumanNavigator.isWalkableSpot(level, stand);
+                    boolean shallowWet = !dry && HumanNavigator.isShallowSurfaceWaterSpot(level, stand);
+                    if (!dry && !shallowWet) continue;
+
+                    Vec3 eye = new Vec3(stand.getX() + 0.5, stand.getY() + EYE_HEIGHT, stand.getZ() + 0.5);
+                    Vec3 center = new Vec3(waterPos.getX() + 0.5, waterPos.getY() + 0.80, waterPos.getZ() + 0.5);
+                    if (eye.distanceToSqr(center) > 3.85 * 3.85) continue;
+
+                    BlockHitResult clip = level.clip(new ClipContext(
+                            eye, center.add(center.subtract(eye).normalize().scale(0.15)),
+                            ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player
+                    ));
+                    if (clip.getType() != HitResult.Type.BLOCK || !clip.getBlockPos().equals(waterPos)) continue;
+
+                    double dSq = player.position().distanceToSqr(stand.getX() + 0.5, stand.getY(), stand.getZ() + 0.5)
+                            + (shallowWet ? 25.0 : 0.0);
+                    spots.add(new Spot(stand, dSq));
+                }
+            }
+        }
+        spots.sort(Comparator.comparingDouble(Spot::dSq));
+
+        for (int i = 0; i < Math.min(6, spots.size()); i++) {
+            BlockPos stand = spots.get(i).pos();
+            if (stand.equals(origin)) return stand;
+            if (origin.distSqr(stand) > HumanNavigator.MAX_ASTAR_RANGE * HumanNavigator.MAX_ASTAR_RANGE) {
+                if (HumanNavigator.canAttemptLongRangeWalk(level, origin, stand)) return stand;
+                continue;
+            }
+            if (HumanNavigator.computeAStarPath(level, origin, stand) != null) {
+                return stand;
+            }
+        }
+        return null;
+    }
+
+    private static BlockPos[] findNearbyInfiniteWaterSource(ClientLevel level, LocalPlayer player) {
+        BlockPos origin = HumanNavigator.getPlayerFeetPos(player);
+        record WaterCand(BlockPos waterPos, double dSq) {}
+        List<WaterCand> candidates = new ArrayList<>();
+
+        int radius = 22;
+        for (int dy = -6; dy <= 5; dy++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    if (dx * dx + dz * dz > radius * radius) continue;
+                    BlockPos p = origin.offset(dx, dy, dz);
+                    if (!isInfiniteWaterSource(level, p)) continue;
+
+                    double dSq = player.position().distanceToSqr(p.getX() + 0.5, p.getY(), p.getZ() + 0.5);
+                    candidates.add(new WaterCand(p, dSq));
+                }
+            }
+        }
+        candidates.sort(Comparator.comparingDouble(WaterCand::dSq));
+
+        // Limit attempts per spatial cluster so one fenced/blocked pond cannot starve all candidates
+        Map<BlockPos, Integer> clusterTries = new HashMap<>();
+        int tested = 0;
+        for (int i = 0; i < candidates.size() && tested < 48; i++) {
+            BlockPos waterPos = candidates.get(i).waterPos();
+            BlockPos cluster = new BlockPos(waterPos.getX() >> 2, waterPos.getY() >> 2, waterPos.getZ() >> 2);
+            int tries = clusterTries.getOrDefault(cluster, 0);
+            if (tries >= 3) continue;
+            clusterTries.put(cluster, tries + 1);
+            tested++;
+            BlockPos stand = findStandingSpotForWater(level, player, waterPos);
+            if (stand != null) {
+                return new BlockPos[]{waterPos, stand};
+            }
+        }
+        return null;
+    }
+
+    // ---------------- Planning & Helpers ----------------
+
+    private static boolean needsFoodRestock(LocalPlayer player) {
+        if (!SleekConfig.get().autoEat) return false;
+        int totalFood = 0;
+        Inventory inv = player.getInventory();
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (isSafeFood(st)) totalFood += st.getCount();
+        }
+        return totalFood < 16;
+    }
+
+    private static int getDesiredWaterBucketsTotal(LocalPlayer player, ClientLevel level) {
+        int remainingWater = 0;
+        for (MaterialTracker.MaterialEntry entry : MaterialTracker.computeLiveMaterials()) {
+            if (entry.item() == Items.WATER_BUCKET) {
+                remainingWater += entry.remainingToPlace();
+            }
+        }
+        int clutchReserve = (player != null && level != null && SleekConfig.get().waterBucketClutch
+                && !player.getAbilities().invulnerable && !level.dimension().equals(Level.NETHER)) ? 1 : 0;
+        return Math.min(4, remainingWater + clutchReserve);
+    }
+
+    private static boolean hasAnySafeFoodInInventory(Inventory inv) {
+        for (int i = 0; i < 36; i++) {
+            if (isSafeFood(inv.getItem(i))) return true;
+        }
+        return false;
+    }
+
+    private static long computeMenuFingerprint(AbstractContainerMenu menu) {
+        long h = 0x9E3779B97F4A7C15L;
+        ItemStack carried = menu.getCarried();
+        if (!carried.isEmpty()) {
+            h = (h * 31L) ^ ((long) Item.getId(carried.getItem()) << 16) ^ carried.getCount();
+        }
+        for (int i = 0, n = menu.slots.size(); i < n; i++) {
+            ItemStack st = menu.slots.get(i).getItem();
+            if (!st.isEmpty()) {
+                h = (h * 31L) ^ ((long) i << 32) ^ ((long) Item.getId(st.getItem()) << 8) ^ st.getCount();
+            }
+        }
+        return h;
+    }
+
+    private static Map<Item, Integer> buildShoppingList(LocalPlayer player, boolean bulkWhileOpen) {
+        Map<Item, Integer> shopping = new HashMap<>();
+        Inventory inv = player.getInventory();
+        Map<Item, Integer> owned = countAllInventoryItems(inv);
+
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc != null ? mc.level : null;
+        int clutchBuffer = (level != null && SleekConfig.get().waterBucketClutch
+                && !player.getAbilities().invulnerable && !level.dimension().equals(Level.NETHER)) ? 1 : 0;
+        boolean creative = player.hasInfiniteMaterials();
+        List<MaterialTracker.MaterialEntry> liveMaterials = MaterialTracker.computeLiveMaterials();
+
+        int missingDistinctTypes = 0;
+        for (MaterialTracker.MaterialEntry entry : liveMaterials) {
+            if (entry.remainingToPlace() <= 0) continue;
+            if (depositedItemsThisTrip.contains(entry.item())) continue;
+            int rawHave = owned.getOrDefault(entry.item(), 0);
+            int have = (entry.item() == Items.WATER_BUCKET) ? Math.max(0, rawHave - clutchBuffer) : rawHave;
+            if (have == 0) missingDistinctTypes++;
+        }
+
+        boolean canRefillWaterLocally = !creative
+                && level != null
+                && !level.dimension().equals(Level.NETHER)
+                && owned.getOrDefault(Items.BUCKET, 0) > 0
+                && !currentTaggedWaterSources().isEmpty();
+
+        int waterRemaining = 0;
+        for (MaterialTracker.MaterialEntry entry : liveMaterials) {
+            if (entry.remainingToPlace() <= 0) continue;
+            if (entry.item() == Items.WATER_BUCKET) {
+                waterRemaining = entry.remainingToPlace();
+                if (canRefillWaterLocally) continue;
+            }
+            if (depositedItemsThisTrip.contains(entry.item())) continue;
+            int rawHave = owned.getOrDefault(entry.item(), 0);
+            int have = (entry.item() == Items.WATER_BUCKET) ? Math.max(0, rawHave - clutchBuffer) : rawHave;
+            int maxStack = Math.max(1, entry.iconStack().getMaxStackSize());
+            int minComfortable = Math.max(1, Math.round(maxStack * SleekConfig.get().restockThreshold));
+
+            // Preserve empty slots for missing block types before bulk-pulling extra stacks or unstackable buckets
+            int desiredTarget;
+            if (creative) {
+                desiredTarget = 1;
+            } else if (bulkWhileOpen && maxStack == 1) {
+                desiredTarget = Math.min(entry.remainingToPlace(), missingDistinctTypes > 1 ? 1 : 3);
+            } else if (bulkWhileOpen) {
+                desiredTarget = Math.min(entry.remainingToPlace(), maxStack * 3);
+            } else {
+                desiredTarget = Math.min(entry.remainingToPlace(), minComfortable);
+            }
+
+            if (have < entry.remainingToPlace() && (have == 0 || have < desiredTarget)) {
+                shopping.put(entry.item(), creative ? 1 : (entry.remainingToPlace() - have));
+            }
+        }
+
+        // Request empty Buckets when Water Work needs more buckets than currently owned (for infinite-pool refilling)
+        if (!creative && level != null && !level.dimension().equals(Level.NETHER)
+                && waterRemaining > 0 && !depositedItemsThisTrip.contains(Items.BUCKET)) {
+            int rawWater = owned.getOrDefault(Items.WATER_BUCKET, 0);
+            int rawEmpty = owned.getOrDefault(Items.BUCKET, 0);
+            int desiredBucketsTotal = Math.min(3, waterRemaining + clutchBuffer);
+            if (rawWater + rawEmpty < desiredBucketsTotal) {
+                shopping.put(Items.BUCKET, desiredBucketsTotal - (rawWater + rawEmpty));
+            }
+        }
+
+        if (SleekConfig.get().useBambooScaffolding && !depositedItemsThisTrip.contains(Items.SCAFFOLDING)) {
+            int scaffHave = owned.getOrDefault(Items.SCAFFOLDING, 0);
+            int minScaff = creative ? 1 : 32;
+            if (scaffHave < minScaff) {
+                shopping.put(Items.SCAFFOLDING, creative ? 1 : (64 - scaffHave));
+            }
+        }
+        if (SleekConfig.get().useTempSolidBlocks && !creative && level != null
+                && findUsableTempSolidItem(player, level, true) == null
+                && !depositedItemsThisTrip.contains(Items.COBBLESTONE)) {
+            Map<BlockPos, Map<Item, Integer>> mem = currentChestMemory();
+            for (Map<Item, Integer> contents : mem.values()) {
+                for (Item tempCand : SAFE_TEMP_SOLID_ITEMS) {
+                    if (contents.getOrDefault(tempCand, 0) > 0 && !depositedItemsThisTrip.contains(tempCand)) {
+                        BlockState st = Block.byItem(tempCand).defaultBlockState();
+                        if (!SleekConfig.get().cleanupTempSolidBlocks || hasFunctionalToolForBlock(inv, st, true)) {
+                            shopping.put(tempCand, Math.min(32, contents.getOrDefault(tempCand, 0)));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        return shopping;
+    }
+
+    private static boolean canSwapForAnyNeeded(Inventory inv, ClientLevel level, LocalPlayer player,
+                                               Map<Item, Integer> needed, boolean wantsFood) {
+        for (Item item : needed.keySet()) {
+            if (findBestDepositInvSlotFor(inv, level, player, item, false) >= 0) return true;
+        }
+        if (wantsFood && findBestDepositInvSlotFor(inv, level, player, Items.BREAD, true) >= 0) {
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean hasFunctionalToolForBlock(Inventory inv, BlockState state, boolean allowBag) {
+        if (inv == null || state == null) return false;
+        if (!state.requiresCorrectToolForDrops()) return true;
+        int limit = allowBag ? 36 : 9;
+        for (int i = 0; i < limit; i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty()) continue;
+            if (st.isCorrectToolForDrops(state)
+                    && (!st.isDamageableItem() || st.getMaxDamage() - st.getDamageValue() > 4)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static Item findBestToolItemForState(Inventory inv, BlockState state, boolean allowBag) {
+        if (inv == null || state == null) return null;
+        int limit = allowBag ? 36 : 9;
+        Item bestItem = null;
+        float bestSpeed = 1.4f;
+        for (int i = 0; i < limit; i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty() || st.getItem().toString().contains("sword")) continue;
+            if (st.isDamageableItem() && st.getMaxDamage() - st.getDamageValue() <= 4) continue;
+            float spd = st.getItem().getDestroySpeed(st, state);
+            if (state.requiresCorrectToolForDrops() && !st.isCorrectToolForDrops(state)) continue;
+            if (spd > bestSpeed) {
+                bestSpeed = spd;
+                bestItem = st.getItem();
+            }
+        }
+        return bestItem;
+    }
+
+    /**
+     * Returns a tool from the main inventory (slots 9–35) if it mines {@code state} meaningfully
+     * faster (or is the required drop tool) compared to anything currently on the hotbar (slots 0–8).
+     */
+    public static Item findBetterToolInBag(ClientLevel level, BlockPos pos, Inventory inv, BlockState state) {
+        if (inv == null || state == null) return null;
+        if (level != null && pos != null && state.getDestroySpeed(level, pos) == 0.0f) return null;
+
+        float bestHotbarScore = 1.0f;
+        for (int i = 0; i < 9; i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty() || st.getItem().toString().contains("sword")) continue;
+            if (st.isDamageableItem() && st.getMaxDamage() - st.getDamageValue() <= 4) continue;
+            float spd = st.getItem().getDestroySpeed(st, state);
+            float score = spd + (st.isCorrectToolForDrops(state) ? 20.0f : 0.0f);
+            if (score > bestHotbarScore) bestHotbarScore = score;
+        }
+
+        Item bestBagItem = null;
+        float bestBagScore = bestHotbarScore + 0.5f;
+        for (int i = 9; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty() || st.getItem().toString().contains("sword")) continue;
+            if (st.isDamageableItem() && st.getMaxDamage() - st.getDamageValue() <= 4) continue;
+            float spd = st.getItem().getDestroySpeed(st, state);
+            boolean correctTool = st.isCorrectToolForDrops(state);
+            if (!correctTool && spd <= 1.5f) continue;
+            float score = spd + (correctTool ? 20.0f : 0.0f);
+            if (score > bestBagScore && !isHotbarSwapOnCooldown(st.getItem())) {
+                bestBagScore = score;
+                bestBagItem = st.getItem();
+            }
+        }
+        return bestBagItem;
+    }
+
+    public static Item findUsableTempSolidItem(LocalPlayer player, ClientLevel level, boolean allowBag) {
+        if (player == null || !SleekConfig.get().useTempSolidBlocks) return null;
+        Inventory inv = player.getInventory();
+        boolean creative = player.hasInfiniteMaterials();
+        boolean needBreakTool = !creative && SleekConfig.get().cleanupTempSolidBlocks;
+        Map<Item, Integer> owned = countAllInventoryItems(inv);
+        Map<Item, Integer> remaining = new HashMap<>();
+        for (MaterialTracker.MaterialEntry entry : MaterialTracker.computeLiveMaterials()) {
+            if (entry.remainingToPlace() > 0) {
+                remaining.merge(entry.item(), entry.remainingToPlace(), Integer::sum);
+            }
+        }
+
+        // Pass 0: unused spare blocks | Pass 1: surplus beyond remaining | Pass 2: borrow blocks when auto-cleanup recovers them
+        int maxPasses = needBreakTool ? 3 : 2;
+        Item singleFallback = null;
+        for (int pass = 0; pass < maxPasses; pass++) {
+            for (Item cand : SAFE_TEMP_SOLID_ITEMS) {
+                if (!allowBag && findHotbarItem(inv, cand) < 0) continue;
+                int have = owned.getOrDefault(cand, 0);
+                if (have <= 0) continue;
+                int rem = remaining.getOrDefault(cand, 0);
+                if (!creative) {
+                    if (pass == 0 && rem > 0) continue;
+                    if (pass == 1 && have <= rem + 1) continue;
+                    if (pass == 2 && have < 2) continue;
+                }
+                BlockState st = Block.byItem(cand).defaultBlockState();
+                if (needBreakTool && !hasFunctionalToolForBlock(inv, st, true)) continue;
+                if (creative || have >= 3) return cand;
+                if (singleFallback == null) singleFallback = cand;
+            }
+            if (singleFallback != null) return singleFallback;
+        }
+        return null;
+    }
+
+    public static int countTempSolidItems(Inventory inv, Item tempItem) {
+        if (inv == null || tempItem == null || tempItem == Items.AIR) return 0;
+        return countItemInInventory(inv, tempItem);
+    }
+
+    private static int findKeepWaterSlot(Inventory inv, ClientLevel level) {
+        boolean needKeepWater = SleekConfig.get().waterBucketClutch
+                || (level != null && BlueprintManager.hasRemainingWaterWork(level));
+        if (!needKeepWater) return -1;
+        for (int i = 0; i < 36; i++) {
+            if (inv.getItem(i).is(Items.WATER_BUCKET)) return i;
+        }
+        return -1;
+    }
+
+    private static int findKeepScaffoldingSlot(Inventory inv) {
+        if (!SleekConfig.get().useBambooScaffolding) return -1;
+        int best = -1;
+        int bestCount = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && st.is(Items.SCAFFOLDING) && st.getCount() > bestCount) {
+                bestCount = st.getCount();
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    private static int findKeepFoodSlot(Inventory inv) {
+        if (!SleekConfig.get().autoEat) return -1;
+        int best = -1;
+        int bestCount = 0;
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (isSafeFood(st) && st.getCount() > bestCount) {
+                bestCount = st.getCount();
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    private static boolean isToolOrWeaponGear(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        if (stack.has(DataComponents.TOOL)
+                || stack.has(DataComponents.WEAPON)
+                || stack.has(DataComponents.EQUIPPABLE)) {
+            return true;
+        }
+        if (stack.isEnchanted()
+                || stack.getItem() instanceof BundleItem
+                || !stack.getItem().canFitInsideContainerItems()
+                || Block.byItem(stack.getItem()) instanceof ShulkerBoxBlock) {
+            return true;
+        }
+        String id = stack.getItem().toString();
+        return id.contains("sword") || id.contains("pickaxe") || id.contains("axe")
+                || id.contains("shovel") || id.contains("hoe") || id.contains("bow")
+                || id.contains("crossbow") || id.contains("trident") || id.contains("mace")
+                || id.contains("shears") || id.contains("totem") || id.contains("shield")
+                || id.contains("flint_and_steel") || id.contains("ender_pearl")
+                || id.contains("firework_rocket") || id.contains("elytra")
+                || id.contains("spyglass") || id.contains("brush") || id.contains("fishing_rod");
+    }
+
+    private static int findBestDepositInvSlotFor(Inventory inv, ClientLevel level, LocalPlayer player,
+                                                 Item wantedItem, boolean isFoodWant) {
+        int keepWaterSlot = findKeepWaterSlot(inv, level);
+        int keepScaffSlot = findKeepScaffoldingSlot(inv);
+        int keepFoodSlot = findKeepFoodSlot(inv);
+
+        boolean haveWanted = !isFoodWant && hasItemInInventory(inv, wantedItem);
+        Set<Item> immediateDry = BlueprintManager.getImmediateLayerDryItems(player, level);
+        Set<Item> activeLayer = BlueprintManager.getActiveLayerItems(player, level);
+        boolean dryPending = !immediateDry.isEmpty();
+
+        int wantedUrgency;
+        if (!isFoodWant && !haveWanted && immediateDry.contains(wantedItem)) wantedUrgency = 5;
+        else if (!isFoodWant && !haveWanted && activeLayer.contains(wantedItem)) wantedUrgency = 4;
+        else if (isFoodWant) wantedUrgency = hasAnySafeFoodInInventory(inv) ? 3 : 4;
+        else if (!haveWanted) wantedUrgency = 2; // missing item for a future layer: only displace finished/future leftovers
+        else wantedUrgency = 1; // top-up of item already carried only replaces Tier 0 unused items
+
+        Map<Item, Integer> remainingMap = new HashMap<>();
+        for (MaterialTracker.MaterialEntry e : MaterialTracker.computeLiveMaterials()) {
+            remainingMap.put(e.item(), e.remainingToPlace());
+        }
+        Map<Item, Integer> invSlotCounts = new HashMap<>();
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty()) invSlotCounts.merge(st.getItem(), 1, Integer::sum);
+        }
+
+        boolean keepOneEmptyBucket = level != null && BlueprintManager.hasRemainingWaterWork(level)
+                && !hasSpendableWaterBucket(player, level) && wantedItem != Items.WATER_BUCKET;
+
+        int bestSlot = -1;
+        int bestTier = Integer.MAX_VALUE;
+        int bestSecondary = Integer.MAX_VALUE;
+
+        for (int i = 0; i < 36; i++) {
+            if (i == keepWaterSlot || i == keepScaffSlot || i == keepFoodSlot) continue;
+            if (lootBlockedDepositSlots.contains(i)) continue;
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty() || st.is(wantedItem)) continue;
+            Item item = st.getItem();
+            if (withdrawnItemsThisTrip.contains(item) && (activeLayer.contains(item) || wantedUrgency < 5)) continue;
+            if (isToolOrWeaponGear(st)) continue;
+
+            int slotDupes = invSlotCounts.getOrDefault(item, 0);
+            if (item == Items.BUCKET && keepOneEmptyBucket && slotDupes <= 1) continue;
+
+            int remaining = remainingMap.getOrDefault(item, 0);
+            int tier;
+            if (remaining <= 0 && !item.equals(Items.WATER_BUCKET) && !item.equals(Items.SCAFFOLDING)) {
+                tier = 0;
+            } else if (!activeLayer.contains(item) && !item.equals(Items.WATER_BUCKET) && !item.equals(Items.SCAFFOLDING)) {
+                tier = 1;
+            } else if (slotDupes >= 2) {
+                tier = 2;
+            } else if (activeLayer.contains(item) && !immediateDry.contains(item) && dryPending) {
+                tier = 3;
+            } else {
+                tier = 5;
+            }
+
+            if (tier >= wantedUrgency) continue;
+
+            // Prefer bag slots (9..35) before hotbar (0..8), unstackables / smaller stacks first within same tier
+            int hotbarPenalty = (i < 9) ? 100 : 0;
+            int unstackableBonus = (st.getMaxStackSize() == 1) ? 0 : st.getCount();
+            int secondary = hotbarPenalty + unstackableBonus;
+            if (tier < bestTier || (tier == bestTier && secondary < bestSecondary)) {
+                bestTier = tier;
+                bestSecondary = secondary;
+                bestSlot = i;
+            }
+        }
+        return bestSlot;
+    }
+
+    private static int findEmptyContainerSlot(AbstractContainerMenu menu, Inventory inv, ItemStack candidate) {
+        for (int i = 0; i < menu.slots.size(); i++) {
+            Slot s = menu.slots.get(i);
+            if (s.container != inv && s.getItem().isEmpty() && (candidate.isEmpty() || s.mayPlace(candidate))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int findEmptyPlayerMenuSlot(AbstractContainerMenu menu, Inventory inv, ItemStack candidate) {
+        for (int i = 0; i < menu.slots.size(); i++) {
+            Slot s = menu.slots.get(i);
+            if (s.container == inv && s.getItem().isEmpty() && (candidate.isEmpty() || s.mayPlace(candidate))) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int findMenuSlotForPlayerInv(AbstractContainerMenu menu, Inventory inv, int invIndex) {
+        for (int i = 0; i < menu.slots.size(); i++) {
+            Slot s = menu.slots.get(i);
+            if (s.container == inv && s.getContainerSlot() == invIndex) return i;
+        }
+        return -1;
+    }
+
+    private static boolean canFitItem(Inventory inv, ItemStack candidate, int freeSlots) {
+        if (freeSlots >= 1) return true;
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && ItemStack.isSameItemSameComponents(st, candidate) && st.getCount() < st.getMaxStackSize()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean canTopUpAnyItem(Inventory inv, Map<Item, Integer> needed, boolean wantsFood) {
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty() || st.getCount() >= st.getMaxStackSize()) continue;
+            if (needed.getOrDefault(st.getItem(), 0) > 0) return true;
+            if (wantsFood && isSafeFood(st)) return true;
+        }
+        return false;
+    }
+
+    private static boolean pickNextChestAndWalk(ClientLevel level, LocalPlayer player,
+                                                Map<Item, Integer> needed, boolean wantsFood) {
+        Set<BlockPos> taggedChests = currentTaggedChests();
+        Map<BlockPos, Map<Item, Integer>> chestMemory = currentChestMemory();
+
+        List<BlockPos> candidates = new ArrayList<>();
+        List<BlockPos> staleMemoryCandidates = new ArrayList<>();
+        for (BlockPos pos : taggedChests) {
+            if (checkedThisTrip.contains(pos)) continue;
+            Long badUntil = badChestUntilTick.get(pos);
+            if (badUntil != null) {
+                if (localTick < badUntil) continue;
+                badChestUntilTick.remove(pos);
+            }
+            if (level.isLoaded(pos)) {
+                if (!isSupplyContainer(level.getBlockState(pos))) {
+                    if (chestMemory.containsKey(pos)) {
+                        chestMemory.remove(pos);
+                        chestTamperingDetected = true;
+                    }
+                    continue;
+                }
+                if (isContainerInteractBlocked(level, pos)) continue;
+            }
+
+            Map<Item, Integer> mem = chestMemory.get(pos);
+            if (mem != null && !containsAnyNeeded(mem, needed, wantsFood)) {
+                staleMemoryCandidates.add(pos);
+                continue;
+            }
+
+            candidates.add(pos);
+        }
+        // Re-verify previously-remembered chests after 30s (600 ticks) if completely stalled on a missing item
+        if (candidates.isEmpty() && !staleMemoryCandidates.isEmpty()
+                && localTick - lastChestMemoryPurgeTick >= 600) {
+            lastChestMemoryPurgeTick = localTick;
+            candidates.addAll(staleMemoryCandidates);
+            SleekClient.debugLog("[Sleek] Re-checking {} remembered supply chest(s) for restocked items", candidates.size());
+        }
+        if (candidates.isEmpty()) return false;
+
+        candidates.sort(Comparator
+                .comparingInt((BlockPos p) -> chestMemory.containsKey(p) ? 0 : 1)
+                .thenComparingDouble(p -> player.position().distanceToSqr(p.getX() + 0.5, p.getY(), p.getZ() + 0.5)));
+
+        // Only vary chest order between two chests with the SAME memory status (never skip a known chest for an unknown one)
+        if (candidates.size() >= 2
+                && chestMemory.containsKey(candidates.get(0)) == chestMemory.containsKey(candidates.get(1))
+                && RNG.nextFloat() < 0.22f) {
+            BlockPos alt = candidates.get(1);
+            candidates.set(1, candidates.get(0));
+            candidates.set(0, alt);
+        }
+
+        BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
+        for (BlockPos chestPos : candidates) {
+            BlockPos spot = level.isLoaded(chestPos)
+                    ? findStandingSpotForChest(level, player, chestPos)
+                    : chestPos.above();
+            if (spot == null) continue;
+
+            if (!spot.equals(feetNow)) {
+                if (!HumanNavigator.navigateTo(level, player, spot)) continue;
+            }
+
+            targetChest = chestPos;
+            standSpot = spot;
+            cursorSwapPlayerMenuSlot = -1;
+            cursorSwapChestMenuSlot = -1;
+            phase = Phase.WALK_TO_CHEST;
+            phaseTicks = 0;
+            aimStarted = false;
+            settleTicks = 0;
+            chestOpenAttemptIndex = 0;
+            return true;
+        }
+        targetChest = null;
+        standSpot = null;
+        phase = Phase.IDLE;
+        return false;
+    }
+
+    private static BlockPos findStandingSpotForChest(ClientLevel level, LocalPlayer player, BlockPos chestPos) {
+        record Spot(BlockPos pos, double dSq) {}
+        List<Spot> spots = new ArrayList<>();
+
+        BlockPos partner = getDoubleChestPartner(level, chestPos);
+        Vec3 targetCenter = partner != null
+                ? Vec3.atCenterOf(chestPos).add(Vec3.atCenterOf(partner)).scale(0.5)
+                : Vec3.atCenterOf(chestPos);
+
+        for (int dy = -3; dy <= 2; dy++) {
+            for (int dx = -4; dx <= 4; dx++) {
+                for (int dz = -4; dz <= 4; dz++) {
+                    BlockPos feet = chestPos.offset(dx, dy, dz);
+                    if (feet.equals(chestPos) || feet.equals(partner)) continue;
+                    boolean dry = HumanNavigator.isWalkableSpot(level, feet);
+                    boolean shallowWet = !dry && HumanNavigator.isShallowSurfaceWaterSpot(level, feet);
+                    if (!dry && !shallowWet) continue;
+
+                    Vec3 eye = new Vec3(feet.getX() + 0.5, feet.getY() + EYE_HEIGHT, feet.getZ() + 0.5);
+                    boolean inReachSelf = eye.distanceToSqr(Vec3.atCenterOf(chestPos)) <= REACH * REACH;
+                    boolean inReachPartner = partner != null && eye.distanceToSqr(Vec3.atCenterOf(partner)) <= REACH * REACH;
+                    if (!inReachSelf && !inReachPartner) continue;
+
+                    if (findVisibleChestPointFromEye(level, player, eye, chestPos, 0) == null) continue;
+                    double dSq = eye.distanceToSqr(targetCenter) * 1.5
+                            + player.position().distanceToSqr(feet.getX() + 0.5, feet.getY(), feet.getZ() + 0.5) * 0.2
+                            + (shallowWet ? 25.0 : 0.0);
+                    spots.add(new Spot(feet, dSq));
+                }
+            }
+        }
+        spots.sort(Comparator.comparingDouble(Spot::dSq));
+
+        BlockPos startFeet = HumanNavigator.getPlayerFeetPos(player);
+        for (int i = 0; i < Math.min(8, spots.size()); i++) {
+            BlockPos s = spots.get(i).pos();
+            if (s.equals(startFeet)) return s;
+            if (startFeet.distSqr(s) > HumanNavigator.MAX_ASTAR_RANGE * HumanNavigator.MAX_ASTAR_RANGE) {
+                if (HumanNavigator.canAttemptLongRangeWalk(level, startFeet, s)) return s;
+                continue;
+            }
+            if (HumanNavigator.computeAStarPath(level, startFeet, s) != null) {
+                return s;
+            }
+        }
+        // Fallback when a winding 10–28b farm path hits short A*'s 3.5ms cap: let navigateTo's horizon A* walk around!
+        if (!spots.isEmpty() && startFeet.distSqr(chestPos) > 10 * 10) {
+            BlockPos bestSpot = spots.get(0).pos();
+            if (HumanNavigator.canAttemptLongRangeWalk(level, startFeet, bestSpot)) {
+                return bestSpot;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isContainerInteractBlocked(ClientLevel level, BlockPos chestPos) {
+        if (level == null || chestPos == null || !level.isLoaded(chestPos)) return false;
+        BlockState st = level.getBlockState(chestPos);
+        if (st.getBlock() instanceof ChestBlock) {
+            if (ChestBlock.isChestBlockedAt(level, chestPos)) return true;
+            BlockPos partner = getDoubleChestPartner(level, chestPos);
+            if (partner != null && ChestBlock.isChestBlockedAt(level, partner)) return true;
+        } else if (st.getBlock() instanceof ShulkerBoxBlock) {
+            if (level.getBlockEntity(chestPos) instanceof ShulkerBoxBlockEntity sb
+                    && sb.getAnimationStatus() == ShulkerBoxBlockEntity.AnimationStatus.CLOSED
+                    && st.hasProperty(ShulkerBoxBlock.FACING)) {
+                Direction facing = st.getValue(ShulkerBoxBlock.FACING);
+                AABB lid = Shulker.getProgressDeltaAabb(1.0F, facing, 0.0F, 0.5F, Vec3.atBottomCenterOf(chestPos))
+                        .deflate(1.0E-6D);
+                if (!level.noCollision(lid)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static BlockPos getDoubleChestPartner(ClientLevel level, BlockPos pos) {
+        BlockState state = level.getBlockState(pos);
+        if (state.getBlock() instanceof ChestBlock && state.hasProperty(ChestBlock.TYPE)) {
+            ChestType type = state.getValue(ChestBlock.TYPE);
+            if (type != ChestType.SINGLE) {
+                BlockPos other = pos.relative(ChestBlock.getConnectedDirection(state));
+                if (level.getBlockState(other).getBlock() instanceof ChestBlock) {
+                    return other;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Vec3 findVisibleChestPoint(ClientLevel level, LocalPlayer player, BlockPos chestPos) {
+        return findVisibleChestPointFromEye(level, player, player.getEyePosition(), chestPos, 0);
+    }
+
+    private static Vec3 findVisibleChestPoint(ClientLevel level, LocalPlayer player, BlockPos chestPos, int attemptIndex) {
+        return findVisibleChestPointFromEye(level, player, player.getEyePosition(), chestPos, attemptIndex);
+    }
+
+    private static Vec3 findVisibleChestPointFromEye(ClientLevel level, LocalPlayer player, Vec3 eye, BlockPos chestPos, int attemptIndex) {
+        BlockPos partner = getDoubleChestPartner(level, chestPos);
+        BlockPos[] halves = partner != null ? new BlockPos[]{chestPos, partner} : new BlockPos[]{chestPos};
+        List<Vec3> valid = new ArrayList<>();
+
+        for (BlockPos half : halves) {
+            BlockState st = level.getBlockState(half);
+            if (!isSupplyContainer(st)) continue;
+            var shape = st.getShape(level, half);
+            var box = shape.isEmpty() ? new AABB(half) : shape.bounds().move(half);
+            Vec3 center = box.getCenter();
+            Vec3[] candidates = {
+                    center,
+                    new Vec3(center.x, box.maxY, center.z),
+                    new Vec3(box.minX, center.y, center.z),
+                    new Vec3(box.maxX, center.y, center.z),
+                    new Vec3(center.x, center.y, box.minZ),
+                    new Vec3(center.x, center.y, box.maxZ),
+                    new Vec3(center.x - 0.24, box.maxY, center.z),
+                    new Vec3(center.x + 0.24, box.maxY, center.z),
+                    new Vec3(center.x, box.maxY, center.z - 0.24),
+                    new Vec3(center.x, box.maxY, center.z + 0.24),
+                    new Vec3(center.x, box.minY, center.z)
+            };
+            for (Vec3 pt : candidates) {
+                if (eye.distanceToSqr(pt) > REACH * REACH) continue;
+                Vec3 end = pt.add(pt.subtract(eye).normalize().scale(0.16));
+                BlockHitResult clip = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+                if (clip.getType() != HitResult.Type.BLOCK || !isSameChest(level, clip.getBlockPos(), chestPos)) continue;
+                Vec3 hitLoc = clip.getLocation();
+                EntityHitResult entityBlock = ProjectileUtil.getEntityHitResult(
+                        player, eye, hitLoc, new AABB(eye, hitLoc).inflate(0.25),
+                        e -> !e.isSpectator() && e.isPickable(), eye.distanceToSqr(hitLoc));
+                if (entityBlock == null) {
+                    valid.add(hitLoc);
+                }
+            }
+        }
+        if (valid.isEmpty()) return null;
+        return valid.get(Math.floorMod(attemptIndex, valid.size()));
+    }
+
+    private static void updateChestMemory(BlockPos chestPos, AbstractContainerMenu menu, Inventory playerInv) {
+        if (chestPos == null) return;
+        Map<Item, Integer> contents = new HashMap<>();
+        for (Slot slot : menu.slots) {
+            if (slot.container == playerInv) continue;
+            ItemStack st = slot.getItem();
+            if (!st.isEmpty()) {
+                contents.merge(st.getItem(), st.getCount(), Integer::sum);
+            }
+        }
+        currentChestMemory().put(chestPos, contents);
+        chestMemorySavedAtTick.put(chestPos.immutable(), localTick);
+        if (phase == Phase.IDLE) {
+            passiveChestMemoryDirty = true;
+        }
+    }
+
+    private static void findUnrelatedBagTidyPair(Inventory inv, int excludedSlot) {
+        for (int a = 9; a < 36; a++) {
+            if (a == excludedSlot) continue;
+            ItemStack sa = inv.getItem(a);
+            if (sa.isEmpty() || !sa.isStackable() || sa.getCount() >= sa.getMaxStackSize()) continue;
+            for (int b = a + 1; b < 36; b++) {
+                if (b == excludedSlot) continue;
+                ItemStack sb = inv.getItem(b);
+                if (!sb.isEmpty() && ItemStack.isSameItemSameComponents(sa, sb)
+                        && sb.getCount() < sb.getMaxStackSize()) {
+                    tidyBagFromSlot = b;
+                    tidyBagToSlot = a;
+                    return;
+                }
+            }
+        }
+    }
+
+    private static void recordPassiveOpenChestIfNearby(Minecraft mc, LocalPlayer player) {
+        if (!(player.containerMenu instanceof ChestMenu || player.containerMenu instanceof ShulkerBoxMenu)) {
+            return;
+        }
+        Set<BlockPos> taggedChests = currentTaggedChests();
+        if (taggedChests.isEmpty()) return;
+
+        int menuId = player.containerMenu.containerId;
+        if (menuId == passiveMenuContainerId && passiveOpenChestPos != null && taggedChests.contains(passiveOpenChestPos)) {
+            updateChestMemory(passiveOpenChestPos, player.containerMenu, player.getInventory());
+            passiveChestMemoryDirty = true;
+            return;
+        }
+
+        // First prefer the exact chest the player is aiming at so dense chest walls never cross-contaminate
+        if (mc.level != null && mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
+            BlockPos hitPos = bhr.getBlockPos();
+            BlockState hitState = mc.level.getBlockState(hitPos);
+            if (isSupplyContainer(hitState)) {
+                BlockPos canonical = canonicalChestPos(mc.level, hitPos, hitState);
+                if (taggedChests.contains(canonical)) {
+                    passiveMenuContainerId = menuId;
+                    passiveOpenChestPos = canonical;
+                    updateChestMemory(canonical, player.containerMenu, player.getInventory());
+                    return;
+                }
+            }
+        }
+
+        // Fallback: closest tagged chest within reach AND roughly in front of the player's gaze
+        BlockPos closest = null;
+        double bestDistSq = 5.0 * 5.0;
+        Vec3 eye = player.getEyePosition();
+        Vec3 look = player.getViewVector(1.0f).normalize();
+        for (BlockPos pos : taggedChests) {
+            Vec3 toChest = Vec3.atCenterOf(pos).subtract(eye);
+            double dSq = toChest.lengthSqr();
+            if (dSq <= bestDistSq && dSq > 0.01 && toChest.normalize().dot(look) >= 0.72) {
+                bestDistSq = dSq;
+                closest = pos;
+            }
+        }
+        if (closest != null) {
+            passiveMenuContainerId = menuId;
+            passiveOpenChestPos = closest;
+            updateChestMemory(closest, player.containerMenu, player.getInventory());
+        }
+    }
+
+    private static boolean containsAnyNeeded(Map<Item, Integer> chestContents, Map<Item, Integer> needed, boolean wantsFood) {
+        for (Item item : needed.keySet()) {
+            if (chestContents.getOrDefault(item, 0) > 0) return true;
+        }
+        if (wantsFood) {
+            for (Item item : chestContents.keySet()) {
+                if (isSafeFood(new ItemStack(item))) return true;
+            }
+        }
+        return false;
+    }
+
+    private static void swapBagToHotbar(Minecraft mc, LocalPlayer player, int mainBagSlot, int hotbarSlot) {
+        if (mc.gameMode == null) return;
+        mc.gameMode.handleContainerInput(
+                player.inventoryMenu.containerId,
+                mainBagSlot,
+                hotbarSlot,
+                ContainerInput.SWAP,
+                player
+        );
+    }
+
+    private static int findHotbarFood(Inventory inv) {
+        for (int i = 0; i < 9; i++) {
+            if (isSafeFood(inv.getItem(i))) return i;
+        }
+        return -1;
+    }
+
+    private static Item findMainBagFoodItem(Inventory inv) {
+        for (int i = 9; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (isSafeFood(st)) return st.getItem();
+        }
+        return null;
+    }
+
+    private static int pickEmptyOrUnusedHotbarSlot(Inventory inv, ClientLevel level, LocalPlayer player) {
+        int[] order = SleekConfig.get().autoSortHotbar
+                ? new int[]{3, 4, 5, 6, 7, 2, 1, 0, 8}
+                : new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8};
+        for (int s : order) {
+            if (inv.getItem(s).isEmpty()) return s;
+        }
+        Set<Item> neededItems = new HashSet<>();
+        for (MaterialTracker.MaterialEntry e : MaterialTracker.computeLiveMaterials()) {
+            if (e.remainingToPlace() > 0) neededItems.add(e.item());
+        }
+        Set<Item> activeItems = (level != null && player != null)
+                ? BlueprintManager.getActiveLayerItems(player, level) : Set.of();
+        for (int s : order) {
+            ItemStack st = inv.getItem(s);
+            if (!isProtectedItem(st) && !neededItems.contains(st.getItem()) && !activeItems.contains(st.getItem())) {
+                return s;
+            }
+        }
+        return -1;
+    }
+
+    private static int pickSafeHotbarSlot(Inventory inv, boolean forScaffolding, Item wantedItem) {
+        Minecraft mc = Minecraft.getInstance();
+        ClientLevel level = mc != null ? mc.level : null;
+        int keepWaterHotbar = -1;
+        if (SleekConfig.get().waterBucketClutch || (level != null && BlueprintManager.hasRemainingWaterWork(level))) {
+            for (int i = 0; i < 9; i++) {
+                if (inv.getItem(i).is(Items.WATER_BUCKET)) {
+                    keepWaterHotbar = i;
+                    break;
+                }
+            }
+        }
+        int keepScaffHotbar = -1;
+        int hotbarScaffTotal = 0;
+        if (SleekConfig.get().useBambooScaffolding) {
+            int bestScaffCount = 0;
+            for (int i = 0; i < 9; i++) {
+                ItemStack st = inv.getItem(i);
+                if (!st.isEmpty() && st.is(Items.SCAFFOLDING)) {
+                    hotbarScaffTotal += st.getCount();
+                    if (st.getCount() > bestScaffCount) {
+                        bestScaffCount = st.getCount();
+                        keepScaffHotbar = i;
+                    }
+                }
+            }
+        }
+
+        if (forScaffolding && SleekConfig.get().autoSortHotbar && !isProtectedItem(inv.getItem(2))
+                && 2 != keepWaterHotbar && 2 != keepScaffHotbar) {
+            return 2;
+        }
+        int[] order = SleekConfig.get().autoSortHotbar
+                ? new int[]{3, 4, 5, 6, 7, 2, 1, 0, 8}
+                : new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8};
+
+        for (int s : order) {
+            if (inv.getItem(s).isEmpty()) return s;
+        }
+
+        Set<Item> neededItems = new HashSet<>();
+        for (MaterialTracker.MaterialEntry e : MaterialTracker.computeLiveMaterials()) {
+            if (e.remainingToPlace() > 0) neededItems.add(e.item());
+        }
+        Set<Item> activeItems = (level != null && mc != null && mc.player != null)
+                ? BlueprintManager.getActiveLayerItems(mc.player, level) : Set.of();
+
+        for (int s : order) {
+            ItemStack st = inv.getItem(s);
+            if (!isProtectedItem(st) && !neededItems.contains(st.getItem())) {
+                return s;
+            }
+        }
+        for (int s : order) {
+            ItemStack st = inv.getItem(s);
+            if (!isProtectedItem(st) && !activeItems.contains(st.getItem()) && s != inv.getSelectedSlot()) {
+                return s;
+            }
+        }
+        for (int s : order) {
+            if (!isProtectedItem(inv.getItem(s)) && s != inv.getSelectedSlot()) {
+                return s;
+            }
+        }
+        for (int s : order) {
+            if (!isProtectedItem(inv.getItem(s))) return s;
+        }
+
+        // All hotbar slots hold "protected" items: swap duplicates, buckets, or extra gear into the main bag
+        // while keeping at least 1 Water Bucket and 1 stack of Scaffolding (and keeping extra scaffolding if <32 total).
+        for (int s : order) {
+            if (s == keepWaterHotbar || s == keepScaffHotbar) continue;
+            ItemStack st = inv.getItem(s);
+            if (st.is(Items.SCAFFOLDING) && hotbarScaffTotal < 32) continue;
+            if (!isToolOrWeaponGear(st) && !isSafeFood(st) && !st.is(wantedItem)) {
+                return s;
+            }
+        }
+        for (int s : order) {
+            if (s == keepWaterHotbar || s == keepScaffHotbar) continue;
+            ItemStack st = inv.getItem(s);
+            String id = st.getItem().toString();
+            if (!id.contains("pickaxe") && !id.contains("totem") && !isSafeFood(st)) {
+                return s;
+            }
+        }
+        for (int s : order) {
+            if (s != keepWaterHotbar && s != keepScaffHotbar && s != inv.getSelectedSlot()) {
+                return s;
+            }
+        }
+        for (int s : order) {
+            if (s != keepWaterHotbar && s != keepScaffHotbar) {
+                return s;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isProtectedItem(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        return isSafeFood(stack) || isProtectedNonFood(stack);
+    }
+
+    private static boolean isProtectedNonFood(ItemStack stack) {
+        if (stack.isEmpty()) return false;
+        if (stack.is(Items.SCAFFOLDING) && SleekConfig.get().useBambooScaffolding) return true;
+        Minecraft mc = Minecraft.getInstance();
+        boolean needsWater = mc != null && mc.level != null && BlueprintManager.hasRemainingWaterWork(mc.level);
+        boolean needsLava = mc != null && mc.level != null && BlueprintManager.hasRemainingLavaWork(mc.level);
+        if (stack.is(Items.WATER_BUCKET) && (SleekConfig.get().waterBucketClutch || needsWater)) return true;
+        if (stack.is(Items.LAVA_BUCKET) && needsLava) return true;
+        if (stack.is(Items.BUCKET) && (needsWater || needsLava)) return true;
+        return isToolOrWeaponGear(stack);
+    }
+
+    private static boolean isSafeFood(ItemStack stack) {
+        if (stack.isEmpty() || !stack.has(DataComponents.FOOD)) return false;
+        return !stack.is(Items.ROTTEN_FLESH)
+                && !stack.is(Items.SPIDER_EYE)
+                && !stack.is(Items.PUFFERFISH)
+                && !stack.is(Items.POISONOUS_POTATO)
+                && !stack.is(Items.CHORUS_FRUIT)
+                && !stack.is(Items.SUSPICIOUS_STEW)
+                && !stack.is(Items.CHICKEN)
+                && !stack.is(Items.GOLDEN_APPLE)
+                && !stack.is(Items.ENCHANTED_GOLDEN_APPLE);
+    }
+
+    private static int findMainBagItem(Inventory inv, Item item) {
+        for (int i = 9; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty() && st.is(item)) return i;
+        }
+        return -1;
+    }
+
+    private static Map<Item, Integer> countAllInventoryItems(Inventory inv) {
+        Map<Item, Integer> map = new HashMap<>();
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (!st.isEmpty()) map.merge(st.getItem(), st.getCount(), Integer::sum);
+        }
+        return map;
+    }
+
+    private static int countEmptyBagSlots(Inventory inv) {
+        int empty = 0;
+        for (int i = 0; i < 36; i++) {
+            if (inv.getItem(i).isEmpty()) empty++;
+        }
+        return empty;
+    }
+
+    public static boolean isSupplyContainer(BlockState state) {
+        Block b = state.getBlock();
+        return b instanceof ChestBlock || b instanceof BarrelBlock || b instanceof ShulkerBoxBlock;
+    }
+
+    private static BlockPos canonicalChestPos(ClientLevel level, BlockPos pos, BlockState state) {
+        if (state.getBlock() instanceof ChestBlock && state.hasProperty(ChestBlock.TYPE)) {
+            ChestType type = state.getValue(ChestBlock.TYPE);
+            if (type != ChestType.SINGLE) {
+                BlockPos other = pos.relative(ChestBlock.getConnectedDirection(state));
+                if (level.getBlockState(other).getBlock() instanceof ChestBlock) {
+                    return pos.compareTo(other) <= 0 ? pos : other;
+                }
+            }
+        }
+        return pos;
+    }
+
+    private static boolean isSameChest(ClientLevel level, BlockPos a, BlockPos b) {
+        if (a.equals(b)) return true;
+        BlockState sa = level.getBlockState(a);
+        BlockState sb = level.getBlockState(b);
+        return isSupplyContainer(sa) && isSupplyContainer(sb)
+                && canonicalChestPos(level, a, sa).equals(canonicalChestPos(level, b, sb));
+    }
+}

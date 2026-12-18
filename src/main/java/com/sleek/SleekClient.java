@@ -1,0 +1,244 @@
+package com.sleek;
+
+import com.sleek.human.HumanNavigator;
+import com.sleek.survival.SurvivalSupplyManager;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
+import com.mojang.blaze3d.platform.InputConstants;
+import com.sleek.blueprint.BlueprintLibrary;
+import com.sleek.blueprint.BlueprintManager;
+import com.sleek.config.SleekConfig;
+import com.sleek.config.SleekSessionStore;
+import com.sleek.conformance.ClickArbiter;
+import com.sleek.conformance.ProtocolTrace;
+import com.sleek.conformance.RotationFreeze;
+import com.sleek.conformance.StationaryGate;
+import com.sleek.conformance.TranslationProbeGuard;
+import com.sleek.human.HumanLookController;
+import com.sleek.human.HumanPlacer;
+import com.sleek.ui.SleekDashboardScreen;
+import com.sleek.ui.SleekHud;
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+import com.sleek.human.ScaffoldController;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.entity.projectile.ProjectileUtil;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+public class SleekClient implements ClientModInitializer {
+    public static final String MOD_ID = "sleek";
+    public static final Logger LOGGER = LoggerFactory.getLogger("SleekClient");
+
+    private static KeyMapping openMenuKey;
+    private static KeyMapping panicStopKey;
+    private static boolean paused = false;
+    private static ResourceKey<Level> lastDimension = null;
+    private static String activeWorldKey = null;
+
+    @Override
+    public void onInitializeClient() {
+        SleekConfig.load();
+        SleekSessionStore.load();
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> {
+            if (activeWorldKey != null && client.level != null) {
+                SleekSessionStore.saveCurrentWorld();
+                SleekSessionStore.flushSync();
+            }
+            HumanPlacer.stop();
+        });
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
+            if (activeWorldKey != null) {
+                SleekSessionStore.saveCurrentWorld();
+            }
+            HumanPlacer.stop();
+            HumanLookController.resetAll();
+            RotationFreeze.reset();
+            StationaryGate.reset();
+            ProtocolTrace.resetSession();
+            if (client.options != null) {
+                client.options.keyUse.setDown(false);
+            }
+            BlueprintManager.clearPlacement(false);
+            ScaffoldController.clearPlacedHistory();
+            SurvivalSupplyManager.clearAllDimensions();
+            paused = false;
+            lastDimension = null;
+            activeWorldKey = null;
+        });
+        BlueprintLibrary.refresh();
+
+        // Register Keybinds
+        KeyMapping.Category sleekCategory = KeyMapping.Category.register(
+                Identifier.fromNamespaceAndPath(MOD_ID, "main")
+        );
+
+        openMenuKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.sleek.open_menu",
+                InputConstants.Type.KEYBOARD,
+                InputConstants.KEY_RSHIFT,
+                sleekCategory
+        ));
+
+        panicStopKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.sleek.panic_stop",
+                InputConstants.Type.KEYBOARD,
+                InputConstants.KEY_P,
+                sleekCategory
+        ));
+
+        // Register minimal corner HUD
+        HudElementRegistry.attachElementAfter(
+                VanillaHudElements.HOTBAR,
+                Identifier.fromNamespaceAndPath(MOD_ID, "hud"),
+                SleekHud::extract
+        );
+
+        // Per-frame smooth mouse gliding at full monitor FPS (matches real MouseHandler.turnPlayer!)
+        LevelRenderEvents.START_MAIN.register(context -> HumanLookController.onRenderFrame(net.minecraft.client.Minecraft.getInstance()));
+
+        // Register native 26.3 3D Blueprint Gizmos preview
+        LevelRenderEvents.BEFORE_GIZMOS.register(context -> BlueprintManager.emitGizmos());
+
+        // Main client tick loop — runs in START_CLIENT_TICK (BEFORE gameMode.tick, pick, level.tickEntities,
+        // and LocalPlayer.sendChanges) so all clicks, rotations, hotbar swaps, and key presses match vanilla
+        // Minecraft's exact client packet order with zero Post/BadPackets anomalies!
+        ClientTickEvents.START_CLIENT_TICK.register(client -> {
+            TranslationProbeGuard.resetOnTick();
+            ProtocolTrace.tickClock();
+            ClickArbiter.beginTick(ProtocolTrace.getTick());
+            RotationFreeze.beginTick(client.player);
+
+            if (client.player != null && !client.isPaused()) {
+                boolean flushed = HumanLookController.flushPendingFrameStep(client.player);
+                if ((flushed || HumanPlacer.isSessionActive()) && client.level != null) {
+                    refreshCrosshairHitResult(client);
+                }
+                StationaryGate.tick(client.player);
+                HumanNavigator.tickClock();
+                SurvivalSupplyManager.tickClock();
+            } else {
+                StationaryGate.reset();
+            }
+            // Safety guard: immediately halt building if the player switches dimensions (e.g. Nether portal)
+            if (client.level != null) {
+                if (client.player != null) {
+                    String worldKey = SleekSessionStore.getWorldKey(client);
+                    if (worldKey != null && !worldKey.equals(activeWorldKey)) {
+                        activeWorldKey = worldKey;
+                        SleekSessionStore.onWorldJoined(client);
+                    }
+                }
+                ResourceKey<Level> dim = client.level.dimension();
+                if (lastDimension != null && !lastDimension.equals(dim)) {
+                    HumanLookController.resetAll();
+                    RotationFreeze.reset();
+                    StationaryGate.reset();
+                    ScaffoldController.clearPlacedHistory();
+                    if (HumanPlacer.isSessionActive()) {
+                        HumanPlacer.stop();
+                        paused = false;
+                        if (client.player != null) {
+                            client.gui.hud.setOverlayMessage(
+                                    Component.literal("§e[Sleek] Builder stopped (dimension changed)"),
+                                    false
+                            );
+                        }
+                    }
+                    if (!BlueprintManager.hasAnyPlacement()
+                            && SleekSessionStore.hasSavedBlueprint(client)
+                            && SleekSessionStore.isSavedBlueprintInCurrentDimension(client)) {
+                        SleekSessionStore.onWorldJoined(client);
+                    }
+                }
+                lastDimension = dim;
+            } else {
+                lastDimension = null;
+                activeWorldKey = null;
+            }
+
+            while (openMenuKey.consumeClick()) {
+                if (client.gui.screen() instanceof SleekDashboardScreen) {
+                    client.gui.setScreen(null);
+                } else {
+                    client.gui.setScreen(new SleekDashboardScreen(client.gui.screen()));
+                }
+            }
+
+            while (panicStopKey.consumeClick()) {
+                if (!HumanPlacer.isSessionActive() && !paused) {
+                    HumanNavigator.stop(client);
+                    continue;
+                }
+                paused = !paused;
+                if (paused) {
+                    HumanNavigator.stop(client);
+                }
+                if (client.player != null) {
+                    client.gui.hud.setOverlayMessage(
+                            Component.literal(paused ? "§e[Sleek] Builder Paused" : "§b[Sleek] Builder Resumed"),
+                            false
+                    );
+                }
+            }
+
+            BlueprintManager.tickStats();
+            HumanPlacer.tick(client);
+        });
+
+        debugLog("Initialized client modules (native A* pathfinder ready)");
+    }
+
+    private static void refreshCrosshairHitResult(Minecraft client) {
+        if (client.player == null || client.level == null) return;
+        double blockRange = client.player.blockInteractionRange();
+        double entityRange = client.player.entityInteractionRange();
+        double maxRange = Math.max(blockRange, entityRange);
+        HitResult blockHit = client.player.pick(maxRange, 1.0F, false);
+        Vec3 eye = client.player.getEyePosition(1.0F);
+        double bestDistSq = blockHit.getType() != HitResult.Type.MISS
+                ? blockHit.getLocation().distanceToSqr(eye)
+                : entityRange * entityRange;
+        Vec3 view = client.player.getViewVector(1.0F);
+        Vec3 end = eye.add(view.scale(maxRange));
+        AABB box = client.player.getBoundingBox().expandTowards(view.scale(maxRange)).inflate(1.0);
+        EntityHitResult entityHit = ProjectileUtil.getEntityHitResult(
+                client.player, eye, end, box, e -> !e.isSpectator() && e.isPickable(), bestDistSq);
+        if (entityHit != null && entityHit.getLocation().distanceToSqr(eye) <= entityRange * entityRange) {
+            client.hitResult = entityHit;
+            client.crosshairPickEntity = entityHit.getEntity();
+        } else {
+            client.hitResult = blockHit.getLocation().distanceToSqr(eye) <= blockRange * blockRange
+                    ? blockHit
+                    : client.player.pick(blockRange, 1.0F, false);
+            client.crosshairPickEntity = null;
+        }
+    }
+
+    public static void debugLog(String message, Object... args) {
+        if (SleekConfig.get().debugLogs) {
+            LOGGER.info(message, args);
+        }
+    }
+
+    public static boolean isPaused() {
+        return paused;
+    }
+
+    public static void setPaused(boolean value) {
+        paused = value;
+    }
+}
