@@ -1253,6 +1253,7 @@ public final class HumanPlacer {
                     lastBlacklistClearTick = localTick - 140;
                     consecutiveWalkFailures = 0;
                     ScaffoldController.notifyBlueprintProgress();
+                    SurvivalSupplyManager.notifyBuildProgress();
                     invalidateReachableCache();
                     BlueprintManager.recordBreakEcho(activeAction.targetPos(), currentWorld);
                     BlueprintManager.markStatsDirty();
@@ -1290,6 +1291,7 @@ public final class HumanPlacer {
                 lastBlacklistClearTick = localTick - 140;
                 consecutiveWalkFailures = 0;
                 ScaffoldController.notifyBlueprintProgress();
+                SurvivalSupplyManager.notifyBuildProgress();
                 clearActiveAim(mc);
                 return;
             }
@@ -1462,6 +1464,7 @@ public final class HumanPlacer {
                         consecutiveWalkFailures = 0;
                         ScaffoldController.notifyWorkDoneOnTower();
                         ScaffoldController.notifyBlueprintProgress();
+                        SurvivalSupplyManager.notifyBuildProgress();
                         invalidateReachableCache();
                         if (activeAction.needsSneak()) {
                             if (onScaffold) {

@@ -682,15 +682,89 @@ public final class BlueprintManager {
     }
 
     /**
+     * Returns the Y coordinate of the active building layer (or Integer.MAX_VALUE if none).
+     */
+    public static int getActiveLayerY(LocalPlayer player, ClientLevel level) {
+        if (!hasPlacement() || level == null) return Integer.MAX_VALUE;
+        int activeY = player != null ? HumanPlacer.getActiveLayerYForShaft(player, level) : Integer.MAX_VALUE;
+        return (activeY != Integer.MAX_VALUE) ? activeY : lowestIncompleteLayerY;
+    }
+
+    /**
+     * Exact remaining item counts required strictly for the active building layer (dry blocks + fluids).
+     * Never includes future layers so survival restocking only pulls what the current layer needs.
+     */
+    public static Map<Item, Integer> getActiveLayerRemainingCounts(LocalPlayer player, ClientLevel level) {
+        Map<Item, Integer> counts = new HashMap<>();
+        if (!hasPlacement() || level == null) return counts;
+        int targetY = getActiveLayerY(player, level);
+        if (targetY == Integer.MAX_VALUE) return counts;
+
+        List<PlacedBlock> layerBlocks = blocksByLayerY.get(targetY);
+        if (layerBlocks == null || layerBlocks.isEmpty()) return counts;
+
+        boolean isNether = level.dimension().equals(Level.NETHER);
+        for (int i = 0, n = layerBlocks.size(); i < n; i++) {
+            PlacedBlock pb = layerBlocks.get(i);
+            BlockPos pos = pb.worldPos();
+            BlockState expected = pb.expectedState();
+            if (!level.isLoaded(pos)) {
+                if (RedstonePlacementRules.isWaterSource(expected)) {
+                    if (!isNether) counts.merge(Items.WATER_BUCKET, 1, Integer::sum);
+                    continue;
+                }
+                if (RedstonePlacementRules.isLavaSource(expected)) {
+                    counts.merge(Items.LAVA_BUCKET, 1, Integer::sum);
+                    continue;
+                }
+                Item uItem = RedstonePlacementRules.getRequiredItem(expected);
+                if (uItem != Items.AIR) {
+                    counts.merge(uItem, RedstonePlacementRules.getRequiredItemCount(expected), Integer::sum);
+                }
+                if (!isNether && RedstonePlacementRules.isWaterloggedExpected(expected)) {
+                    counts.merge(Items.WATER_BUCKET, 1, Integer::sum);
+                }
+                continue;
+            }
+
+            BlockState actual = level.getBlockState(pos);
+            if (isBlockSatisfied(level, pos, actual, expected)) continue;
+
+            if (RedstonePlacementRules.isWaterSource(expected)) {
+                if (!isNether) counts.merge(Items.WATER_BUCKET, 1, Integer::sum);
+                continue;
+            }
+            if (RedstonePlacementRules.isLavaSource(expected)) {
+                counts.merge(Items.LAVA_BUCKET, 1, Integer::sum);
+                continue;
+            }
+            Item item = RedstonePlacementRules.getRequiredItem(expected);
+            if (item != Items.AIR) {
+                int rem = RedstonePlacementRules.getRemainingItemCount(actual, expected);
+                if (rem > 0) {
+                    counts.merge(item, rem, Integer::sum);
+                }
+            }
+            if (!isNether && RedstonePlacementRules.isWaterloggedExpected(expected)) {
+                boolean isWaterloggedNow = actual.hasProperty(BlockStateProperties.WATERLOGGED)
+                        && actual.getValue(BlockStateProperties.WATERLOGGED);
+                if (!isWaterloggedNow) {
+                    counts.merge(Items.WATER_BUCKET, 1, Integer::sum);
+                }
+            }
+        }
+        return counts;
+    }
+
+    /**
      * Collects required items for up to {@code maxBlocks} nearest upcoming incomplete blocks
-     * (prioritizing the active layer and continuing sequentially) for multi-block lookahead restocking.
+     * strictly on the active layer for multi-block lookahead restocking.
      */
     public static Set<Item> getUpcomingLookaheadItems(LocalPlayer player, ClientLevel level, int maxBlocks) {
         Set<Item> items = new HashSet<>();
         if (!hasPlacement() || level == null || maxBlocks <= 0) return items;
 
-        int activeY = player != null ? HumanPlacer.getActiveLayerYForShaft(player, level) : Integer.MAX_VALUE;
-        int targetY = (activeY != Integer.MAX_VALUE) ? activeY : lowestIncompleteLayerY;
+        int targetY = getActiveLayerY(player, level);
         BlockPos refPos = player != null ? player.blockPosition() : origin;
         if (refPos == null) refPos = BlockPos.ZERO;
 
@@ -698,14 +772,7 @@ public final class BlueprintManager {
         List<PlacedBlock> primaryLayer = targetY != Integer.MAX_VALUE ? blocksByLayerY.get(targetY) : null;
         if (primaryLayer != null && !primaryLayer.isEmpty()) {
             candidates.addAll(primaryLayer);
-        }
-        if (candidates.size() < maxBlocks * 2 && targetY != Integer.MAX_VALUE) {
-            List<PlacedBlock> nextLayer = blocksByLayerY.get(targetY + 1);
-            if (nextLayer != null && !nextLayer.isEmpty()) {
-                candidates.addAll(nextLayer);
-            }
-        }
-        if (candidates.isEmpty()) {
+        } else {
             candidates.addAll(cachedWorldBlocks);
         }
 

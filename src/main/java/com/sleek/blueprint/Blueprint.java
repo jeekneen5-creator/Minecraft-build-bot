@@ -16,22 +16,42 @@ import net.minecraft.world.level.block.state.properties.SlabType;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 public class Blueprint {
+    public record BlueprintEntity(
+            String id,
+            double x,
+            double y,
+            double z,
+            float yaw,
+            float pitch,
+            String facing,
+            String itemId,
+            int tintRgb
+    ) {}
+
     private final String name;
     private final int width;
     private final int height;
     private final int length;
     private final Map<BlockPos, BlockState> blocks;
+    private final List<BlueprintEntity> entities;
     private final Map<Item, Integer> materialCounts;
 
     public Blueprint(String name, int width, int height, int length, Map<BlockPos, BlockState> blocks) {
+        this(name, width, height, length, blocks, List.of());
+    }
+
+    public Blueprint(String name, int width, int height, int length,
+                     Map<BlockPos, BlockState> blocks, List<BlueprintEntity> entities) {
         this.name = name;
         this.width = Math.max(1, width);
         this.height = Math.max(1, height);
         this.length = Math.max(1, length);
         this.blocks = Collections.unmodifiableMap(blocks);
+        this.entities = entities == null ? List.of() : List.copyOf(entities);
 
         Map<Item, Integer> counts = new LinkedHashMap<>();
         for (BlockState state : blocks.values()) {
@@ -53,6 +73,7 @@ public class Blueprint {
     public int height() { return height; }
     public int length() { return length; }
     public Map<BlockPos, BlockState> blocks() { return blocks; }
+    public List<BlueprintEntity> entities() { return entities; }
     public Map<Item, Integer> materialCounts() { return materialCounts; }
     public int totalBlocks() { return blocks.size(); }
 

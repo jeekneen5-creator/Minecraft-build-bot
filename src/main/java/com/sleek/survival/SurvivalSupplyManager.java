@@ -23,8 +23,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
-import net.minecraft.world.InteractionHand;
-import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.monster.Shulker;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
@@ -56,6 +54,7 @@ import net.minecraft.world.phys.Vec3;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -92,17 +91,25 @@ public final class SurvivalSupplyManager {
         SCOOP_REFILL_WATER
     }
 
+    private enum ToolKind { PICKAXE, AXE, SHOVEL }
+
     private static final Map<ResourceKey<Level>, Set<BlockPos>> taggedChestsByDim = new HashMap<>();
     private static final Map<ResourceKey<Level>, Map<BlockPos, Map<Item, Integer>>> chestMemoryByDim = new HashMap<>();
     private static final Map<ResourceKey<Level>, Set<BlockPos>> taggedWaterSourcesByDim = new HashMap<>();
     private static final Set<BlockPos> checkedThisTrip = new HashSet<>();
     private static final Set<Item> withdrawnItemsThisTrip = new HashSet<>();
     private static final Set<Item> depositedItemsThisTrip = new HashSet<>();
+    private static final Set<ToolKind> withdrawnToolsThisTrip = EnumSet.noneOf(ToolKind.class);
     private static final Map<BlockPos, Long> badChestUntilTick = new HashMap<>();
+    private static final Map<BlockPos, Long> chestRevisitCooldownUntil = new HashMap<>();
     private static final Map<BlockPos, Long> chestMemorySavedAtTick = new HashMap<>();
     private static final Set<Integer> lootBlockedDepositSlots = new HashSet<>();
     private static long lastChestMemoryPurgeTick = -400;
     private static long noExtraWaterChestRetryUntilTick = -400;
+    private static long emptyRestockBackoffUntilTick = -400;
+    private static int lastRestockLayerY = Integer.MAX_VALUE;
+    private static int chestsOpenedThisTrip = 0;
+    private static boolean tookAnythingFromCurrentChest = false;
     private static boolean lastRestockBlockedByFullBag = false;
     private static int passiveMenuContainerId = -1;
     private static BlockPos passiveOpenChestPos = null;
@@ -337,40 +344,46 @@ public final class SurvivalSupplyManager {
     }
 
     /**
-     * True when the lowest pending blueprint layer lacks an item (or spendable water) AND
-     * at least one reachable/unblocked supply chest is either unchecked or known to hold it.
+     * Called by HumanPlacer whenever a blueprint block is placed, broken, or configured so
+     * restock backoff clears immediately once building resumes.
+     */
+    public static void notifyBuildProgress() {
+        emptyRestockBackoffUntilTick = -400;
+        chestRevisitCooldownUntil.clear();
+        lastRestockNoPathPos = null;
+    }
+
+    /**
+     * True when the active building layer lacks an item (or spendable water / essential tools) AND
+     * at least one reachable/unblocked supply chest is off cooldown and either unchecked or known to hold it.
      */
     public static boolean hasActionableActiveLayerRestock(LocalPlayer player, ClientLevel level) {
         if (player == null || level == null || !SleekConfig.get().autoRestockChests) return false;
+        if (localTick < emptyRestockBackoffUntilTick || localTick - lastRestockAttemptTick < 80) return false;
         Set<BlockPos> tagged = currentTaggedChests();
         if (tagged.isEmpty()) return false;
 
         Inventory inv = player.getInventory();
-        Set<Item> missingActive = new HashSet<>();
-        for (Item item : BlueprintManager.getActiveLayerItems(player, level)) {
-            if (item == Items.WATER_BUCKET) {
-                if (!hasSpendableWaterBucket(player, level)) {
-                    missingActive.add(Items.WATER_BUCKET);
-                    missingActive.add(Items.BUCKET);
-                }
-            } else if (!hasItemInInventory(inv, item)) {
-                missingActive.add(item);
-            }
-        }
-        if (missingActive.isEmpty()) return false;
+        Map<Item, Integer> needed = buildShoppingList(player, false);
+        Set<ToolKind> missingTools = player.hasInfiniteMaterials() ? EnumSet.noneOf(ToolKind.class) : getMissingUtilityTools(inv);
+        if (needed.isEmpty() && missingTools.isEmpty()) return false;
+
+        boolean hasRoomOrSwap = countEmptyBagSlots(inv) >= 1
+                || canTopUpAnyItem(inv, needed, false)
+                || canSwapForAnyNeeded(inv, level, player, needed, false, !missingTools.isEmpty());
+        if (!hasRoomOrSwap) return false;
 
         Map<BlockPos, Map<Item, Integer>> mem = currentChestMemory();
         for (BlockPos chestPos : tagged) {
             if (localTick < badChestUntilTick.getOrDefault(chestPos, 0L)) continue;
+            if (localTick < chestRevisitCooldownUntil.getOrDefault(chestPos, 0L)) continue;
             if (level.isLoaded(chestPos)
                     && (!isSupplyContainer(level.getBlockState(chestPos)) || isContainerInteractBlocked(level, chestPos))) {
                 continue;
             }
             Map<Item, Integer> contents = mem.get(chestPos);
             if (contents == null) return true;
-            for (Item item : missingActive) {
-                if (contents.getOrDefault(item, 0) > 0) return true;
-            }
+            if (containsAnyNeeded(contents, needed, false, missingTools)) return true;
         }
         return false;
     }
@@ -402,10 +415,14 @@ public final class SurvivalSupplyManager {
         checkedThisTrip.clear();
         withdrawnItemsThisTrip.clear();
         depositedItemsThisTrip.clear();
+        withdrawnToolsThisTrip.clear();
         badChestUntilTick.clear();
+        chestRevisitCooldownUntil.clear();
         chestMemorySavedAtTick.clear();
         lootBlockedDepositSlots.clear();
         noExtraWaterChestRetryUntilTick = -400;
+        emptyRestockBackoffUntilTick = -400;
+        chestsOpenedThisTrip = 0;
         SleekSessionStore.saveCurrentWorld();
     }
 
@@ -457,13 +474,19 @@ public final class SurvivalSupplyManager {
         checkedThisTrip.clear();
         withdrawnItemsThisTrip.clear();
         depositedItemsThisTrip.clear();
+        withdrawnToolsThisTrip.clear();
         badChestUntilTick.clear();
+        chestRevisitCooldownUntil.clear();
         chestMemorySavedAtTick.clear();
         sessionMemorizedChests.clear();
         lastClickedMenuItem = Items.AIR;
         sameItemClickStreak = 0;
         lootBlockedDepositSlots.clear();
         noExtraWaterChestRetryUntilTick = -400;
+        emptyRestockBackoffUntilTick = -400;
+        lastRestockLayerY = Integer.MAX_VALUE;
+        chestsOpenedThisTrip = 0;
+        tookAnythingFromCurrentChest = false;
         cachedTagRefreshMs = 0L;
         cachedChestTags.clear();
         stop(Minecraft.getInstance());
@@ -602,12 +625,21 @@ public final class SurvivalSupplyManager {
                 && (mc.player.containerMenu != mc.player.inventoryMenu || mc.gui.screen() instanceof InventoryScreen)) {
             mc.player.closeContainer();
         }
+        boolean wasChestTrip = (phase == Phase.WALK_TO_CHEST || phase == Phase.OPEN_CHEST
+                || phase == Phase.LOOT_CHEST || phase == Phase.CLOSE_CHEST);
+        if (wasChestTrip) {
+            lastRestockAttemptTick = localTick;
+            if (withdrawnItemsThisTrip.isEmpty() && withdrawnToolsThisTrip.isEmpty()) {
+                emptyRestockBackoffUntilTick = localTick + 240;
+            }
+        }
         phase = Phase.IDLE;
         targetChest = null;
         standSpot = null;
         cursorSwapPlayerMenuSlot = -1;
         cursorSwapChestMenuSlot = -1;
         chestOpenAttemptIndex = 0;
+        tookAnythingFromCurrentChest = false;
         lootNoChangeTicks = 0;
         lootPrevFingerprint = 0L;
         phaseTicks = 0;
@@ -1023,11 +1055,21 @@ public final class SurvivalSupplyManager {
     public static boolean tryStartRestock(Minecraft mc) {
         if (phase != Phase.IDLE || !SleekConfig.get().autoRestockChests) return false;
         if (currentTaggedChests().isEmpty()) return false;
-        if (localTick - lastRestockAttemptTick < 80) return false;
 
         LocalPlayer player = mc.player;
         ClientLevel level = mc.level;
         if (player == null || level == null) return false;
+
+        int activeLayerY = BlueprintManager.getActiveLayerY(player, level);
+        if (activeLayerY != lastRestockLayerY) {
+            lastRestockLayerY = activeLayerY;
+            emptyRestockBackoffUntilTick = -400;
+            chestRevisitCooldownUntil.clear();
+            lastRestockNoPathPos = null;
+        }
+        if (localTick < emptyRestockBackoffUntilTick) return false;
+        if (localTick - lastRestockAttemptTick < 80) return false;
+
         BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
         if (lastRestockNoPathPos != null && feetNow.distSqr(lastRestockNoPathPos) <= 2 && localTick - lastRestockNoPathTick < 80) {
             return false;
@@ -1036,18 +1078,22 @@ public final class SurvivalSupplyManager {
         checkedThisTrip.clear();
         withdrawnItemsThisTrip.clear();
         depositedItemsThisTrip.clear();
+        withdrawnToolsThisTrip.clear();
         lootBlockedDepositSlots.clear();
+        chestsOpenedThisTrip = 0;
+        tookAnythingFromCurrentChest = false;
         MaterialTracker.invalidateCache();
+        Inventory inv = player.getInventory();
         Map<Item, Integer> shoppingList = buildShoppingList(player, false);
         boolean wantsFood = needsFoodRestock(player);
-        if (shoppingList.isEmpty() && !wantsFood) {
+        Set<ToolKind> missingTools = player.hasInfiniteMaterials() ? EnumSet.noneOf(ToolKind.class) : getMissingUtilityTools(inv);
+        if (shoppingList.isEmpty() && !wantsFood && missingTools.isEmpty()) {
             lastRestockBlockedByFullBag = false;
             return false;
         }
-        Inventory inv = player.getInventory();
         boolean hasRoomOrSwap = countEmptyBagSlots(inv) >= 1
                 || canTopUpAnyItem(inv, shoppingList, wantsFood)
-                || canSwapForAnyNeeded(inv, level, player, shoppingList, wantsFood);
+                || canSwapForAnyNeeded(inv, level, player, shoppingList, wantsFood, !missingTools.isEmpty());
         if (!hasRoomOrSwap) {
             lastRestockBlockedByFullBag = true;
             lastRestockAttemptTick = localTick;
@@ -1055,7 +1101,7 @@ public final class SurvivalSupplyManager {
         }
         lastRestockBlockedByFullBag = false;
 
-        if (pickNextChestAndWalk(level, player, shoppingList, wantsFood)) {
+        if (pickNextChestAndWalk(level, player, shoppingList, wantsFood, missingTools)) {
             lastRestockAttemptTick = localTick;
             lastRestockNoPathPos = null;
             return true;
@@ -1065,6 +1111,7 @@ public final class SurvivalSupplyManager {
             noExtraWaterChestRetryUntilTick = localTick + 240;
         }
         lastRestockAttemptTick = localTick;
+        emptyRestockBackoffUntilTick = localTick + 200;
         lastRestockNoPathTick = localTick;
         lastRestockNoPathPos = feetNow.immutable();
         return false;
@@ -1563,8 +1610,9 @@ public final class SurvivalSupplyManager {
                 && (!isSupplyContainer(mc.level.getBlockState(targetChest))
                 || isContainerInteractBlocked(mc.level, targetChest))) {
             badChestUntilTick.put(targetChest, localTick + 240);
-            checkedThisTrip.add(targetChest);
-            if (!pickNextChestAndWalk(mc.level, player, buildShoppingList(player, false), needsFoodRestock(player))) {
+            markChestChecked(targetChest, false);
+            if (!pickNextChestAndWalk(mc.level, player, buildShoppingList(player, false), needsFoodRestock(player),
+                    player.hasInfiniteMaterials() ? EnumSet.noneOf(ToolKind.class) : getMissingUtilityTools(player.getInventory()))) {
                 stop(mc);
             }
             return;
@@ -1580,8 +1628,9 @@ public final class SurvivalSupplyManager {
                     return;
                 }
             }
-            checkedThisTrip.add(targetChest);
-            if (!pickNextChestAndWalk(mc.level, player, buildShoppingList(player, false), needsFoodRestock(player))) {
+            markChestChecked(targetChest, false);
+            if (!pickNextChestAndWalk(mc.level, player, buildShoppingList(player, false), needsFoodRestock(player),
+                    player.hasInfiniteMaterials() ? EnumSet.noneOf(ToolKind.class) : getMissingUtilityTools(player.getInventory()))) {
                 stop(mc);
             }
             return;
@@ -1606,6 +1655,8 @@ public final class SurvivalSupplyManager {
             HumanLookController.clear();
             phase = Phase.LOOT_CHEST;
             phaseTicks = 0;
+            chestsOpenedThisTrip++;
+            tookAnythingFromCurrentChest = false;
             HumanLookController.resetAll();
             lootNoChangeTicks = 0;
             lootPrevFingerprint = 0L;
@@ -1623,14 +1674,13 @@ public final class SurvivalSupplyManager {
                 || isContainerInteractBlocked(level, targetChest);
         if (blocked || phaseTicks > 85 || chestOpenAttemptIndex >= 5) {
             if (targetChest != null) {
-                if (blocked || phaseTicks > 85 || chestOpenAttemptIndex >= 5) {
-                    SleekClient.debugLog("[Sleek] Skipping {} supply chest at {} — trying next chest",
-                            blocked ? "blocked" : "unresponsive", targetChest.toShortString());
-                    badChestUntilTick.put(targetChest, localTick + 240);
-                }
-                checkedThisTrip.add(targetChest);
+                SleekClient.debugLog("[Sleek] Skipping {} supply chest at {} — trying next chest",
+                        blocked ? "blocked" : "unresponsive", targetChest.toShortString());
+                badChestUntilTick.put(targetChest, localTick + 240);
+                markChestChecked(targetChest, false);
             }
-            if (!pickNextChestAndWalk(level, player, buildShoppingList(player, false), needsFoodRestock(player))) {
+            if (!pickNextChestAndWalk(level, player, buildShoppingList(player, false), needsFoodRestock(player),
+                    player.hasInfiniteMaterials() ? EnumSet.noneOf(ToolKind.class) : getMissingUtilityTools(player.getInventory()))) {
                 stop(mc);
             }
             return;
@@ -1642,8 +1692,9 @@ public final class SurvivalSupplyManager {
             Vec3 aim = findVisibleChestPoint(level, player, targetChest, chestOpenAttemptIndex);
             if (aim == null) {
                 badChestUntilTick.put(targetChest, localTick + 240);
-                checkedThisTrip.add(targetChest);
-                if (!pickNextChestAndWalk(level, player, buildShoppingList(player, false), needsFoodRestock(player))) {
+                markChestChecked(targetChest, false);
+                if (!pickNextChestAndWalk(level, player, buildShoppingList(player, false), needsFoodRestock(player),
+                        player.hasInfiniteMaterials() ? EnumSet.noneOf(ToolKind.class) : getMissingUtilityTools(player.getInventory()))) {
                     stop(mc);
                 }
                 return;
@@ -1691,7 +1742,7 @@ public final class SurvivalSupplyManager {
         if (menu == player.inventoryMenu || mc.gui.screen() == null) {
             if (targetChest != null) {
                 badChestUntilTick.put(targetChest, localTick + 200);
-                checkedThisTrip.add(targetChest);
+                markChestChecked(targetChest, tookAnythingFromCurrentChest);
             }
             stop(mc);
             return;
@@ -1702,12 +1753,12 @@ public final class SurvivalSupplyManager {
         // Never emit container clicks while nudged by water/mobs/players, airborne, or sprinting (GrimAC InventoryA-E)
         if (!isSafeForInventoryClick(mc, player, false)) {
             if (phaseTicks > 24 && menu.getCarried().isEmpty()) {
-                checkedThisTrip.add(targetChest);
+                markChestChecked(targetChest, tookAnythingFromCurrentChest);
                 phase = Phase.CLOSE_CHEST;
                 phaseTicks = 0;
                 actionCooldown = humanUiDelayTicks(3, 6, 0.15f, 7, 12);
             } else if (phaseTicks > 40) {
-                checkedThisTrip.add(targetChest);
+                markChestChecked(targetChest, tookAnythingFromCurrentChest);
                 phase = Phase.CLOSE_CHEST;
                 phaseTicks = 0;
                 actionCooldown = 2;
@@ -1725,7 +1776,7 @@ public final class SurvivalSupplyManager {
             lootNoChangeTicks = 0;
         }
         if (phaseTicks > 140 || (lootNoChangeTicks > 28 && menu.getCarried().isEmpty())) {
-            checkedThisTrip.add(targetChest);
+            markChestChecked(targetChest, tookAnythingFromCurrentChest);
             phase = Phase.CLOSE_CHEST;
             phaseTicks = 0;
             actionCooldown = humanUiDelayTicks(5, 9, 0.25f, 11, 20);
@@ -1774,7 +1825,7 @@ public final class SurvivalSupplyManager {
                 actionCooldown = fittsUiDelayTicks(menu, returnSlot, 0.15f);
                 return;
             }
-            checkedThisTrip.add(targetChest);
+            markChestChecked(targetChest, tookAnythingFromCurrentChest);
             phase = Phase.CLOSE_CHEST;
             phaseTicks = 0;
             actionCooldown = humanUiDelayTicks(4, 7, 0.15f, 9, 15);
@@ -1802,13 +1853,33 @@ public final class SurvivalSupplyManager {
         int freeSlots = countEmptyBagSlots(inv);
         Map<Item, Integer> needed = buildShoppingList(player, freeSlots >= 1);
         boolean wantsFood = needsFoodRestock(player);
+        Set<ToolKind> missingTools = player.hasInfiniteMaterials() ? EnumSet.noneOf(ToolKind.class) : getMissingUtilityTools(inv);
 
-        if (!needed.isEmpty() || wantsFood) {
+        if (!needed.isEmpty() || wantsFood || !missingTools.isEmpty()) {
             Set<Item> immediateDry = BlueprintManager.getImmediateLayerDryItems(player, level);
             Set<Item> activeLayer = BlueprintManager.getActiveLayerItems(player, level);
             Set<Item> lookahead = BlueprintManager.getUpcomingLookaheadItems(player, level, 8);
             boolean hasAnyFoodInInv = hasAnySafeFoodInInventory(inv);
             int scaffHave = countItemInInventory(inv, Items.SCAFFOLDING);
+
+            // Find the single highest-tier functional tool in this chest for each missing utility tool kind
+            Map<ToolKind, Integer> bestToolSlotByKind = new HashMap<>();
+            Map<ToolKind, Float> bestToolScoreByKind = new HashMap<>();
+            if (!missingTools.isEmpty()) {
+                for (int i = 0; i < menu.slots.size(); i++) {
+                    Slot s = menu.slots.get(i);
+                    if (s.container == inv) continue;
+                    ItemStack st = s.getItem();
+                    ToolKind kind = classifyUtilityTool(st.getItem());
+                    if (kind == null || !missingTools.contains(kind)) continue;
+                    if (!isFunctionalUtilityTool(st, kind)) continue;
+                    float score = scoreUtilityTool(st);
+                    if (score > bestToolScoreByKind.getOrDefault(kind, -1.0f)) {
+                        bestToolScoreByKind.put(kind, score);
+                        bestToolSlotByKind.put(kind, i);
+                    }
+                }
+            }
 
             int bestFitSlot = -1;
             int bestFitPrio = Integer.MAX_VALUE;
@@ -1829,9 +1900,11 @@ public final class SurvivalSupplyManager {
                 if (stack.isEmpty()) continue;
 
                 Item stackItem = stack.getItem();
+                ToolKind toolKind = classifyUtilityTool(stackItem);
+                boolean takeForTool = toolKind != null && Integer.valueOf(i).equals(bestToolSlotByKind.get(toolKind));
                 boolean takeForBuild = needed.getOrDefault(stackItem, 0) > 0;
                 boolean takeForFood = wantsFood && isSafeFood(stack);
-                if (!takeForBuild && !takeForFood) continue;
+                if (!takeForBuild && !takeForFood && !takeForTool) continue;
 
                 boolean missingType = takeForBuild && !hasItemInInventory(inv, stackItem);
                 boolean waterNeededForActive = activeLayer.contains(Items.WATER_BUCKET)
@@ -1843,7 +1916,7 @@ public final class SurvivalSupplyManager {
 
                 int prio;
                 if (missingType && (immediate || inLookahead)) prio = 0;
-                else if (missingType && onActiveLayer) prio = 1;
+                else if (takeForTool || (missingType && onActiveLayer)) prio = 1;
                 else if (missingType || (takeForFood && !hasAnyFoodInInv)) prio = 2;
                 else if (immediate || onActiveLayer || inLookahead) prio = 3;
                 else prio = 4;
@@ -1856,7 +1929,8 @@ public final class SurvivalSupplyManager {
                         bestFitSlot = i;
                     }
                 } else if (prio < bestSwapPrio) {
-                    int depositInv = findBestDepositInvSlotFor(inv, level, player, stackItem, takeForFood && !takeForBuild);
+                    int depositInv = findBestDepositInvSlotFor(inv, level, player, stackItem,
+                            takeForFood && !takeForBuild && !takeForTool, takeForTool);
                     if (depositInv >= 0) {
                         ItemStack depositStack = inv.getItem(depositInv);
                         int emptyChestSlot = findEmptyContainerSlot(menu, inv, depositStack);
@@ -1874,6 +1948,11 @@ public final class SurvivalSupplyManager {
                 Item takenItem = fitStack.getItem();
                 int reqCount = needed.getOrDefault(takenItem, 0);
                 withdrawnItemsThisTrip.add(takenItem);
+                ToolKind takenTool = classifyUtilityTool(takenItem);
+                if (takenTool != null && missingTools.contains(takenTool)) {
+                    withdrawnToolsThisTrip.add(takenTool);
+                }
+                tookAnythingFromCurrentChest = true;
                 // Mix occasional right-click half-stack split (button=1) into an empty bag slot with normal shift-clicks
                 if (freeSlots >= 1 && fitStack.getCount() >= 8 && reqCount > 0
                         && reqCount < fitStack.getCount() * 0.60 && RNG.nextFloat() < 0.22f) {
@@ -1928,6 +2007,11 @@ public final class SurvivalSupplyManager {
                     } else if (menu.slots.get(bestSwapSlot).mayPlace(depositStack)) {
                         depositedItemsThisTrip.add(depositItem);
                         withdrawnItemsThisTrip.add(takeItem);
+                        ToolKind takenTool = classifyUtilityTool(takeItem);
+                        if (takenTool != null && missingTools.contains(takenTool)) {
+                            withdrawnToolsThisTrip.add(takenTool);
+                        }
+                        tookAnythingFromCurrentChest = true;
                         cursorSwapPlayerMenuSlot = depositMenuSlot;
                         cursorSwapChestMenuSlot = bestSwapSlot;
                         mc.gameMode.handleContainerInput(menu.containerId, bestSwapSlot, 0, ContainerInput.PICKUP, player);
@@ -1938,7 +2022,7 @@ public final class SurvivalSupplyManager {
             }
         }
 
-        checkedThisTrip.add(targetChest);
+        markChestChecked(targetChest, tookAnythingFromCurrentChest);
         phase = Phase.CLOSE_CHEST;
         phaseTicks = 0;
         actionCooldown = humanUiDelayTicks(5, 9, 0.25f, 12, 22);
@@ -1967,13 +2051,16 @@ public final class SurvivalSupplyManager {
         }
 
         Inventory inv = player.getInventory();
-        Map<Item, Integer> stillNeeded = buildShoppingList(player, countEmptyBagSlots(inv) >= 2);
+        int maxChestsThisTrip = Math.max(4, Math.min(8, currentTaggedChests().size()));
+        Map<Item, Integer> stillNeeded = buildShoppingList(player, false);
         boolean stillWantsFood = needsFoodRestock(player);
-        if ((!stillNeeded.isEmpty() || stillWantsFood)
+        Set<ToolKind> stillMissingTools = player.hasInfiniteMaterials() ? EnumSet.noneOf(ToolKind.class) : getMissingUtilityTools(inv);
+        if (chestsOpenedThisTrip < maxChestsThisTrip
+                && (!stillNeeded.isEmpty() || stillWantsFood || !stillMissingTools.isEmpty())
                 && (countEmptyBagSlots(inv) >= 1
                 || canTopUpAnyItem(inv, stillNeeded, stillWantsFood)
-                || canSwapForAnyNeeded(inv, level, player, stillNeeded, stillWantsFood))) {
-            if (pickNextChestAndWalk(level, player, stillNeeded, stillWantsFood)) {
+                || canSwapForAnyNeeded(inv, level, player, stillNeeded, stillWantsFood, !stillMissingTools.isEmpty()))) {
+            if (pickNextChestAndWalk(level, player, stillNeeded, stillWantsFood, stillMissingTools)) {
                 return;
             }
         }
@@ -1983,9 +2070,16 @@ public final class SurvivalSupplyManager {
             noExtraWaterChestRetryUntilTick = localTick + 240;
         }
 
+        // Always set post-trip cooldown when returning to IDLE; apply strong backoff if nothing was gained
+        lastRestockAttemptTick = localTick;
+        if (withdrawnItemsThisTrip.isEmpty() && withdrawnToolsThisTrip.isEmpty()) {
+            emptyRestockBackoffUntilTick = localTick + 260;
+        }
+
         phase = Phase.IDLE;
         targetChest = null;
         standSpot = null;
+        tookAnythingFromCurrentChest = false;
         actionCooldown = humanUiDelayTicks(3, 6, 0.16f, 8, 14);
         HumanRhythmEngine.recordRestTicks(actionCooldown / 2);
         // Gentle horizon gaze re-orientation after looking down/up at chest hinges
@@ -2355,14 +2449,67 @@ public final class SurvivalSupplyManager {
 
     private static int getDesiredWaterBucketsTotal(LocalPlayer player, ClientLevel level) {
         int remainingWater = 0;
-        for (MaterialTracker.MaterialEntry entry : MaterialTracker.computeLiveMaterials()) {
-            if (entry.item() == Items.WATER_BUCKET) {
-                remainingWater += entry.remainingToPlace();
-            }
+        if (player != null && level != null && BlueprintManager.hasPlacement()) {
+            remainingWater = BlueprintManager.getActiveLayerRemainingCounts(player, level)
+                    .getOrDefault(Items.WATER_BUCKET, 0);
         }
         int clutchReserve = (player != null && level != null && SleekConfig.get().waterBucketClutch
                 && !player.getAbilities().invulnerable && !level.dimension().equals(Level.NETHER)) ? 1 : 0;
         return Math.min(4, remainingWater + clutchReserve);
+    }
+
+    private static ToolKind classifyUtilityTool(Item item) {
+        if (item == null || item == Items.AIR) return null;
+        String id = item.toString();
+        if (id.endsWith("_pickaxe") || id.endsWith(":pickaxe")) return ToolKind.PICKAXE;
+        if (id.endsWith("_axe") || id.endsWith(":axe")) return ToolKind.AXE;
+        if (id.endsWith("_shovel") || id.endsWith(":shovel")) return ToolKind.SHOVEL;
+        return null;
+    }
+
+    private static boolean isFunctionalUtilityTool(ItemStack st, ToolKind kind) {
+        if (st == null || st.isEmpty()) return false;
+        if (classifyUtilityTool(st.getItem()) != kind) return false;
+        return !st.isDamageableItem() || (st.getMaxDamage() - st.getDamageValue() > 8);
+    }
+
+    private static Set<ToolKind> getMissingUtilityTools(Inventory inv) {
+        EnumSet<ToolKind> missing = EnumSet.of(ToolKind.PICKAXE, ToolKind.AXE, ToolKind.SHOVEL);
+        missing.removeAll(withdrawnToolsThisTrip);
+        if (inv == null || missing.isEmpty()) return missing;
+        for (int i = 0; i < 36; i++) {
+            ItemStack st = inv.getItem(i);
+            if (st.isEmpty()) continue;
+            ToolKind kind = classifyUtilityTool(st.getItem());
+            if (kind != null && missing.contains(kind) && isFunctionalUtilityTool(st, kind)) {
+                missing.remove(kind);
+                if (missing.isEmpty()) break;
+            }
+        }
+        return missing;
+    }
+
+    private static float scoreUtilityTool(ItemStack st) {
+        String id = st.getItem().toString();
+        float tier = 1.0f;
+        if (id.contains("netherite")) tier = 60.0f;
+        else if (id.contains("diamond")) tier = 50.0f;
+        else if (id.contains("iron")) tier = 35.0f;
+        else if (id.contains("stone")) tier = 20.0f;
+        else if (id.contains("golden")) tier = 15.0f;
+        else if (id.contains("wooden")) tier = 10.0f;
+        if (st.isEnchanted()) tier += 12.0f;
+        if (st.isDamageableItem() && st.getMaxDamage() > 0) {
+            float durFrac = (st.getMaxDamage() - st.getDamageValue()) / (float) st.getMaxDamage();
+            tier += durFrac * 8.0f;
+        }
+        return tier;
+    }
+
+    private static void markChestChecked(BlockPos chestPos, boolean tookSomething) {
+        if (chestPos == null) return;
+        checkedThisTrip.add(chestPos);
+        chestRevisitCooldownUntil.put(chestPos.immutable(), localTick + (tookSomething ? 100L : 240L));
     }
 
     private static boolean hasAnySafeFoodInInventory(Inventory inv) {
@@ -2387,6 +2534,11 @@ public final class SurvivalSupplyManager {
         return h;
     }
 
+    /**
+     * Builds a layer-scoped shopping list containing ONLY items needed for the current active layer,
+     * plus essential survival utilities (scaffolding, water/empty buckets, temp solid blocks).
+     * Essential tools (pickaxe, axe, shovel) and food are handled alongside this list.
+     */
     private static Map<Item, Integer> buildShoppingList(LocalPlayer player, boolean bulkWhileOpen) {
         Map<Item, Integer> shopping = new HashMap<>();
         Inventory inv = player.getInventory();
@@ -2397,25 +2549,21 @@ public final class SurvivalSupplyManager {
         int clutchBuffer = (level != null && SleekConfig.get().waterBucketClutch
                 && !player.getAbilities().invulnerable && !level.dimension().equals(Level.NETHER)) ? 1 : 0;
         boolean creative = player.hasInfiniteMaterials();
-        List<MaterialTracker.MaterialEntry> liveMaterials = MaterialTracker.computeLiveMaterials();
 
         int freeSlots = countEmptyBagSlots(inv);
-        Set<Item> activeLayerItems = level != null ? BlueprintManager.getActiveLayerItems(player, level) : Set.of();
-        Set<Item> lookaheadItems = level != null ? BlueprintManager.getUpcomingLookaheadItems(player, level, 8) : Set.of();
+        Map<Item, Integer> activeLayerCounts = level != null
+                ? BlueprintManager.getActiveLayerRemainingCounts(player, level)
+                : Collections.emptyMap();
+        Set<ToolKind> missingTools = creative ? EnumSet.noneOf(ToolKind.class) : getMissingUtilityTools(inv);
 
-        int missingDistinctTypes = 0;
-        int missingUrgentTypes = 0;
-        for (MaterialTracker.MaterialEntry entry : liveMaterials) {
-            if (entry.remainingToPlace() <= 0) continue;
-            if (depositedItemsThisTrip.contains(entry.item())) continue;
-            int rawHave = owned.getOrDefault(entry.item(), 0);
-            int have = (entry.item() == Items.WATER_BUCKET) ? Math.max(0, rawHave - clutchBuffer) : rawHave;
-            if (have == 0) {
-                missingDistinctTypes++;
-                if (activeLayerItems.contains(entry.item()) || lookaheadItems.contains(entry.item())) {
-                    missingUrgentTypes++;
-                }
-            }
+        int missingActiveTypes = 0;
+        for (Map.Entry<Item, Integer> entry : activeLayerCounts.entrySet()) {
+            if (entry.getValue() <= 0) continue;
+            Item item = entry.getKey();
+            if (depositedItemsThisTrip.contains(item)) continue;
+            int rawHave = owned.getOrDefault(item, 0);
+            int have = (item == Items.WATER_BUCKET) ? Math.max(0, rawHave - clutchBuffer) : rawHave;
+            if (have == 0) missingActiveTypes++;
         }
 
         boolean canRefillWaterLocally = !creative
@@ -2425,52 +2573,62 @@ public final class SurvivalSupplyManager {
                 && !currentTaggedWaterSources().isEmpty();
 
         int waterRemaining = 0;
-        for (MaterialTracker.MaterialEntry entry : liveMaterials) {
-            if (entry.remainingToPlace() <= 0) continue;
-            if (entry.item() == Items.WATER_BUCKET) {
-                waterRemaining = entry.remainingToPlace();
+        for (Map.Entry<Item, Integer> entry : activeLayerCounts.entrySet()) {
+            Item item = entry.getKey();
+            int layerRemaining = entry.getValue();
+            if (layerRemaining <= 0) continue;
+            if (item == Items.WATER_BUCKET) {
+                waterRemaining = layerRemaining;
                 if (canRefillWaterLocally) continue;
             }
-            if (depositedItemsThisTrip.contains(entry.item())) continue;
-            int rawHave = owned.getOrDefault(entry.item(), 0);
-            int have = (entry.item() == Items.WATER_BUCKET) ? Math.max(0, rawHave - clutchBuffer) : rawHave;
-            int maxStack = Math.max(1, entry.iconStack().getMaxStackSize());
+            if (depositedItemsThisTrip.contains(item)) continue;
+            int rawHave = owned.getOrDefault(item, 0);
+            int have = (item == Items.WATER_BUCKET) ? Math.max(0, rawHave - clutchBuffer) : rawHave;
+            int maxStack = Math.max(1, new ItemStack(item).getMaxStackSize());
             int minComfortable = Math.max(1, Math.round(maxStack * SleekConfig.get().restockThreshold));
 
-            // Slot-aware batch targeting: grab multiple unstackables (e.g., Shulker Boxes) per trip
-            // while reserving empty slots for urgent active-layer / lookahead materials.
             int desiredTarget;
             if (creative) {
                 desiredTarget = 1;
             } else if (maxStack == 1) {
-                if (entry.item() == Items.WATER_BUCKET) {
-                    desiredTarget = Math.min(entry.remainingToPlace(), bulkWhileOpen ? 3 : 2);
+                if (item == Items.WATER_BUCKET) {
+                    desiredTarget = Math.min(layerRemaining, bulkWhileOpen ? 3 : 2);
                 } else {
-                    int otherUrgent = Math.max(0, missingUrgentTypes - (have == 0 ? 1 : 0));
-                    int otherMissing = Math.max(0, missingDistinctTypes - (have == 0 ? 1 : 0));
-                    int reservedSlots = otherUrgent + (freeSlots > 4 ? Math.min(2, Math.max(0, otherMissing - otherUrgent)) : 0);
-                    int usableSlots = Math.max(1, have + Math.max(0, freeSlots - reservedSlots));
-                    if (entry.item() == Items.LAVA_BUCKET) {
-                        desiredTarget = Math.min(entry.remainingToPlace(), Math.min(bulkWhileOpen ? 6 : 4, usableSlots));
+                    int otherMissing = Math.max(0, missingActiveTypes - (have == 0 ? 1 : 0)) + missingTools.size();
+                    int usableSlots = Math.max(1, have + Math.max(0, freeSlots - otherMissing));
+                    if (item == Items.LAVA_BUCKET) {
+                        desiredTarget = Math.min(layerRemaining, Math.min(bulkWhileOpen ? 6 : 4, usableSlots));
                     } else {
                         int batchCap = bulkWhileOpen ? 10 : 6;
-                        desiredTarget = Math.min(entry.remainingToPlace(), Math.min(batchCap, usableSlots));
+                        desiredTarget = Math.min(layerRemaining, Math.min(batchCap, usableSlots));
                     }
                 }
             } else if (bulkWhileOpen) {
-                desiredTarget = Math.min(entry.remainingToPlace(), maxStack * 3);
+                desiredTarget = Math.min(layerRemaining, maxStack * 3);
             } else {
-                desiredTarget = Math.min(entry.remainingToPlace(), minComfortable);
+                // Request everything the active layer needs (up to 3 stacks) whenever below threshold or empty
+                desiredTarget = Math.min(layerRemaining, maxStack * 3);
             }
 
-            if (have < entry.remainingToPlace() && (have == 0 || have < desiredTarget)) {
-                shopping.put(entry.item(), creative ? 1 : (entry.remainingToPlace() - have));
+            boolean belowTrigger = (have == 0)
+                    || (bulkWhileOpen && have < desiredTarget)
+                    || (!bulkWhileOpen && have < Math.min(desiredTarget, minComfortable));
+            if (have < desiredTarget && belowTrigger) {
+                shopping.put(item, creative ? 1 : (desiredTarget - have));
             }
         }
 
-        // Request empty Buckets when Water Work needs more buckets than currently owned (for infinite-pool refilling)
+        // Keep 1 clutch water bucket if enabled (non-Nether) even when the active layer has no water blocks
         if (!creative && level != null && !level.dimension().equals(Level.NETHER)
-                && waterRemaining > 0 && !depositedItemsThisTrip.contains(Items.BUCKET)) {
+                && clutchBuffer > 0 && owned.getOrDefault(Items.WATER_BUCKET, 0) == 0
+                && !canRefillWaterLocally && !depositedItemsThisTrip.contains(Items.WATER_BUCKET)) {
+            shopping.merge(Items.WATER_BUCKET, 1, Integer::sum);
+        }
+
+        // Request empty Buckets when active-layer Water Work or clutch needs more buckets than owned
+        if (!creative && level != null && !level.dimension().equals(Level.NETHER)
+                && (waterRemaining > 0 || (clutchBuffer > 0 && owned.getOrDefault(Items.WATER_BUCKET, 0) == 0))
+                && !depositedItemsThisTrip.contains(Items.BUCKET)) {
             int rawWater = owned.getOrDefault(Items.WATER_BUCKET, 0);
             int rawEmpty = owned.getOrDefault(Items.BUCKET, 0);
             int desiredBucketsTotal = Math.min(3, waterRemaining + clutchBuffer);
@@ -2479,6 +2637,7 @@ public final class SurvivalSupplyManager {
             }
         }
 
+        // Always keep Scaffolding stocked when bamboo scaffolding is enabled
         if (SleekConfig.get().useBambooScaffolding && !depositedItemsThisTrip.contains(Items.SCAFFOLDING)) {
             int scaffHave = owned.getOrDefault(Items.SCAFFOLDING, 0);
             int minScaff = creative ? 1 : 32;
@@ -2486,20 +2645,24 @@ public final class SurvivalSupplyManager {
                 shopping.put(Items.SCAFFOLDING, creative ? 1 : (64 - scaffHave));
             }
         }
+
+        // Keep 1 small stack of temp solid blocks if enabled and none usable in bag
         if (SleekConfig.get().useTempSolidBlocks && !creative && level != null
-                && findUsableTempSolidItem(player, level, true) == null
-                && !depositedItemsThisTrip.contains(Items.COBBLESTONE)) {
+                && findUsableTempSolidItem(player, level, true) == null) {
             Map<BlockPos, Map<Item, Integer>> mem = currentChestMemory();
+            boolean pickedTemp = false;
             for (Map<Item, Integer> contents : mem.values()) {
                 for (Item tempCand : SAFE_TEMP_SOLID_ITEMS) {
                     if (contents.getOrDefault(tempCand, 0) > 0 && !depositedItemsThisTrip.contains(tempCand)) {
                         BlockState st = Block.byItem(tempCand).defaultBlockState();
                         if (!SleekConfig.get().cleanupTempSolidBlocks || hasFunctionalToolForBlock(inv, st, true)) {
                             shopping.put(tempCand, Math.min(32, contents.getOrDefault(tempCand, 0)));
+                            pickedTemp = true;
                             break;
                         }
                     }
                 }
+                if (pickedTemp) break;
             }
         }
 
@@ -2507,11 +2670,14 @@ public final class SurvivalSupplyManager {
     }
 
     private static boolean canSwapForAnyNeeded(Inventory inv, ClientLevel level, LocalPlayer player,
-                                               Map<Item, Integer> needed, boolean wantsFood) {
+                                               Map<Item, Integer> needed, boolean wantsFood, boolean wantsTool) {
         for (Item item : needed.keySet()) {
-            if (findBestDepositInvSlotFor(inv, level, player, item, false) >= 0) return true;
+            if (findBestDepositInvSlotFor(inv, level, player, item, false, false) >= 0) return true;
         }
-        if (wantsFood && findBestDepositInvSlotFor(inv, level, player, Items.BREAD, true) >= 0) {
+        if (wantsTool && findBestDepositInvSlotFor(inv, level, player, Items.DIAMOND_PICKAXE, false, true) >= 0) {
+            return true;
+        }
+        if (wantsFood && findBestDepositInvSlotFor(inv, level, player, Items.BREAD, true, false) >= 0) {
             return true;
         }
         return false;
@@ -2691,21 +2857,22 @@ public final class SurvivalSupplyManager {
     }
 
     private static int findBestDepositInvSlotFor(Inventory inv, ClientLevel level, LocalPlayer player,
-                                                 Item wantedItem, boolean isFoodWant) {
+                                                 Item wantedItem, boolean isFoodWant, boolean isToolWant) {
         int keepWaterSlot = findKeepWaterSlot(inv, level);
         int keepScaffSlot = findKeepScaffoldingSlot(inv);
         int keepFoodSlot = findKeepFoodSlot(inv);
 
-        boolean haveWanted = !isFoodWant && hasItemInInventory(inv, wantedItem);
+        boolean haveWanted = !isFoodWant && !isToolWant && hasItemInInventory(inv, wantedItem);
         Set<Item> immediateDry = BlueprintManager.getImmediateLayerDryItems(player, level);
         Set<Item> activeLayer = BlueprintManager.getActiveLayerItems(player, level);
         boolean dryPending = !immediateDry.isEmpty();
 
         int wantedUrgency;
-        if (!isFoodWant && !haveWanted && immediateDry.contains(wantedItem)) wantedUrgency = 5;
+        if (isToolWant) wantedUrgency = 4;
+        else if (!isFoodWant && !haveWanted && immediateDry.contains(wantedItem)) wantedUrgency = 5;
         else if (!isFoodWant && !haveWanted && activeLayer.contains(wantedItem)) wantedUrgency = 4;
         else if (isFoodWant) wantedUrgency = hasAnySafeFoodInInventory(inv) ? 3 : 4;
-        else if (!haveWanted) wantedUrgency = 2; // missing item for a future layer: only displace finished/future leftovers
+        else if (!haveWanted) wantedUrgency = 2; // missing utility/block: only displace finished/non-active leftovers
         else wantedUrgency = 1; // top-up of item already carried only replaces Tier 0 unused items
 
         Map<Item, Integer> remainingMap = new HashMap<>();
@@ -2816,7 +2983,8 @@ public final class SurvivalSupplyManager {
     }
 
     private static boolean pickNextChestAndWalk(ClientLevel level, LocalPlayer player,
-                                                Map<Item, Integer> needed, boolean wantsFood) {
+                                                Map<Item, Integer> needed, boolean wantsFood,
+                                                Set<ToolKind> missingTools) {
         Set<BlockPos> taggedChests = currentTaggedChests();
         Map<BlockPos, Map<Item, Integer>> chestMemory = currentChestMemory();
 
@@ -2828,6 +2996,11 @@ public final class SurvivalSupplyManager {
             if (badUntil != null) {
                 if (localTick < badUntil) continue;
                 badChestUntilTick.remove(pos);
+            }
+            Long revisitUntil = chestRevisitCooldownUntil.get(pos);
+            if (revisitUntil != null) {
+                if (localTick < revisitUntil) continue;
+                chestRevisitCooldownUntil.remove(pos);
             }
             if (level.isLoaded(pos)) {
                 if (!isSupplyContainer(level.getBlockState(pos))) {
@@ -2841,16 +3014,16 @@ public final class SurvivalSupplyManager {
             }
 
             Map<Item, Integer> mem = chestMemory.get(pos);
-            if (mem != null && !containsAnyNeeded(mem, needed, wantsFood)) {
+            if (mem != null && !containsAnyNeeded(mem, needed, wantsFood, missingTools)) {
                 staleMemoryCandidates.add(pos);
                 continue;
             }
 
             candidates.add(pos);
         }
-        // Re-verify previously-remembered chests after 30s (600 ticks) if completely stalled on a missing item
+        // Re-verify previously-remembered chests after 45s (900 ticks) only if completely stalled on a missing item
         if (candidates.isEmpty() && !staleMemoryCandidates.isEmpty()
-                && localTick - lastChestMemoryPurgeTick >= 600) {
+                && localTick - lastChestMemoryPurgeTick >= 900) {
             lastChestMemoryPurgeTick = localTick;
             candidates.addAll(staleMemoryCandidates);
             SleekClient.debugLog("[Sleek] Re-checking {} remembered supply chest(s) for restocked items", candidates.size());
@@ -3144,6 +3317,9 @@ public final class SurvivalSupplyManager {
             if (!memMap.isEmpty()) {
                 Map<Item, Integer> needed = player != null ? buildShoppingList(player, false) : Map.of();
                 boolean wantsFood = player != null && needsFoodRestock(player);
+                Set<ToolKind> missingTools = (player != null && !player.hasInfiniteMaterials())
+                        ? getMissingUtilityTools(player.getInventory())
+                        : EnumSet.noneOf(ToolKind.class);
                 for (Map.Entry<BlockPos, Map<Item, Integer>> entry : memMap.entrySet()) {
                     Map<Item, Integer> mem = entry.getValue();
                     int matchedNeeded = 0;
@@ -3157,6 +3333,11 @@ public final class SurvivalSupplyManager {
                             matchedNeeded += Math.min(stock, req);
                         } else if (wantsFood && isSafeFood(new ItemStack(itemEntry.getKey()))) {
                             matchedNeeded += stock;
+                        } else if (!missingTools.isEmpty()) {
+                            ToolKind tk = classifyUtilityTool(itemEntry.getKey());
+                            if (tk != null && missingTools.contains(tk)) {
+                                matchedNeeded += 1;
+                            }
                         }
                     }
                     ChestTagInfo baseTag;
@@ -3187,13 +3368,21 @@ public final class SurvivalSupplyManager {
         return cached;
     }
 
-    private static boolean containsAnyNeeded(Map<Item, Integer> chestContents, Map<Item, Integer> needed, boolean wantsFood) {
+    private static boolean containsAnyNeeded(Map<Item, Integer> chestContents, Map<Item, Integer> needed,
+                                             boolean wantsFood, Set<ToolKind> missingTools) {
         for (Item item : needed.keySet()) {
             if (chestContents.getOrDefault(item, 0) > 0) return true;
         }
         if (wantsFood) {
             for (Item item : chestContents.keySet()) {
-                if (isSafeFood(new ItemStack(item))) return true;
+                if (chestContents.getOrDefault(item, 0) > 0 && isSafeFood(new ItemStack(item))) return true;
+            }
+        }
+        if (missingTools != null && !missingTools.isEmpty()) {
+            for (Map.Entry<Item, Integer> e : chestContents.entrySet()) {
+                if (e.getValue() <= 0) continue;
+                ToolKind kind = classifyUtilityTool(e.getKey());
+                if (kind != null && missingTools.contains(kind)) return true;
             }
         }
         return false;

@@ -49,6 +49,7 @@ public final class BlueprintParser {
 
         CompoundTag regions = root.getCompoundOrEmpty("Regions");
         Map<BlockPos, BlockState> rawBlocks = new HashMap<>();
+        List<Blueprint.BlueprintEntity> rawEntities = new ArrayList<>();
         List<String> unknownBlocks = new ArrayList<>();
 
         int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
@@ -82,75 +83,100 @@ public final class BlueprintParser {
             for (int i = 0; i < paletteTag.size(); i++) {
                 palette.add(parseLitematicaPaletteEntry(paletteTag.getCompoundOrEmpty(i), unknownBlocks));
             }
-            if (palette.isEmpty()) continue;
+            if (!palette.isEmpty()) {
+                long[] states = region.getLongArray("BlockStates").orElse(new long[0]);
+                if (states.length > 0) {
+                    int bitsPerEntry = Math.max(2, 32 - Integer.numberOfLeadingZeros(Math.max(1, palette.size() - 1)));
+                    long mask = (1L << bitsPerEntry) - 1L;
 
-            long[] states = region.getLongArray("BlockStates").orElse(new long[0]);
-            if (states.length == 0) continue;
+                    for (int y = 0; y < sizeY; y++) {
+                        for (int z = 0; z < sizeZ; z++) {
+                            for (int x = 0; x < sizeX; x++) {
+                                long index = ((long) y * sizeZ + z) * sizeX + x;
+                                long startBit = index * bitsPerEntry;
+                                int startLong = (int) (startBit >>> 6);
+                                int bitOffset = (int) (startBit & 63);
 
-            int bitsPerEntry = Math.max(2, 32 - Integer.numberOfLeadingZeros(Math.max(1, palette.size() - 1)));
-            long mask = (1L << bitsPerEntry) - 1L;
+                                if (startLong >= states.length) continue;
 
-            for (int y = 0; y < sizeY; y++) {
-                for (int z = 0; z < sizeZ; z++) {
-                    for (int x = 0; x < sizeX; x++) {
-                        long index = ((long) y * sizeZ + z) * sizeX + x;
-                        long startBit = index * bitsPerEntry;
-                        int startLong = (int) (startBit >>> 6);
-                        int bitOffset = (int) (startBit & 63);
+                                long rawValue;
+                                if (bitOffset + bitsPerEntry <= 64) {
+                                    rawValue = (states[startLong] >>> bitOffset) & mask;
+                                } else {
+                                    int remaining = 64 - bitOffset;
+                                    long nextWord = (startLong + 1 < states.length) ? states[startLong + 1] : 0L;
+                                    rawValue = ((states[startLong] >>> bitOffset) | (nextWord << remaining)) & mask;
+                                }
 
-                        if (startLong >= states.length) continue;
+                                int paletteIdx = (int) rawValue;
+                                if (paletteIdx < 0 || paletteIdx >= palette.size()) continue;
 
-                        long rawValue;
-                        if (bitOffset + bitsPerEntry <= 64) {
-                            rawValue = (states[startLong] >>> bitOffset) & mask;
-                        } else {
-                            int remaining = 64 - bitOffset;
-                            long nextWord = (startLong + 1 < states.length) ? states[startLong + 1] : 0L;
-                            rawValue = ((states[startLong] >>> bitOffset) | (nextWord << remaining)) & mask;
+                                BlockState state = palette.get(paletteIdx);
+                                if (state.isAir()) continue;
+
+                                int wx = baseX + x;
+                                int wy = baseY + y;
+                                int wz = baseZ + z;
+                                rawBlocks.put(new BlockPos(wx, wy, wz), state);
+
+                                if (wx < minX) minX = wx;
+                                if (wy < minY) minY = wy;
+                                if (wz < minZ) minZ = wz;
+                                if (wx > maxX) maxX = wx;
+                                if (wy > maxY) maxY = wy;
+                                if (wz > maxZ) maxZ = wz;
+                            }
                         }
-
-                        int paletteIdx = (int) rawValue;
-                        if (paletteIdx < 0 || paletteIdx >= palette.size()) continue;
-
-                        BlockState state = palette.get(paletteIdx);
-                        if (state.isAir()) continue;
-
-                        int wx = baseX + x;
-                        int wy = baseY + y;
-                        int wz = baseZ + z;
-                        rawBlocks.put(new BlockPos(wx, wy, wz), state);
-
-                        if (wx < minX) minX = wx;
-                        if (wy < minY) minY = wy;
-                        if (wz < minZ) minZ = wz;
-                        if (wx > maxX) maxX = wx;
-                        if (wy > maxY) maxY = wy;
-                        if (wz > maxZ) maxZ = wz;
                     }
+                }
+            }
+
+            // Parse Litematica entities inside the region (stored in world/region-relative coordinates)
+            ListTag entitiesTag = region.getListOrEmpty("Entities");
+            for (int i = 0; i < entitiesTag.size(); i++) {
+                CompoundTag ent = entitiesTag.getCompoundOrEmpty(i);
+                Blueprint.BlueprintEntity parsed = parseEntityNbt(ent, 0.0, 0.0, 0.0);
+                if (parsed != null) {
+                    rawEntities.add(parsed);
                 }
             }
         }
 
-        if (rawBlocks.isEmpty()) {
+        if (rawBlocks.isEmpty() && rawEntities.isEmpty()) {
             return new Blueprint(title, 1, 1, 1, Map.of());
         }
+
+        int originX = minX == Integer.MAX_VALUE ? 0 : minX;
+        int originY = minY == Integer.MAX_VALUE ? 0 : minY;
+        int originZ = minZ == Integer.MAX_VALUE ? 0 : minZ;
 
         // Normalize blueprint so minimum corner starts cleanly at (0, 0, 0)
         Map<BlockPos, BlockState> normalized = new HashMap<>(rawBlocks.size());
         for (Map.Entry<BlockPos, BlockState> entry : rawBlocks.entrySet()) {
             BlockPos p = entry.getKey();
-            normalized.put(new BlockPos(p.getX() - minX, p.getY() - minY, p.getZ() - minZ), entry.getValue());
+            normalized.put(new BlockPos(p.getX() - originX, p.getY() - originY, p.getZ() - originZ), entry.getValue());
         }
 
-        int width = maxX - minX + 1;
-        int height = maxY - minY + 1;
-        int length = maxZ - minZ + 1;
+        List<Blueprint.BlueprintEntity> normEntities = new ArrayList<>(rawEntities.size());
+        for (Blueprint.BlueprintEntity e : rawEntities) {
+            normEntities.add(new Blueprint.BlueprintEntity(
+                    e.id(),
+                    e.x() - originX,
+                    e.y() - originY,
+                    e.z() - originZ,
+                    e.yaw(), e.pitch(), e.facing(), e.itemId(), e.tintRgb()));
+        }
+
+        int width = maxX >= originX ? (maxX - originX + 1) : 1;
+        int height = maxY >= originY ? (maxY - originY + 1) : 1;
+        int length = maxZ >= originZ ? (maxZ - originZ + 1) : 1;
         if (!unknownBlocks.isEmpty()) {
             SleekClient.LOGGER.warn("Skipped {} unrecognized block ID(s) in '{}': {}",
                     unknownBlocks.size(), title, unknownBlocks.stream().distinct().limit(5).toList());
         }
-        SleekClient.debugLog("Loaded .litematic '{}': {}x{}x{} ({} blocks)", title, width, height, length, normalized.size());
-        return new Blueprint(title, width, height, length, normalized);
+        SleekClient.debugLog("Loaded .litematic '{}': {}x{}x{} ({} blocks, {} entities)",
+                title, width, height, length, normalized.size(), normEntities.size());
+        return new Blueprint(title, width, height, length, normalized, normEntities);
     }
 
     private static Blueprint parseSpongeSchem(String defaultName, CompoundTag root) {
@@ -204,12 +230,31 @@ public final class BlueprintParser {
             blockIdx++;
         }
 
+        List<Blueprint.BlueprintEntity> entities = new ArrayList<>();
+        ListTag entitiesTag = schem.getListOrEmpty("Entities");
+        for (int i = 0; i < entitiesTag.size(); i++) {
+            CompoundTag ent = entitiesTag.getCompoundOrEmpty(i);
+            CompoundTag data = ent.contains("Data") ? ent.getCompoundOrEmpty("Data") : ent;
+            Blueprint.BlueprintEntity parsed = parseEntityNbt(data, 0.0, 0.0, 0.0);
+            if (parsed != null) {
+                if (parsed.id().isEmpty()) {
+                    String outerId = ent.getStringOr("Id", ent.getStringOr("id", ""));
+                    if (!outerId.isEmpty()) {
+                        parsed = new Blueprint.BlueprintEntity(outerId, parsed.x(), parsed.y(), parsed.z(),
+                                parsed.yaw(), parsed.pitch(), parsed.facing(), parsed.itemId(), parsed.tintRgb());
+                    }
+                }
+                entities.add(parsed);
+            }
+        }
+
         if (!unknownBlocks.isEmpty()) {
             SleekClient.LOGGER.warn("Skipped {} unrecognized block ID(s) in '{}': {}",
                     unknownBlocks.size(), title, unknownBlocks.stream().distinct().limit(5).toList());
         }
-        SleekClient.debugLog("Loaded .schem '{}': {}x{}x{} ({} blocks)", title, width, height, length, blocks.size());
-        return new Blueprint(title, Math.max(1, width), Math.max(1, height), Math.max(1, length), blocks);
+        SleekClient.debugLog("Loaded .schem '{}': {}x{}x{} ({} blocks, {} entities)",
+                title, width, height, length, blocks.size(), entities.size());
+        return new Blueprint(title, Math.max(1, width), Math.max(1, height), Math.max(1, length), blocks, entities);
     }
 
     /**
@@ -272,6 +317,23 @@ public final class BlueprintParser {
             BlockPos p = e.getKey();
             normalized.put(new BlockPos(p.getX() - minX, p.getY() - minY, p.getZ() - minZ), e.getValue());
         }
+        List<Blueprint.BlueprintEntity> entities = new ArrayList<>();
+        ListTag entitiesTag = root.getListOrEmpty("entities");
+        for (int i = 0; i < entitiesTag.size(); i++) {
+            CompoundTag entry = entitiesTag.getCompoundOrEmpty(i);
+            ListTag ePos = entry.getListOrEmpty("pos");
+            CompoundTag nbt = entry.getCompoundOrEmpty("nbt");
+            double ex = ePos.size() >= 3 ? ePos.getDoubleOr(0, 0.0) - minX : 0.0;
+            double ey = ePos.size() >= 3 ? ePos.getDoubleOr(1, 0.0) - minY : 0.0;
+            double ez = ePos.size() >= 3 ? ePos.getDoubleOr(2, 0.0) - minZ : 0.0;
+            Blueprint.BlueprintEntity parsed = parseEntityNbt(nbt, ex, ey, ez);
+            if (parsed != null) {
+                entities.add(new Blueprint.BlueprintEntity(
+                        parsed.id(), ex, ey, ez, parsed.yaw(), parsed.pitch(),
+                        parsed.facing(), parsed.itemId(), parsed.tintRgb()));
+            }
+        }
+
         int width = maxX - minX + 1;
         int height = maxY - minY + 1;
         int length = maxZ - minZ + 1;
@@ -279,8 +341,71 @@ public final class BlueprintParser {
             SleekClient.LOGGER.warn("Skipped {} unrecognized block ID(s) in '{}': {}",
                     unknownBlocks.size(), title, unknownBlocks.stream().distinct().limit(5).toList());
         }
-        SleekClient.debugLog("Loaded structure .nbt '{}': {}x{}x{} ({} blocks)", title, width, height, length, normalized.size());
-        return new Blueprint(title, width, height, length, normalized);
+        SleekClient.debugLog("Loaded structure .nbt '{}': {}x{}x{} ({} blocks, {} entities)",
+                title, width, height, length, normalized.size(), entities.size());
+        return new Blueprint(title, width, height, length, normalized, entities);
+    }
+
+    private static Blueprint.BlueprintEntity parseEntityNbt(CompoundTag ent, double fallbackX, double fallbackY, double fallbackZ) {
+        if (ent == null || ent.isEmpty()) return null;
+        String id = ent.getStringOr("id", ent.getStringOr("Id", ""));
+        if (id.isEmpty()) return null;
+
+        ListTag pos = ent.getListOrEmpty("Pos");
+        double x = pos.size() >= 3 ? pos.getDoubleOr(0, fallbackX) : fallbackX;
+        double y = pos.size() >= 3 ? pos.getDoubleOr(1, fallbackY) : fallbackY;
+        double z = pos.size() >= 3 ? pos.getDoubleOr(2, fallbackZ) : fallbackZ;
+
+        ListTag rot = ent.getListOrEmpty("Rotation");
+        float yaw = rot.size() >= 1 ? rot.getFloatOr(0, 0f) : 0f;
+        float pitch = rot.size() >= 2 ? rot.getFloatOr(1, 0f) : 0f;
+
+        String facing = "";
+        if (ent.contains("facing")) {
+            facing = facingByteToName(ent.getIntOr("facing", 3));
+        } else if (ent.contains("Facing")) {
+            facing = facingByteToName(ent.getIntOr("Facing", 3));
+        } else {
+            facing = yawToFacingName(yaw);
+        }
+
+        String itemId = "";
+        if (ent.contains("Item")) {
+            CompoundTag itemTag = ent.getCompoundOrEmpty("Item");
+            itemId = itemTag.getStringOr("id", itemTag.getStringOr("Name", ""));
+        } else if (ent.contains("equipment")) {
+            CompoundTag eq = ent.getCompoundOrEmpty("equipment");
+            CompoundTag head = eq.getCompoundOrEmpty("head");
+            itemId = head.getStringOr("id", "");
+        } else if (ent.contains("ArmorItems")) {
+            ListTag armor = ent.getListOrEmpty("ArmorItems");
+            if (armor.size() >= 4) {
+                itemId = armor.getCompoundOrEmpty(3).getStringOr("id", "");
+            }
+        }
+
+        int tint = ent.getIntOr("Color", -1);
+        return new Blueprint.BlueprintEntity(id, x, y, z, yaw, pitch, facing, itemId, tint);
+    }
+
+    private static String facingByteToName(int b) {
+        return switch (b) {
+            case 0 -> "down";
+            case 1 -> "up";
+            case 2 -> "north";
+            case 3 -> "south";
+            case 4 -> "west";
+            case 5 -> "east";
+            default -> "south";
+        };
+    }
+
+    private static String yawToFacingName(float yaw) {
+        float w = ((yaw % 360f) + 360f) % 360f;
+        if (w >= 45f && w < 135f) return "west";
+        if (w >= 135f && w < 225f) return "north";
+        if (w >= 225f && w < 315f) return "east";
+        return "south";
     }
 
     private static BlockState parseLitematicaPaletteEntry(CompoundTag entry, List<String> unknownBlocks) {
