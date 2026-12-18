@@ -1,5 +1,7 @@
 package com.sleek.ui;
 
+import com.sleek.config.SleekConfig;
+import com.sleek.config.UiThemeConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -15,7 +17,9 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.MapColor;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 
 public final class SleekTheme {
     // Deep Obsidian Glass Palette (Full 0xAARRGGBB required in MC 26.3!)
@@ -51,6 +55,285 @@ public final class SleekTheme {
     public static final int TEXT_MUTED       = 0xFF64748B;
 
     private SleekTheme() {}
+
+    // ---------------- Live Customizable Theme Getters ----------------
+
+    public static UiThemeConfig.UiThemeProfile theme() {
+        return SleekConfig.getActiveTheme();
+    }
+
+    public static int primaryAccent() {
+        return 0xFF000000 | (theme().primaryAccent & 0x00FFFFFF);
+    }
+
+    public static int secondaryAccent() {
+        return 0xFF000000 | (theme().secondaryAccent & 0x00FFFFFF);
+    }
+
+    public static int statusAccent() {
+        return 0xFF000000 | (theme().statusAccent & 0x00FFFFFF);
+    }
+
+    public static int winBg() {
+        UiThemeConfig.UiThemeProfile t = theme();
+        int alpha = Math.clamp(Math.round(t.windowOpacity * 255f), 115, 255);
+        return setAlpha(t.windowBg, alpha);
+    }
+
+    public static int winBgTop() {
+        UiThemeConfig.UiThemeProfile t = theme();
+        int alpha = Math.clamp(Math.round(Math.min(1f, t.windowOpacity + 0.02f) * 255f), 125, 255);
+        return setAlpha(shiftRgb(t.windowBg, 0.045f), alpha);
+    }
+
+    public static int sidebarBg() {
+        UiThemeConfig.UiThemeProfile t = theme();
+        int alpha = Math.clamp(Math.round(Math.min(1f, t.windowOpacity + 0.02f) * 255f), 130, 255);
+        return setAlpha(t.sidebarBg, alpha);
+    }
+
+    public static int sidebarBgTop() {
+        UiThemeConfig.UiThemeProfile t = theme();
+        int alpha = Math.clamp(Math.round(Math.min(1f, t.windowOpacity + 0.03f) * 255f), 135, 255);
+        return setAlpha(shiftRgb(t.sidebarBg, 0.04f), alpha);
+    }
+
+    public static int cardBg() {
+        UiThemeConfig.UiThemeProfile t = theme();
+        int base = shiftRgb(t.sidebarBg, 0.035f * t.cardContrast);
+        int alpha = Math.clamp(Math.round((0.72f + 0.16f * t.windowOpacity) * 255f), 120, 245);
+        return setAlpha(base, alpha);
+    }
+
+    public static int cardBgTop() {
+        UiThemeConfig.UiThemeProfile t = theme();
+        int base = shiftRgb(t.sidebarBg, 0.070f * t.cardContrast);
+        int alpha = Math.clamp(Math.round((0.76f + 0.16f * t.windowOpacity) * 255f), 130, 248);
+        return setAlpha(base, alpha);
+    }
+
+    public static int cardHover() {
+        UiThemeConfig.UiThemeProfile t = theme();
+        int base = shiftRgb(t.sidebarBg, 0.115f * t.cardContrast);
+        int alpha = Math.clamp(Math.round((0.82f + 0.14f * t.windowOpacity) * 255f), 145, 252);
+        return setAlpha(base, alpha);
+    }
+
+    public static int controlBg() {
+        UiThemeConfig.UiThemeProfile t = theme();
+        return 0xFF000000 | shiftRgb(t.sidebarBg, 0.10f * t.cardContrast);
+    }
+
+    public static int surfaceInset() {
+        UiThemeConfig.UiThemeProfile t = theme();
+        int base = shiftRgb(t.windowBg, -0.025f);
+        int alpha = Math.clamp(Math.round((0.55f + 0.25f * t.windowOpacity) * 255f), 110, 235);
+        return setAlpha(base, alpha);
+    }
+
+    public static int borderSubtle() {
+        UiThemeConfig.UiThemeProfile t = theme();
+        int a = Math.clamp(Math.round(36f * t.cardContrast), 18, 64);
+        return setAlpha(t.borderColor, a);
+    }
+
+    public static int borderHighlight() {
+        UiThemeConfig.UiThemeProfile t = theme();
+        int a = Math.clamp(Math.round(58f * t.cardContrast), 28, 96);
+        return setAlpha(t.borderColor, a);
+    }
+
+    public static int textPrimary() {
+        return 0xFF000000 | (theme().textColor & 0x00FFFFFF);
+    }
+
+    public static int textSecondary() {
+        return 0xFF000000 | lerpColor(0xFF000000 | theme().textColor, 0xFF000000 | shiftRgb(theme().sidebarBg, 0.30f), 0.42f);
+    }
+
+    public static int textMuted() {
+        return 0xFF000000 | lerpColor(0xFF000000 | theme().textColor, 0xFF000000 | shiftRgb(theme().sidebarBg, 0.18f), 0.64f);
+    }
+
+    public static int windowRadius() {
+        return switch (theme().cornerStyle) {
+            case UiThemeConfig.CORNER_SHARP -> 2;
+            case UiThemeConfig.CORNER_PILL -> 11;
+            default -> 8;
+        };
+    }
+
+    public static int cardRadius() {
+        return switch (theme().cornerStyle) {
+            case UiThemeConfig.CORNER_SHARP -> 1;
+            case UiThemeConfig.CORNER_PILL -> 8;
+            default -> 5;
+        };
+    }
+
+    public static int buttonRadius() {
+        return switch (theme().cornerStyle) {
+            case UiThemeConfig.CORNER_SHARP -> 1;
+            case UiThemeConfig.CORNER_PILL -> 7;
+            default -> 5;
+        };
+    }
+
+    public static int shiftRgb(int rgb, float delta) {
+        int r = (rgb >>> 16) & 0xFF;
+        int g = (rgb >>> 8) & 0xFF;
+        int b = rgb & 0xFF;
+        int shift = Math.round(delta * 255f);
+        r = Math.clamp(r + shift, 0, 255);
+        g = Math.clamp(g + shift, 0, 255);
+        b = Math.clamp(b + shift, 0, 255);
+        return (r << 16) | (g << 8) | b;
+    }
+
+    public static float[] rgbToHsv(int rgb) {
+        float r = ((rgb >>> 16) & 0xFF) / 255f;
+        float g = ((rgb >>> 8) & 0xFF) / 255f;
+        float b = (rgb & 0xFF) / 255f;
+        float max = Math.max(r, Math.max(g, b));
+        float min = Math.min(r, Math.min(g, b));
+        float d = max - min;
+        float h = 0f;
+        if (d > 1e-5f) {
+            if (max == r) {
+                h = ((g - b) / d) % 6f;
+            } else if (max == g) {
+                h = ((b - r) / d) + 2f;
+            } else {
+                h = ((r - g) / d) + 4f;
+            }
+            h /= 6f;
+            if (h < 0f) h += 1f;
+        }
+        float s = max <= 1e-5f ? 0f : (d / max);
+        return new float[]{h, s, max};
+    }
+
+    public static int hsvToRgb(float h, float s, float v) {
+        h = ((h % 1f) + 1f) % 1f;
+        s = Math.clamp(s, 0f, 1f);
+        v = Math.clamp(v, 0f, 1f);
+        float c = v * s;
+        float x = c * (1f - Math.abs((h * 6f) % 2f - 1f));
+        float m = v - c;
+        float r, g, b;
+        int sector = (int) Math.floor(h * 6f) % 6;
+        switch (sector) {
+            case 0 -> { r = c; g = x; b = 0; }
+            case 1 -> { r = x; g = c; b = 0; }
+            case 2 -> { r = 0; g = c; b = x; }
+            case 3 -> { r = 0; g = x; b = c; }
+            case 4 -> { r = x; g = 0; b = c; }
+            default -> { r = c; g = 0; b = x; }
+        }
+        int ri = Math.clamp(Math.round((r + m) * 255f), 0, 255);
+        int gi = Math.clamp(Math.round((g + m) * 255f), 0, 255);
+        int bi = Math.clamp(Math.round((b + m) * 255f), 0, 255);
+        return (ri << 16) | (gi << 8) | bi;
+    }
+
+    public static String formatHex(int rgb) {
+        return String.format(Locale.ROOT, "#%06X", rgb & 0x00FFFFFF);
+    }
+
+    // ---------------- Tactile Click Ripple Engine ----------------
+
+    private static final class ClickRipple {
+        final String key;
+        final float originX;
+        final float originY;
+        final int color;
+        float progress;
+
+        ClickRipple(String key, float originX, float originY, int color) {
+            this.key = key;
+            this.originX = originX;
+            this.originY = originY;
+            this.color = color;
+            this.progress = 0f;
+        }
+    }
+
+    private static final List<ClickRipple> activeRipples = new ArrayList<>();
+
+    public static void spawnRipple(String key, double clickX, double clickY, int color) {
+        if (!theme().clickRipples || key == null) return;
+        if (activeRipples.size() >= 18) {
+            activeRipples.removeFirst();
+        }
+        activeRipples.add(new ClickRipple(key, (float) clickX, (float) clickY, color));
+    }
+
+    public static void tickRipples(float dt) {
+        if (activeRipples.isEmpty()) return;
+        Iterator<ClickRipple> it = activeRipples.iterator();
+        while (it.hasNext()) {
+            ClickRipple r = it.next();
+            r.progress += dt * 2.35f;
+            if (r.progress >= 1f) {
+                it.remove();
+            }
+        }
+    }
+
+    public static void clearRipples() {
+        activeRipples.clear();
+    }
+
+    /**
+     * Draws any active click ripples belonging to {@code key}, strictly clamped inside [x..x+w, y..y+h]
+     * using scanline circles (zero nested scissor calls!).
+     */
+    public static void drawRipples(GuiGraphicsExtractor g, String key, int x, int y, int w, int h, float alphaMult) {
+        if (!theme().clickRipples || activeRipples.isEmpty() || w <= 4 || h <= 4 || alphaMult <= 0.02f) return;
+        int minX = x + 1, maxX = x + w - 1;
+        int minY = y + 1, maxY = y + h - 1;
+        float maxRad = Math.max(w, h) * 0.88f;
+
+        for (int i = 0, n = activeRipples.size(); i < n; i++) {
+            ClickRipple r = activeRipples.get(i);
+            if (!r.key.equals(key)) continue;
+            float eased = easeOutCubic(r.progress);
+            float fade = (1f - r.progress);
+            fade = fade * fade;
+            float radius = 3f + eased * maxRad;
+            float innerRad = Math.max(0f, radius - 5.5f);
+            int fillA = Math.round(38f * fade * alphaMult);
+            int ringA = Math.round(112f * fade * alphaMult);
+            if (fillA <= 1 && ringA <= 1) continue;
+
+            int fillCol = setAlpha(lerpColor(r.color, 0xFFFFFFFF, 0.35f), fillA);
+            int ringCol = setAlpha(lerpColor(r.color, 0xFFFFFFFF, 0.65f), ringA);
+
+            int yStart = Math.max(minY, (int) Math.floor(r.originY - radius));
+            int yEnd = Math.min(maxY, (int) Math.ceil(r.originY + radius));
+            for (int py = yStart; py < yEnd; py++) {
+                float dy = (py + 0.5f) - r.originY;
+                float outerSpanSq = radius * radius - dy * dy;
+                if (outerSpanSq <= 0f) continue;
+                int outerSpan = (int) Math.round(Math.sqrt(outerSpanSq));
+                int ox0 = Math.max(minX, Math.round(r.originX) - outerSpan);
+                int ox1 = Math.min(maxX, Math.round(r.originX) + outerSpan);
+                if (ox1 <= ox0) continue;
+
+                float innerSpanSq = innerRad * innerRad - dy * dy;
+                if (innerSpanSq > 0f && ringA > 2) {
+                    int innerSpan = (int) Math.round(Math.sqrt(innerSpanSq));
+                    int ix0 = Math.clamp(Math.round(r.originX) - innerSpan, ox0, ox1);
+                    int ix1 = Math.clamp(Math.round(r.originX) + innerSpan, ox0, ox1);
+                    if (ix0 > ox0) g.fill(ox0, py, ix0, py + 1, ringCol);
+                    if (ix1 > ix0 && fillA > 1) g.fill(ix0, py, ix1, py + 1, fillCol);
+                    if (ox1 > ix1) g.fill(ix1, py, ox1, py + 1, ringCol);
+                } else {
+                    g.fill(ox0, py, ox1, py + 1, ringCol);
+                }
+            }
+        }
+    }
 
     // ---------------- Easing & Animation Math ----------------
 
@@ -108,7 +391,7 @@ public final class SleekTheme {
      * and short anti-spam throttling so sweeping across adjacent controls stays crisp.
      */
     public static void playHoverSound(Minecraft mc) {
-        if (mc == null) return;
+        if (mc == null || !theme().hoverSounds) return;
         long now = System.nanoTime();
         if (now - lastHoverSoundNanos < 45_000_000L) return;
         lastHoverSoundNanos = now;
@@ -229,6 +512,13 @@ public final class SleekTheme {
      */
     public static void drawBorder(GuiGraphicsExtractor g, int x, int y, int w, int h, int color) {
         if (w <= 2 || h <= 2 || ((color >>> 24) & 0xFF) == 0) return;
+        if (theme().cornerStyle == UiThemeConfig.CORNER_SHARP) {
+            g.fill(x, y, x + w, y + 1, color);
+            g.fill(x, y + h - 1, x + w, y + h, color);
+            g.fill(x, y + 1, x + 1, y + h - 1, color);
+            g.fill(x + w - 1, y + 1, x + w, y + h - 1, color);
+            return;
+        }
         g.fill(x + 2, y, x + w - 2, y + 1, color);
         g.fill(x + 2, y + h - 1, x + w - 2, y + h, color);
         g.fill(x, y + 2, x + 1, y + h - 2, color);
@@ -240,22 +530,108 @@ public final class SleekTheme {
     }
 
     /**
-     * Draws an ultra-subtle uniform architectural blueprint dot-grid clamped inside [x..x+w, y..y+h].
+     * Draws an ultra-subtle architectural blueprint backdrop clamped inside [x..x+w, y..y+h].
      */
     public static void drawDraftingBackdrop(GuiGraphicsExtractor g, int x, int y, int w, int h,
                                             int accentColor, float animTimeSec, float alphaMult) {
-        if (w <= 24 || h <= 24 || alphaMult <= 0.02f) return;
+        drawDraftingBackdrop(g, x, y, w, h, accentColor, animTimeSec, alphaMult, Integer.MIN_VALUE, Integer.MIN_VALUE);
+    }
 
-        // Crisp 16px architectural dot-grid across the drafting plane
-        int dotBase = setAlpha(0x00FFFFFF, Math.round(13f * alphaMult));
+    /**
+     * Draws the active preset's backdrop pattern (Dots, Crosshairs, CAD Lines, or Clean) with a subtle
+     * cursor-reactive halo right around the mouse pointer (zero corner glow blobs).
+     */
+    public static void drawDraftingBackdrop(GuiGraphicsExtractor g, int x, int y, int w, int h,
+                                            int accentColor, float animTimeSec, float alphaMult,
+                                            int mouseX, int mouseY) {
+        UiThemeConfig.UiThemeProfile t = theme();
+        if (w <= 24 || h <= 24 || alphaMult <= 0.02f || t.backdropPattern == UiThemeConfig.PATTERN_CLEAN
+                || t.gridIntensity <= 0.01f) {
+            return;
+        }
+
+        float intensity = t.gridIntensity * alphaMult;
+        int baseRgb = t.borderColor;
+        boolean hasCursor = mouseX != Integer.MIN_VALUE && mouseY != Integer.MIN_VALUE
+                && mouseX >= x - 64 && mouseX <= x + w + 64 && mouseY >= y - 64 && mouseY <= y + h + 64;
+        float cursorRadius = 64f;
+        float cursorRadiusSq = cursorRadius * cursorRadius;
+
+        if (t.backdropPattern == UiThemeConfig.PATTERN_CAD_LINES) {
+            int spacing = 24;
+            int lineCol = setAlpha(baseRgb, Math.round(13f * intensity));
+            for (int dx = x + 12; dx < x + w - 4; dx += spacing) {
+                g.fill(dx, y + 4, dx + 1, y + h - 4, lineCol);
+            }
+            for (int dy = y + 12; dy < y + h - 4; dy += spacing) {
+                g.fill(x + 4, dy, x + w - 4, dy + 1, lineCol);
+            }
+            if (hasCursor) {
+                for (int dy = y + 12; dy < y + h - 4; dy += spacing) {
+                    int ddy = dy - mouseY;
+                    int ddySq = ddy * ddy;
+                    if (ddySq > cursorRadiusSq) continue;
+                    for (int dx = x + 12; dx < x + w - 4; dx += spacing) {
+                        int ddx = dx - mouseX;
+                        int distSq = ddx * ddx + ddySq;
+                        if (distSq < cursorRadiusSq) {
+                            float k = 1f - (float) Math.sqrt(distSq) / cursorRadius;
+                            int glowCol = setAlpha(accentColor, Math.round(92f * k * k * intensity));
+                            g.fill(dx - 2, dy, dx + 3, dy + 1, glowCol);
+                            g.fill(dx, dy - 2, dx + 1, dy + 3, glowCol);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        if (t.backdropPattern == UiThemeConfig.PATTERN_CROSSHAIRS) {
+            int spacing = 22;
+            int baseCol = setAlpha(baseRgb, Math.round(20f * intensity));
+            for (int dy = y + 12; dy < y + h - 6; dy += spacing) {
+                int ddy = hasCursor ? (dy - mouseY) : 9999;
+                int ddySq = ddy * ddy;
+                for (int dx = x + 12; dx < x + w - 6; dx += spacing) {
+                    int col = baseCol;
+                    if (hasCursor && ddySq < cursorRadiusSq) {
+                        int ddx = dx - mouseX;
+                        int distSq = ddx * ddx + ddySq;
+                        if (distSq < cursorRadiusSq) {
+                            float k = 1f - (float) Math.sqrt(distSq) / cursorRadius;
+                            col = setAlpha(lerpColor(0xFF000000 | baseRgb, accentColor, k),
+                                    Math.round((20f + 85f * k * k) * intensity));
+                        }
+                    }
+                    g.fill(dx - 1, dy, dx + 2, dy + 1, col);
+                    g.fill(dx, dy - 1, dx + 1, dy + 2, col);
+                }
+            }
+            return;
+        }
+
+        // Default: Crisp 16px architectural dot-grid with subtle cursor-reactive brightening
+        int dotBase = setAlpha(baseRgb, Math.round(22f * intensity));
         int spacing = 16;
         int startX = x + 10;
         int startY = y + 10;
         int endX = x + w - 6;
         int endY = y + h - 6;
         for (int dy = startY; dy < endY; dy += spacing) {
+            int ddy = hasCursor ? (dy - mouseY) : 9999;
+            int ddySq = ddy * ddy;
             for (int dx = startX; dx < endX; dx += spacing) {
-                g.fill(dx, dy, dx + 1, dy + 1, dotBase);
+                int col = dotBase;
+                if (hasCursor && ddySq < cursorRadiusSq) {
+                    int ddx = dx - mouseX;
+                    int distSq = ddx * ddx + ddySq;
+                    if (distSq < cursorRadiusSq) {
+                        float k = 1f - (float) Math.sqrt(distSq) / cursorRadius;
+                        col = setAlpha(lerpColor(0xFF000000 | baseRgb, accentColor, k * 0.85f),
+                                Math.round((22f + 98f * k * k) * intensity));
+                    }
+                }
+                g.fill(dx, dy, dx + 1, dy + 1, col);
             }
         }
     }
@@ -266,7 +642,9 @@ public final class SleekTheme {
      */
     public static void drawSpotlightBorder(GuiGraphicsExtractor g, int x, int y, int w, int h,
                                            int mouseX, int mouseY, int accentColor, float alphaMult) {
-        if (w <= 6 || h <= 6 || alphaMult <= 0.02f) return;
+        float strength = theme().spotlightStrength;
+        if (w <= 6 || h <= 6 || alphaMult <= 0.02f || strength <= 0.02f) return;
+        alphaMult *= strength;
         final float radius = 64f;
         if (mouseX < x - radius || mouseX > x + w + radius || mouseY < y - radius || mouseY > y + h + radius) {
             return;
@@ -370,7 +748,8 @@ public final class SleekTheme {
                                       int leftColor, int rightColor, float animTimeSec, float alphaMult) {
         if (w <= 0 || h <= 0 || alphaMult <= 0.01f) return;
         int steps = Math.max(4, Math.min(28, w / 10));
-        float shimmerCenter = (animTimeSec * 0.42f) % 1.6f - 0.3f;
+        float speed = theme().shimmerSpeed;
+        float shimmerCenter = speed > 0.02f ? ((animTimeSec * 0.42f * speed) % 1.6f - 0.3f) : -10f;
         for (int i = 0; i < steps; i++) {
             int sx = x + (i * w) / steps;
             int ex = x + ((i + 1) * w) / steps;
@@ -545,14 +924,18 @@ public final class SleekTheme {
     public static void drawGlassCard(GuiGraphicsExtractor g, int x, int y, int w, int h,
                                      float hoverProgress, float alphaMult, int mouseX, int mouseY, int accentColor) {
         float hp = Math.clamp(hoverProgress, 0f, 1f);
-        int topCol = withAlpha(lerpColor(CARD_BG_TOP, CARD_HOVER, hp), alphaMult);
-        int botCol = withAlpha(lerpColor(CARD_BG, lerpColor(CARD_BG, CARD_HOVER, 0.72f), hp), alphaMult);
+        int cBgTop = cardBgTop();
+        int cBg = cardBg();
+        int cHover = cardHover();
+        int topCol = withAlpha(lerpColor(cBgTop, cHover, hp), alphaMult);
+        int botCol = withAlpha(lerpColor(cBg, lerpColor(cBg, cHover, 0.72f), hp), alphaMult);
         int accentRim = setAlpha(accentColor, 132);
-        int borderCol = withAlpha(lerpColor(BORDER_SUBTLE, accentRim, hp), alphaMult);
-        fillRoundedVerticalGradient(g, x, y, w, h, 5, topCol, botCol);
+        int borderCol = withAlpha(lerpColor(borderSubtle(), accentRim, hp), alphaMult);
+        fillRoundedVerticalGradient(g, x, y, w, h, cardRadius(), topCol, botCol);
         // Subtle 1px top specular highlight
         if (w > 10) {
-            int sheen = withAlpha(lerpColor(0x14FFFFFF, setAlpha(accentColor, 56), hp), alphaMult);
+            int baseSheen = setAlpha(theme().borderColor, Math.round(20f * theme().cardContrast));
+            int sheen = withAlpha(lerpColor(baseSheen, setAlpha(accentColor, 56), hp), alphaMult);
             g.fill(x + 4, y + 1, x + w - 4, y + 2, sheen);
         }
         drawBorder(g, x, y, w, h, borderCol);
@@ -562,92 +945,113 @@ public final class SleekTheme {
     }
 
     public static void drawTogglePill(GuiGraphicsExtractor g, int x, int y, boolean enabled, float animProgress) {
-        drawTogglePill(g, x, y, enabled, animProgress, 0f, ACCENT_CYAN, 1f);
+        drawTogglePill(g, x, y, enabled, animProgress, 0f, primaryAccent(), 1f, 0f);
     }
 
     public static void drawTogglePill(GuiGraphicsExtractor g, int x, int y, boolean enabled,
                                       float animProgress, float hoverProgress, float alphaMult) {
-        drawTogglePill(g, x, y, enabled, animProgress, hoverProgress, ACCENT_CYAN, alphaMult);
+        drawTogglePill(g, x, y, enabled, animProgress, hoverProgress, primaryAccent(), alphaMult, 0f);
     }
 
     public static void drawTogglePill(GuiGraphicsExtractor g, int x, int y, boolean enabled,
                                       float animProgress, float hoverProgress, int accentColor, float alphaMult) {
+        drawTogglePill(g, x, y, enabled, animProgress, hoverProgress, accentColor, alphaMult, 0f);
+    }
+
+    public static void drawTogglePill(GuiGraphicsExtractor g, int x, int y, boolean enabled,
+                                      float animProgress, float hoverProgress, int accentColor,
+                                      float alphaMult, float velocity) {
         int w = 28;
         int h = 14;
+        int trackRad = theme().cornerStyle == UiThemeConfig.CORNER_SHARP ? 2 : 7;
         float colorAp = Math.clamp(animProgress, 0f, 1f);
-        int trackColor = withAlpha(lerpColor(CONTROL_BG, accentColor, colorAp), alphaMult);
-        fillRounded(g, x, y, w, h, 7, trackColor);
-        int border = lerpColor(BORDER_SUBTLE, 0x68FFFFFF, Math.max(colorAp * 0.75f, hoverProgress * 0.6f));
+        int trackColor = withAlpha(lerpColor(controlBg(), accentColor, colorAp), alphaMult);
+        fillRounded(g, x, y, w, h, trackRad, trackColor);
+        int border = lerpColor(borderSubtle(), setAlpha(theme().borderColor, 110), Math.max(colorAp * 0.75f, hoverProgress * 0.6f));
         drawBorder(g, x, y, w, h, withAlpha(border, alphaMult));
 
-        int knobSize = 10;
-        // Allow tiny spring overshoot around 0..1 while keeping knob cleanly inside the pill
-        int rawKnobX = x + 2 + Math.round((w - knobSize - 4) * animProgress);
-        int knobX = Math.clamp(rawKnobX, x + 1, x + w - knobSize - 1);
+        // Liquid-spring squishy stretch along velocity vector mid-flight
+        int stretch = theme().liquidPhysics ? Math.min(5, Math.round(Math.abs(velocity) * 0.42f)) : 0;
+        int knobH = 10 - (stretch >= 3 ? 1 : 0);
+        int knobW = 10 + stretch;
+        int knobY = y + (h - knobH) / 2;
+        int rawKnobX = x + 2 + Math.round((w - knobW - 4) * animProgress);
+        int knobX = Math.clamp(rawKnobX, x + 1, x + w - knobW - 1);
         if (hoverProgress > 0.05f || colorAp > 0.1f) {
             int bloomA = Math.round((36f * colorAp + 28f * hoverProgress) * alphaMult);
-            fillRounded(g, knobX - 2, y, knobSize + 4, knobSize + 4, 7, setAlpha(accentColor, bloomA));
+            fillRounded(g, knobX - 2, knobY - 2, knobW + 4, knobH + 4, trackRad, setAlpha(accentColor, bloomA));
         }
-        fillRounded(g, knobX, y + 2, knobSize, knobSize, 5, withAlpha(TEXT_PRIMARY, alphaMult));
+        fillRounded(g, knobX, knobY, knobW, knobH, Math.min(trackRad, knobH / 2), withAlpha(textPrimary(), alphaMult));
     }
 
     public static void drawSlider(GuiGraphicsExtractor g, int x, int y, int w, float value, boolean hovered) {
-        drawSlider(g, x, y, w, value, hovered ? 1f : 0f, false, ACCENT_CYAN, 1f);
+        drawSlider(g, x, y, w, value, hovered ? 1f : 0f, false, primaryAccent(), 1f);
     }
 
     public static void drawSlider(GuiGraphicsExtractor g, int x, int y, int w, float value,
                                   float hoverProgress, boolean dragging, float alphaMult) {
-        drawSlider(g, x, y, w, value, hoverProgress, dragging, ACCENT_CYAN, alphaMult);
+        drawSlider(g, x, y, w, value, hoverProgress, dragging, primaryAccent(), alphaMult);
     }
 
     public static void drawSlider(GuiGraphicsExtractor g, int x, int y, int w, float value,
                                   float hoverProgress, boolean dragging, int accentColor, float alphaMult) {
         int trackH = 4;
         int trackY = y + 5;
+        int trackRad = theme().cornerStyle == UiThemeConfig.CORNER_SHARP ? 1 : 2;
         float norm = Math.clamp(value, 0f, 1f);
         float hp = Math.clamp(dragging ? 1f : hoverProgress, 0f, 1f);
 
-        fillRounded(g, x, trackY, w, trackH, 2, withAlpha(CONTROL_BG, alphaMult));
+        fillRounded(g, x, trackY, w, trackH, trackRad, withAlpha(controlBg(), alphaMult));
 
         int fillW = Math.max(4, Math.round(w * norm));
-        int fillRight = lerpColor(accentColor, 0xFFFFFFFF, 0.22f);
-        fillRounded(g, x, trackY, fillW, trackH, 2, withAlpha(lerpColor(accentColor, fillRight, norm * 0.45f), alphaMult));
+        int fillRight = lerpColor(accentColor, 0xFFFFFFFF, 0.26f);
+        if (hp > 0.08f && theme().liquidPhysics) {
+            int glowA = Math.round((dragging ? 56f : 32f) * hp * alphaMult);
+            fillRounded(g, x - 1, trackY - 1, fillW + 2, trackH + 2, trackRad + 1, setAlpha(accentColor, glowA));
+        }
+        fillRounded(g, x, trackY, fillW, trackH, trackRad, withAlpha(lerpColor(accentColor, fillRight, norm * 0.45f), alphaMult));
 
-        int knobSize = (hp > 0.5f || dragging) ? 12 : 10;
+        int knobSize = theme().liquidPhysics
+                ? (dragging ? 13 : (hp > 0.4f ? 12 : 10))
+                : ((hp > 0.5f || dragging) ? 12 : 10);
+        int knobRad = theme().cornerStyle == UiThemeConfig.CORNER_SHARP ? 2 : (knobSize / 2);
         int knobX = x + Math.round((w - knobSize) * norm);
         int knobY = trackY + (trackH - knobSize) / 2;
         if (hp > 0.05f) {
-            int haloA = Math.round((dragging ? 92f : 58f) * hp * alphaMult);
-            fillRounded(g, knobX - 2, knobY - 2, knobSize + 4, knobSize + 4, (knobSize + 4) / 2,
+            int haloA = Math.round((dragging ? 96f : 58f) * hp * alphaMult);
+            fillRounded(g, knobX - 2, knobY - 2, knobSize + 4, knobSize + 4, knobRad + 2,
                     setAlpha(accentColor, haloA));
         }
-        fillRounded(g, knobX, knobY, knobSize, knobSize, knobSize / 2, withAlpha(TEXT_PRIMARY, alphaMult));
+        fillRounded(g, knobX, knobY, knobSize, knobSize, knobRad, withAlpha(textPrimary(), alphaMult));
         if (hp > 0.15f) {
-            drawBorder(g, knobX - 1, knobY - 1, knobSize + 2, knobSize + 2, withAlpha(setAlpha(accentColor, 175), hp * alphaMult));
+            drawBorder(g, knobX - 1, knobY - 1, knobSize + 2, knobSize + 2, withAlpha(setAlpha(accentColor, 185), hp * alphaMult));
         }
     }
 
     public static void drawBadge(GuiGraphicsExtractor g, Font font, String label, int x, int y, int bgColor, int textColor) {
         int textW = font.width(label);
         int padX = 5;
-        fillRounded(g, x, y, textW + padX * 2, 13, 3, bgColor);
+        int rad = theme().cornerStyle == UiThemeConfig.CORNER_SHARP ? 1 : 3;
+        fillRounded(g, x, y, textW + padX * 2, 13, rad, bgColor);
         g.text(font, label, x + padX, y + 3, textColor, false);
     }
 
     /**
-     * Draws a crisp keyboard keycap chip (e.g. "RSHIFT", "P", "WASD") and returns its total pixel width.
+     * Draws a crisp keyboard keycap chip (e.g. "RSHIFT", "P", "G") and returns its total pixel width.
      */
     public static int drawKeycap(GuiGraphicsExtractor g, Font font, String keyLabel, int x, int y, float alphaMult) {
         int tw = font.width(keyLabel);
         int w = tw + 10;
         int h = 15;
+        int rad = theme().cornerStyle == UiThemeConfig.CORNER_SHARP ? 1 : 3;
+        int accent = primaryAccent();
         // Bottom bevel
-        fillRounded(g, x, y + 1, w, h, 3, withAlpha(0xFF0A0F1A, alphaMult));
+        fillRounded(g, x, y + 1, w, h, rad, withAlpha(surfaceInset(), alphaMult));
         // Key top face
-        fillRoundedVerticalGradient(g, x, y, w, h - 1, 3,
-                withAlpha(0xFF232E45, alphaMult), withAlpha(0xFF171F30, alphaMult));
-        drawBorder(g, x, y, w, h - 1, withAlpha(0x5538BDF8, alphaMult));
-        g.text(font, keyLabel, x + 5, y + 3, withAlpha(ACCENT_CYAN, alphaMult), false);
+        fillRoundedVerticalGradient(g, x, y, w, h - 1, rad,
+                withAlpha(cardHover(), alphaMult), withAlpha(cardBg(), alphaMult));
+        drawBorder(g, x, y, w, h - 1, withAlpha(setAlpha(accent, 96), alphaMult));
+        g.text(font, keyLabel, x + 5, y + 3, withAlpha(accent, alphaMult), false);
         return w;
     }
 

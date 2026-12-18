@@ -103,8 +103,18 @@ public final class BlueprintManager {
     private static boolean statsDirty = false;
     private static int ticksSinceStats = 0;
     private static int gizmoTickCounter = 0;
+    private static boolean hologramVisible = true;
 
     private BlueprintManager() {}
+
+    public static boolean isHologramVisible() {
+        return hologramVisible;
+    }
+
+    public static boolean toggleHologramVisible() {
+        hologramVisible = !hologramVisible;
+        return hologramVisible;
+    }
 
     public static boolean loadFromFile(Path path) {
         try {
@@ -1722,7 +1732,7 @@ public final class BlueprintManager {
                 }
             }
 
-            if (!hasPlacement()) return;
+            if (!hasPlacement() || !hologramVisible) return;
 
             int rw = activeBlueprint.rotatedWidth(rotation);
             int rh = activeBlueprint.height();

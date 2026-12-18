@@ -12,7 +12,9 @@ import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.core.BlockPos;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -20,8 +22,11 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
+import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Random;
 
 public final class SleekHud {
     private static long lastFrameNanos = System.nanoTime();
@@ -66,13 +71,58 @@ public final class SleekHud {
     private static float reqDisplayH = 0f;
     private static int reqDisplayAccent = SleekTheme.ACCENT_CYAN;
 
+    // 100% Build-Complete celebration state (bloom + floating pixel sparks)
+    private static final class HudSpark {
+        float x, y, vx, vy, age, life;
+        int color, size;
+    }
+
+    private static final List<HudSpark> completionSparks = new ArrayList<>();
+    private static final Random SPARK_RNG = new Random();
+    private static float buildCompleteTimer = 0f;
+    private static float buildCompleteSweep = 1f;
+
     private SleekHud() {}
+
+    public static void triggerBuildCompleteCelebration() {
+        buildCompleteTimer = 3.4f;
+        buildCompleteSweep = 0f;
+        completionSparks.clear();
+
+        int boxW = Math.max(145, Math.round(displayBoxW));
+        int boxH = Math.max(26, Math.round(displayBoxH));
+        int cStatus = SleekTheme.statusAccent();
+        int cPrimary = SleekTheme.primaryAccent();
+        int cGold = 0xFFFDE68A;
+        int[] palette = {cStatus, cPrimary, cGold, 0xFFFFFFFF};
+
+        for (int i = 0; i < 18; i++) {
+            HudSpark s = new HudSpark();
+            s.x = 12f + SPARK_RNG.nextFloat() * Math.max(24f, boxW - 4f);
+            s.y = 10f + SPARK_RNG.nextFloat() * boxH;
+            s.vx = (SPARK_RNG.nextFloat() - 0.5f) * 46f;
+            s.vy = -14f - SPARK_RNG.nextFloat() * 34f;
+            s.age = 0f;
+            s.life = 1.15f + SPARK_RNG.nextFloat() * 1.15f;
+            s.color = palette[i % palette.length];
+            s.size = (i % 3 == 0) ? 3 : 2;
+            completionSparks.add(s);
+        }
+
+        try {
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.getSoundManager() != null) {
+                mc.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.EXPERIENCE_ORB_PICKUP, 1.18f, 0.30f));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 
     public static void resetAnimation() {
         fadeAlpha = 0f;
         nextBlockFadeAlpha = 0f;
         nextBlockDisplayW = 0f;
-        nextBlockDisplayAccent = SleekTheme.ACCENT_CYAN;
+        nextBlockDisplayAccent = SleekTheme.primaryAccent();
         lastNextBlock = null;
         nextBlockHoldTimer = 0f;
         lastNextBlockType = null;
@@ -82,8 +132,11 @@ public final class SleekHud {
         displayBoxH = 0f;
         displayProgress = 0f;
         barReveal = 0f;
-        displayAccentColor = SleekTheme.ACCENT_CYAN;
-        displayChameleonColor = SleekTheme.ACCENT_INDIGO;
+        displayAccentColor = SleekTheme.primaryAccent();
+        displayChameleonColor = SleekTheme.secondaryAccent();
+        buildCompleteTimer = 0f;
+        buildCompleteSweep = 1f;
+        completionSparks.clear();
         mainLayerOdometer.reset();
         mainPctOdometer.reset();
         resetRequirementTracker();
@@ -190,6 +243,38 @@ public final class SleekHud {
         } else {
             resetRequirementTracker();
         }
+
+        tickAndRenderCompletionSparks(graphics, dt);
+    }
+
+    private static void tickAndRenderCompletionSparks(GuiGraphicsExtractor g, float dt) {
+        if (buildCompleteTimer > 0f) {
+            buildCompleteTimer = Math.max(0f, buildCompleteTimer - dt);
+            buildCompleteSweep = Math.min(1f, buildCompleteSweep + dt * 1.15f);
+        }
+        if (completionSparks.isEmpty()) return;
+        Iterator<HudSpark> it = completionSparks.iterator();
+        while (it.hasNext()) {
+            HudSpark s = it.next();
+            s.age += dt;
+            if (s.age >= s.life) {
+                it.remove();
+                continue;
+            }
+            s.x += s.vx * dt;
+            s.y += s.vy * dt;
+            s.vx *= (float) Math.exp(-1.8f * dt);
+            s.vy = (s.vy + 22f * dt) * (float) Math.exp(-0.9f * dt);
+            float t = s.age / s.life;
+            float fade = (1f - t) * (1f - t);
+            int px = Math.round(s.x);
+            int py = Math.round(s.y);
+            int glowA = Math.round(62f * fade);
+            if (glowA > 2) {
+                g.fill(px - 1, py - 1, px + s.size + 1, py + s.size + 1, SleekTheme.setAlpha(s.color, glowA));
+            }
+            g.fill(px, py, px + s.size, py + s.size, SleekTheme.setAlpha(s.color, Math.round(235f * fade)));
+        }
     }
 
     private static int renderNextBlockPill(GuiGraphicsExtractor graphics, Minecraft mc, Font font,
@@ -223,12 +308,13 @@ public final class SleekHud {
             blockName = curBlock.getName().getString();
         }
 
+        boolean useChameleon = SleekConfig.get().chameleonHud && !SleekTheme.theme().themeHudOverride;
         int blockTint = mc.level != null
                 ? SleekTheme.deriveChameleonAccent(state, mc.level, target.pos(), displayAccentColor)
                 : displayAccentColor;
         int targetAccent = "MINING".equals(target.mode())
                 ? SleekTheme.STATUS_AMBER
-                : (SleekConfig.get().chameleonHud ? blockTint : SleekTheme.ACCENT_CYAN);
+                : (useChameleon ? blockTint : SleekTheme.primaryAccent());
         float colorFactor = 1f - (float) Math.exp(-10f * dt);
         nextBlockDisplayAccent = SleekTheme.lerpColor(nextBlockDisplayAccent, targetAccent, colorFactor);
 
@@ -261,9 +347,9 @@ public final class SleekHud {
 
         SleekTheme.drawGlowDot(graphics, x + 10, y + 9, 5, nextBlockDisplayAccent, animTime, alpha);
         int drawX = x + 19;
-        graphics.text(font, tagLabel, drawX, y + 8, SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
+        graphics.text(font, tagLabel, drawX, y + 8, SleekTheme.withAlpha(SleekTheme.textMuted(), alpha), false);
         drawX += tagW + 5;
-        graphics.fill(drawX, y + 6, drawX + 1, y + 18, SleekTheme.withAlpha(SleekTheme.BORDER_HIGHLIGHT, alpha));
+        graphics.fill(drawX, y + 6, drawX + 1, y + 18, SleekTheme.withAlpha(SleekTheme.borderHighlight(), alpha));
         drawX += 5;
 
         if (!iconStack.isEmpty()) {
@@ -284,13 +370,13 @@ public final class SleekHud {
 
         int maxNameAvail = Math.max(40, (x + boxW - coordW - 10) - drawX);
         String fitName = SleekTheme.trimText(font, trimmedName, maxNameAvail);
-        graphics.text(font, fitName, drawX, y + 8, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
+        graphics.text(font, fitName, drawX, y + 8, SleekTheme.withAlpha(SleekTheme.textPrimary(), alpha), false);
 
         if (!coordText.isEmpty() && boxW - (drawX - x + font.width(fitName)) >= coordW + 8) {
-            SleekTheme.fillRounded(graphics, x + boxW - coordW - 6, y + 6, coordW, 12, 3,
+            SleekTheme.fillRounded(graphics, x + boxW - coordW - 6, y + 6, coordW, 12, Math.min(3, SleekTheme.cardRadius()),
                     SleekTheme.withAlpha(SleekTheme.setAlpha(nextBlockDisplayAccent, 36), alpha));
             graphics.text(font, coordText, x + boxW - coordW - 2, y + 8,
-                    SleekTheme.withAlpha(SleekTheme.TEXT_SECONDARY, alpha * 0.92f), false);
+                    SleekTheme.withAlpha(SleekTheme.textSecondary(), alpha * 0.92f), false);
         }
 
         graphics.disableScissor();
@@ -323,7 +409,7 @@ public final class SleekHud {
 
     private static int resolveChameleonTarget(Minecraft mc, int fallback) {
         SleekConfig cfg = SleekConfig.get();
-        if (!cfg.chameleonHud || mc.level == null) return fallback;
+        if (!cfg.chameleonHud || SleekTheme.theme().themeHudOverride || mc.level == null) return fallback;
 
         if (AutoDigController.isRunning()) {
             BlockPos digPos = AutoDigController.getCurrentTargetPos();
@@ -360,11 +446,19 @@ public final class SleekHud {
             }
         }
 
+        int themePrimary = SleekTheme.primaryAccent();
+        int themeSecondary = SleekTheme.secondaryAccent();
+        int themeStatus = SleekTheme.statusAccent();
+
         String statusPrefix;
         String layerText = "";
         String pctText = "";
         int baseStatusAccent;
-        if (SleekClient.isPaused()) {
+        if (buildCompleteTimer > 0f && !HumanPlacer.isRunning() && !AutoDigController.isRunning()) {
+            statusPrefix = "COMPLETE!";
+            pctText = "100%";
+            baseStatusAccent = themeStatus;
+        } else if (SleekClient.isPaused()) {
             statusPrefix = "PAUSED  [P]";
             baseStatusAccent = SleekTheme.STATUS_AMBER;
         } else if (AutoDigController.isRunning()) {
@@ -376,7 +470,7 @@ public final class SleekHud {
                     || live.startsWith("CANT ")
                     || live.startsWith("NEED")
                     || live.equals("STALLED");
-            baseStatusAccent = stalled ? SleekTheme.STATUS_AMBER : SleekTheme.STATUS_GREEN;
+            baseStatusAccent = stalled ? SleekTheme.STATUS_AMBER : themeStatus;
         } else if (HumanPlacer.isRunning()) {
             String live = HumanPlacer.getStatusText();
             statusPrefix = live;
@@ -388,26 +482,27 @@ public final class SleekHud {
                     || live.startsWith("FREE ")
                     || live.startsWith("BAG FULL")
                     || live.equals("WAITING");
-            baseStatusAccent = stalled ? SleekTheme.STATUS_AMBER : SleekTheme.STATUS_GREEN;
+            baseStatusAccent = stalled ? SleekTheme.STATUS_AMBER : themeStatus;
         } else if (hasBp) {
             String bpName = SleekTheme.trimText(font, BlueprintManager.getActiveBlueprint().name(), 95);
             statusPrefix = bpName;
             layerText = layerTag;
             pctText = pct + "%";
-            baseStatusAccent = SleekTheme.ACCENT_CYAN;
+            baseStatusAccent = themePrimary;
         } else {
             statusPrefix = "IDLE  [RSHIFT]";
-            baseStatusAccent = SleekTheme.STATUS_GREEN;
+            baseStatusAccent = themeStatus;
         }
 
         mainLayerOdometer.update(layerText, dt);
         mainPctOdometer.update(pctText, dt);
 
+        boolean useChameleon = SleekConfig.get().chameleonHud && !SleekTheme.theme().themeHudOverride && buildCompleteTimer <= 0f;
         int rawChameleon = resolveChameleonTarget(mc, baseStatusAccent);
-        int targetAccent = (SleekConfig.get().chameleonHud && baseStatusAccent != SleekTheme.STATUS_AMBER)
+        int targetAccent = (useChameleon && baseStatusAccent != SleekTheme.STATUS_AMBER)
                 ? SleekTheme.lerpColor(baseStatusAccent, rawChameleon, 0.58f)
                 : baseStatusAccent;
-        int targetChameleon = SleekConfig.get().chameleonHud ? rawChameleon : SleekTheme.ACCENT_INDIGO;
+        int targetChameleon = useChameleon ? rawChameleon : themeSecondary;
 
         float colorFactor = 1f - (float) Math.exp(-8f * dt);
         displayAccentColor = SleekTheme.lerpColor(displayAccentColor, targetAccent, colorFactor);
@@ -435,18 +530,31 @@ public final class SleekHud {
         int slideOffset = Math.round((1f - SleekTheme.easeOutQuint(fadeAlpha)) * -8f);
         int x = baseX + slideOffset;
         int y = baseY;
+        int hudRad = Math.min(7, SleekTheme.cardRadius() + 1);
 
-        SleekTheme.drawShadow(graphics, x, y, boxW, boxH, 6, 3, easedAlpha * 0.85f);
-        SleekTheme.fillRoundedVerticalGradient(graphics, x, y, boxW, boxH, 6,
-                SleekTheme.withAlpha(0xE8111827, easedAlpha),
-                SleekTheme.withAlpha(0xE00B0F17, easedAlpha));
+        if (buildCompleteTimer > 0f) {
+            float glowStrength = Math.min(1f, buildCompleteTimer / 1.4f);
+            float pulse = 0.72f + 0.28f * (float) Math.sin(animTime * 8f);
+            SleekTheme.fillRounded(graphics, x - 3, y - 3, boxW + 6, boxH + 6, hudRad + 2,
+                    SleekTheme.setAlpha(themeStatus, Math.round(54f * glowStrength * pulse * easedAlpha)));
+        }
+
+        SleekTheme.drawShadow(graphics, x, y, boxW, boxH, hudRad, 3, easedAlpha * 0.85f);
+        SleekTheme.fillRoundedVerticalGradient(graphics, x, y, boxW, boxH, hudRad,
+                SleekTheme.withAlpha(SleekTheme.winBgTop(), easedAlpha),
+                SleekTheme.withAlpha(SleekTheme.winBg(), easedAlpha));
         if (boxW > 14) {
             int sheenCol = SleekTheme.lerpColor(0x1CFFFFFF, displayChameleonColor, 0.34f);
             graphics.fill(x + 6, y + 1, x + boxW - 6, y + 2, SleekTheme.withAlpha(sheenCol, easedAlpha * 0.55f));
         }
-        int rimCol = SleekTheme.lerpColor(SleekTheme.BORDER_SUBTLE, displayChameleonColor, 0.25f);
+        int rimCol = buildCompleteTimer > 0f
+                ? SleekTheme.lerpColor(SleekTheme.borderSubtle(), themeStatus, 0.82f)
+                : SleekTheme.lerpColor(SleekTheme.borderSubtle(), displayChameleonColor, 0.28f);
         SleekTheme.drawBorder(graphics, x, y, boxW, boxH, SleekTheme.withAlpha(rimCol, easedAlpha));
-        if (chameleonRippleAnim < 0.99f && SleekConfig.get().chameleonHud) {
+        if (buildCompleteSweep < 0.99f) {
+            SleekTheme.drawSpecularSweep(graphics, x, y, boxW, boxH, buildCompleteSweep, themeStatus, easedAlpha * 1.15f);
+        }
+        if (chameleonRippleAnim < 0.99f && useChameleon) {
             drawChameleonBorderRipple(graphics, x, y, boxW, boxH, chameleonRippleAnim, displayChameleonColor, easedAlpha * 0.72f);
         }
 
@@ -458,21 +566,22 @@ public final class SleekHud {
         SleekTheme.drawGlowDot(graphics, x + 10, y + 9, 5, displayAccentColor, animTime, easedAlpha);
 
         int textX = x + 19;
-        graphics.text(font, title, textX, y + 7, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, easedAlpha), false);
+        graphics.text(font, title, textX, y + 7, SleekTheme.withAlpha(SleekTheme.textPrimary(), easedAlpha), false);
         graphics.fill(textX + titleW + 5, y + 6, textX + titleW + 6, y + 16,
-                SleekTheme.withAlpha(SleekTheme.BORDER_HIGHLIGHT, easedAlpha));
+                SleekTheme.withAlpha(SleekTheme.borderHighlight(), easedAlpha));
         int drawX = textX + titleW + 10;
+        int statusCol = buildCompleteTimer > 0f ? themeStatus : SleekTheme.textSecondary();
         graphics.text(font, statusPrefix, drawX, y + 7,
-                SleekTheme.withAlpha(SleekTheme.TEXT_SECONDARY, easedAlpha), false);
+                SleekTheme.withAlpha(statusCol, easedAlpha), false);
         drawX += font.width(statusPrefix);
         if (!layerText.isEmpty()) {
             drawX += gapW;
-            mainLayerOdometer.draw(graphics, font, drawX, y + 7, SleekTheme.TEXT_SECONDARY, easedAlpha);
+            mainLayerOdometer.draw(graphics, font, drawX, y + 7, SleekTheme.textSecondary(), easedAlpha);
             drawX += mainLayerOdometer.width(font);
         }
         if (!pctText.isEmpty()) {
             drawX += gapW;
-            mainPctOdometer.draw(graphics, font, drawX, y + 7, SleekTheme.TEXT_SECONDARY, easedAlpha);
+            mainPctOdometer.draw(graphics, font, drawX, y + 7, statusCol, easedAlpha);
         }
 
         if (barReveal > 0.03f) {
@@ -572,8 +681,9 @@ public final class SleekHud {
 
         boolean celebrating = reqCompletedTimer > 0f;
         boolean allComplete = !celebrating && firstPending == null;
-        int defaultAccent = SleekConfig.get().chameleonHud ? displayChameleonColor : SleekTheme.ACCENT_CYAN;
-        int targetAccent = (celebrating || allComplete) ? SleekTheme.STATUS_GREEN : defaultAccent;
+        boolean useChameleon = SleekConfig.get().chameleonHud && !SleekTheme.theme().themeHudOverride;
+        int defaultAccent = useChameleon ? displayChameleonColor : SleekTheme.primaryAccent();
+        int targetAccent = (celebrating || allComplete) ? SleekTheme.statusAccent() : defaultAccent;
         float colorFactor = 1f - (float) Math.exp(-10f * dt);
         reqDisplayAccent = SleekTheme.lerpColor(reqDisplayAccent, targetAccent, colorFactor);
 
@@ -729,15 +839,16 @@ public final class SleekHud {
 
     private static void drawRequirementShell(GuiGraphicsExtractor graphics, int x, int y, int boxW, int boxH,
                                              int accentColor, float alpha) {
-        SleekTheme.drawShadow(graphics, x, y, boxW, boxH, 6, 3, alpha * 0.85f);
-        SleekTheme.fillRoundedVerticalGradient(graphics, x, y, boxW, boxH, 6,
-                SleekTheme.withAlpha(0xE8111827, alpha),
-                SleekTheme.withAlpha(0xE00B0F17, alpha));
+        int rad = Math.min(7, SleekTheme.cardRadius() + 1);
+        SleekTheme.drawShadow(graphics, x, y, boxW, boxH, rad, 3, alpha * 0.85f);
+        SleekTheme.fillRoundedVerticalGradient(graphics, x, y, boxW, boxH, rad,
+                SleekTheme.withAlpha(SleekTheme.winBgTop(), alpha),
+                SleekTheme.withAlpha(SleekTheme.winBg(), alpha));
         if (boxW > 14) {
             int sheen = SleekTheme.lerpColor(0x1CFFFFFF, accentColor, 0.30f);
             graphics.fill(x + 6, y + 1, x + boxW - 6, y + 2, SleekTheme.withAlpha(sheen, alpha * 0.52f));
         }
-        SleekTheme.drawBorder(graphics, x, y, boxW, boxH, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, alpha));
+        SleekTheme.drawBorder(graphics, x, y, boxW, boxH, SleekTheme.withAlpha(SleekTheme.borderSubtle(), alpha));
         SleekTheme.fillRounded(graphics, x + 2, y + 5, 2, Math.max(6, boxH - 10), 1,
                 SleekTheme.withAlpha(accentColor, alpha * 0.92f));
     }

@@ -32,7 +32,8 @@ public class SleekDashboardScreen extends Screen {
         MATERIALS("Block List", "Blocks & items needed for this build", SleekTheme.ACCENT_EMERALD, Items.CHEST),
         HUMANIZER("Humanizer", "Camera curves, rhythm & quirks", SleekTheme.ACCENT_VIOLET, Items.SPYGLASS),
         SURVIVAL("Survival", "Digging, XP repair & supply chests", SleekTheme.ACCENT_AMBER, Items.DIAMOND_PICKAXE),
-        SAFETY("Safety", "Main-account guards & HUD", SleekTheme.ACCENT_ROSE, Items.SHIELD);
+        SAFETY("Safety", "Main-account guards & HUD", SleekTheme.ACCENT_ROSE, Items.SHIELD),
+        THEME("Appearance", "Presets, custom colors & glass style", SleekTheme.ACCENT_TEAL, Items.AMETHYST_SHARD);
 
         final String label;
         final String subtitle;
@@ -119,7 +120,7 @@ public class SleekDashboardScreen extends Screen {
         for (int i = 0; i < tabs.length; i++) {
             this.tabIcons[i] = new ItemStack(tabs[i].iconItem);
         }
-        this.displayTabAccent = this.activeTab.accent;
+        this.displayTabAccent = resolveTabAccent(this.activeTab);
         this.displayBuildProgress = AutoDigController.isSessionActive()
                 ? AutoDigController.getDigProgress()
                 : BlueprintManager.getProgress();
@@ -141,14 +142,27 @@ public class SleekDashboardScreen extends Screen {
 
     @Override
     public void onClose() {
+        SleekTheme.clearRipples();
         SleekConfig.save();
         if (this.minecraft != null) {
             this.minecraft.gui.setScreen(this.parent);
         }
     }
 
+    private int resolveTabAccent(Tab tab) {
+        if (SleekTheme.theme().unifyTabAccents || tab == Tab.BLUEPRINTS || tab == Tab.THEME) {
+            return SleekTheme.primaryAccent();
+        }
+        return tab.accent;
+    }
+
     public static void resetBootSplashForReplay() {
         bootSplashPlayedThisLaunch = false;
+    }
+
+    public static SleekDashboardScreen openAppearance(Screen parent) {
+        lastActiveTab = Tab.THEME;
+        return new SleekDashboardScreen(parent);
     }
 
     private void switchTab(Tab target) {
@@ -179,6 +193,7 @@ public class SleekDashboardScreen extends Screen {
         lastFrameNanos = now;
 
         animTime += dt;
+        SleekTheme.tickRipples(dt);
         openProgress = Math.min(1f, openProgress + dt * (playingBootSplash ? 4.8f : 5.2f));
         tabTransition = Math.min(1f, tabTransition + dt * 6.0f);
         float easedOpen = SleekTheme.easeOutQuint(openProgress);
@@ -189,7 +204,7 @@ public class SleekDashboardScreen extends Screen {
                 : BlueprintManager.getProgress();
         displayBuildProgress = SleekTheme.approach(displayBuildProgress, targetProgress, 9f, dt);
         float accentBlend = 1f - (float) Math.exp(-9.5f * dt);
-        displayTabAccent = SleekTheme.lerpColor(displayTabAccent, activeTab.accent, accentBlend);
+        displayTabAccent = SleekTheme.lerpColor(displayTabAccent, resolveTabAccent(activeTab), accentBlend);
 
         clickZones.clear();
         sliderHitboxes.clear();
@@ -197,20 +212,21 @@ public class SleekDashboardScreen extends Screen {
 
         extractBackground(g, mouseX, mouseY, delta);
 
-        int targetMaxW = activeTab == Tab.BLUEPRINTS ? 640 : 556;
+        int targetMaxW = (activeTab == Tab.BLUEPRINTS || activeTab == Tab.THEME) ? 640 : 556;
         winW = Math.min(targetMaxW, this.width - 20);
         winH = Math.min(358, this.height - 22);
         winX = (this.width - winW) / 2;
         int slideOffset = Math.round((1f - easedOpen) * 14f);
         winY = (this.height - winH) / 2 + slideOffset;
 
-        // Soft floating shadow + deep obsidian glass window (starts blank during boot splash)
-        SleekTheme.drawShadow(g, winX, winY, winW, winH, 8, 4, easedOpen);
-        SleekTheme.fillRoundedVerticalGradient(g, winX, winY, winW, winH, 8,
-                SleekTheme.withAlpha(SleekTheme.WINDOW_BG_TOP, easedOpen),
-                SleekTheme.withAlpha(SleekTheme.WINDOW_BG, easedOpen));
-        SleekTheme.drawBorder(g, winX, winY, winW, winH, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, easedOpen));
-        int shimmerRight = SleekTheme.lerpColor(displayTabAccent, SleekTheme.ACCENT_INDIGO, 0.52f);
+        // Soft floating shadow + customizable obsidian glass window
+        int winRad = SleekTheme.windowRadius();
+        SleekTheme.drawShadow(g, winX, winY, winW, winH, winRad, 4, easedOpen);
+        SleekTheme.fillRoundedVerticalGradient(g, winX, winY, winW, winH, winRad,
+                SleekTheme.withAlpha(SleekTheme.winBgTop(), easedOpen),
+                SleekTheme.withAlpha(SleekTheme.winBg(), easedOpen));
+        SleekTheme.drawBorder(g, winX, winY, winW, winH, SleekTheme.withAlpha(SleekTheme.borderSubtle(), easedOpen));
+        int shimmerRight = SleekTheme.lerpColor(displayTabAccent, SleekTheme.secondaryAccent(), 0.58f);
         SleekTheme.drawShimmerBar(g, winX + 12, winY, winW - 24, 2,
                 displayTabAccent, shimmerRight, animTime, easedOpen);
 
@@ -230,9 +246,9 @@ public class SleekDashboardScreen extends Screen {
         currentUiAlpha = uiAlpha;
 
         if (uiAlpha > 0.015f) {
-            // Subtle architectural drafting dot-grid
+            // Cursor-reactive architectural drafting backdrop
             SleekTheme.drawDraftingBackdrop(g, winX + SIDEBAR_W + 1, winY + 2,
-                    winW - SIDEBAR_W - 2, winH - 4, displayTabAccent, animTime, uiAlpha);
+                    winW - SIDEBAR_W - 2, winH - 4, displayTabAccent, animTime, uiAlpha, mouseX, mouseY);
 
             drawSidebar(g, mouseX, mouseY, dt, uiAlpha, !playingBootSplash);
 
@@ -256,6 +272,9 @@ public class SleekDashboardScreen extends Screen {
                 case MATERIALS  -> MaterialsPanel.render(g, this.font, contentX, bodyY + tabOffsetY, contentW, bodyH,
                         mouseX, mouseY, dt, bodyAlpha, displayTabAccent,
                         (cx, cy, cw, ch, action) -> clickZones.add(new ClickZone("mat:" + cx + ":" + cy, cx, cy, cw, ch, action)));
+                case THEME      -> ThemeStudioPanel.render(g, this.font, contentX, bodyY + tabOffsetY, contentW, bodyH,
+                        mouseX, mouseY, dt, bodyAlpha, displayTabAccent,
+                        (key, cx, cy, cw, ch, action) -> clickZones.add(new ClickZone(key, cx, cy, cw, ch, action)));
             }
         }
 
@@ -268,7 +287,8 @@ public class SleekDashboardScreen extends Screen {
 
     private void updateHoverClickSound(int mouseX, int mouseY) {
         if (playingBootSplash || currentUiAlpha < 0.7f || draggingSlider != null
-                || draggingPreview || SleekSchematicPreview.isDraggingScrubber()) {
+                || draggingPreview || SleekSchematicPreview.isDraggingScrubber()
+                || ThemeStudioPanel.isDragging()) {
             hoverSoundPrimed = false;
             lastHoveredClickableKey = null;
             lastHoverMouseX = mouseX;
@@ -355,16 +375,17 @@ public class SleekDashboardScreen extends Screen {
 
         // Soft ambient cyan halo behind the large centered word that fades out as it glides to top-left
         float glowFade = (1f - moveEase) * windowAlpha * Math.min(1f, bootTypedLetters / 2f);
+        int splashAccent = SleekTheme.primaryAccent();
         if (glowFade > 0.02f) {
             int gw = Math.round(fullWordW * curScale + 44f);
             int gh = Math.round(wordH * curScale + 26f);
             int gx = Math.round(curX + (fullWordW * curScale - gw) * 0.5f);
             int gy = Math.round(curY + (wordH * curScale - gh) * 0.5f);
             SleekTheme.fillRounded(g, gx, gy, gw, gh, 14,
-                    SleekTheme.setAlpha(SleekTheme.ACCENT_CYAN, Math.round(24f * glowFade)));
+                    SleekTheme.setAlpha(splashAccent, Math.round(24f * glowFade)));
         }
 
-        // Blinking cyan typewriter cursor that fades out smoothly before movement begins
+        // Blinking accent typewriter cursor that fades out smoothly before movement begins
         float cursorFade = 1f - Math.clamp((bootTime - (moveStart - 0.16f)) / 0.16f, 0f, 1f);
         float cursorBlink = (bootTypedLetters < BRAND_WORD.length())
                 ? 1f
@@ -375,41 +396,43 @@ public class SleekDashboardScreen extends Screen {
         pose.pushMatrix();
         pose.translate(curX, curY);
         pose.scale(curScale, curScale);
-        g.text(this.font, visible, 0, 0, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, windowAlpha), false);
+        g.text(this.font, visible, 0, 0, SleekTheme.withAlpha(SleekTheme.textPrimary(), windowAlpha), false);
         if (cursorAlpha > 0.02f) {
             int cursorX = this.font.width(visible) + 1;
-            g.fill(cursorX, -1, cursorX + 2, 8, SleekTheme.withAlpha(SleekTheme.ACCENT_CYAN, cursorAlpha));
+            g.fill(cursorX, -1, cursorX + 2, 8, SleekTheme.withAlpha(splashAccent, cursorAlpha));
         }
         pose.popMatrix();
     }
 
     private void drawSidebar(GuiGraphicsExtractor g, int mouseX, int mouseY, float dt, float alpha, boolean drawBrandWord) {
-        SleekTheme.fillRoundedVerticalGradient(g, winX + 1, winY + 2, SIDEBAR_W, winH - 3, 7,
-                SleekTheme.withAlpha(SleekTheme.SIDEBAR_BG_TOP, alpha),
-                SleekTheme.withAlpha(SleekTheme.SIDEBAR_BG, alpha));
+        int sideRad = Math.max(1, SleekTheme.windowRadius() - 1);
+        SleekTheme.fillRoundedVerticalGradient(g, winX + 1, winY + 2, SIDEBAR_W, winH - 3, sideRad,
+                SleekTheme.withAlpha(SleekTheme.sidebarBgTop(), alpha),
+                SleekTheme.withAlpha(SleekTheme.sidebarBg(), alpha));
         g.fill(winX + SIDEBAR_W, winY + 2, winX + SIDEBAR_W + 1, winY + winH - 2,
-                SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, alpha));
+                SleekTheme.withAlpha(SleekTheme.borderSubtle(), alpha));
 
         int bx = winX + 14;
         int by = winY + 15;
         SleekTheme.drawGlowDot(g, bx + 1, by + 2, 6, displayTabAccent, animTime, alpha);
         if (drawBrandWord) {
-            g.text(this.font, BRAND_WORD, bx + 12, by + 2, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
+            g.text(this.font, BRAND_WORD, bx + 12, by + 2, SleekTheme.withAlpha(SleekTheme.textPrimary(), alpha), false);
         }
         SleekTheme.drawBadge(g, this.font, "CLIENT", bx + 50, by - 1,
                 SleekTheme.withAlpha(SleekTheme.setAlpha(displayTabAccent, 42), alpha),
                 SleekTheme.withAlpha(displayTabAccent, alpha));
-        g.text(this.font, "v1.0  MC 26.3", bx, by + 15, SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
+        g.text(this.font, "v1.0  MC 26.3", bx, by + 15, SleekTheme.withAlpha(SleekTheme.textMuted(), alpha), false);
 
-        g.fill(winX + 12, by + 28, winX + SIDEBAR_W - 12, by + 29, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, alpha));
+        g.fill(winX + 12, by + 28, winX + SIDEBAR_W - 12, by + 29, SleekTheme.withAlpha(SleekTheme.borderSubtle(), alpha));
 
         int navStartY = by + 38;
         int itemX = winX + 10;
         int itemW = SIDEBAR_W - 20;
         int itemH = 26;
         int itemStep = itemH + 4;
+        int tabRad = SleekTheme.buttonRadius();
 
-        // Spring-overshoot gliding active tab indicator pill tinted to the tab's studio mood
+        // Liquid-spring gliding active tab pill (stretches vertically along velocity mid-flight)
         float targetIndicatorY = navStartY + activeTab.ordinal() * itemStep;
         if (sidebarIndicatorY < 0f) {
             sidebarIndicatorY = targetIndicatorY;
@@ -423,25 +446,30 @@ public class SleekDashboardScreen extends Screen {
                 sidebarIndicatorVel = 0f;
             }
         }
-        int indY = Math.round(sidebarIndicatorY);
-        SleekTheme.fillRounded(g, itemX, indY, itemW, itemH, 5,
+        int stretch = SleekTheme.theme().liquidPhysics ? Math.min(9, Math.round(Math.abs(sidebarIndicatorVel) * 0.024f)) : 0;
+        int indY = Math.round(sidebarIndicatorY) - (sidebarIndicatorVel < 0 ? 0 : stretch / 2);
+        int indH = itemH + stretch;
+        SleekTheme.fillRounded(g, itemX, indY, itemW, indH, tabRad,
                 SleekTheme.withAlpha(SleekTheme.setAlpha(displayTabAccent, 40), alpha));
-        SleekTheme.drawBorder(g, itemX, indY, itemW, itemH,
-                SleekTheme.withAlpha(SleekTheme.setAlpha(displayTabAccent, 82), alpha));
-        SleekTheme.fillRounded(g, itemX, indY + 5, 3, itemH - 10, 1, SleekTheme.withAlpha(displayTabAccent, alpha));
+        SleekTheme.drawBorder(g, itemX, indY, itemW, indH,
+                SleekTheme.withAlpha(SleekTheme.setAlpha(displayTabAccent, 86), alpha));
+        SleekTheme.fillRounded(g, itemX, indY + 5, 3, Math.max(8, indH - 10), 1, SleekTheme.withAlpha(displayTabAccent, alpha));
 
         int navY = navStartY;
         Tab[] allTabs = Tab.values();
         for (int i = 0; i < allTabs.length; i++) {
             Tab tab = allTabs[i];
+            int tabAccent = resolveTabAccent(tab);
             boolean selected = tab == activeTab;
             boolean hovered = SleekTheme.isHovered(mouseX, mouseY, itemX, navY, itemW, itemH);
             float hp = updateHover("tab_" + tab.name(), hovered && !selected, dt);
 
             if (!selected && hp > 0.01f) {
-                SleekTheme.fillRounded(g, itemX, navY, itemW, itemH, 5,
-                        SleekTheme.setAlpha(tab.accent, Math.round(24f * hp * alpha)));
+                SleekTheme.fillRounded(g, itemX, navY, itemW, itemH, tabRad,
+                        SleekTheme.setAlpha(tabAccent, Math.round(24f * hp * alpha)));
             }
+            String zoneKey = "tab:" + tab.name();
+            SleekTheme.drawRipples(g, zoneKey, itemX, navY, itemW, itemH, alpha);
 
             // Crisp floating vanilla Minecraft item icon (gently bobs upward on hover)
             float iconBob = selected
@@ -455,13 +483,13 @@ public class SleekDashboardScreen extends Screen {
             pose.popMatrix();
 
             int textColor = selected
-                    ? SleekTheme.TEXT_PRIMARY
-                    : SleekTheme.lerpColor(SleekTheme.TEXT_SECONDARY, SleekTheme.TEXT_PRIMARY, hp);
+                    ? SleekTheme.textPrimary()
+                    : SleekTheme.lerpColor(SleekTheme.textSecondary(), SleekTheme.textPrimary(), hp);
             int textShift = selected ? 2 : Math.round(hp * 2f);
             g.text(this.font, tab.label, itemX + 24 + textShift, navY + 9,
                     SleekTheme.withAlpha(textColor, alpha), false);
 
-            clickZones.add(new ClickZone("tab:" + tab.name(), itemX, navY, itemW, itemH, () -> switchTab(tab)));
+            clickZones.add(new ClickZone(zoneKey, itemX, navY, itemW, itemH, () -> switchTab(tab)));
             navY += itemStep;
         }
 
@@ -485,33 +513,41 @@ public class SleekDashboardScreen extends Screen {
                             float dt, float alpha, float tabEase) {
         int titleShift = Math.round((1f - tabEase) * 5f);
         g.text(this.font, activeTab.label, x + titleShift, y + 2,
-                SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha * tabEase), false);
+                SleekTheme.withAlpha(SleekTheme.textPrimary(), alpha * tabEase), false);
         g.text(this.font, activeTab.subtitle, x + titleShift, y + 14,
-                SleekTheme.withAlpha(SleekTheme.TEXT_SECONDARY, alpha * tabEase), false);
+                SleekTheme.withAlpha(SleekTheme.textSecondary(), alpha * tabEase), false);
 
         int closeSize = 20;
         int closeX = x + w - closeSize;
         boolean closeHover = SleekTheme.isHovered(mouseX, mouseY, closeX, y + 2, closeSize, closeSize);
         float closeHp = updateHover("win_close", closeHover, dt);
 
-        int closeBg = SleekTheme.lerpColor(SleekTheme.CARD_BG, 0x48F87171, closeHp);
-        int closeBorder = SleekTheme.lerpColor(SleekTheme.BORDER_SUBTLE, 0xA0F87171, closeHp);
-        SleekTheme.fillRounded(g, closeX, y + 2, closeSize, closeSize, 4, SleekTheme.withAlpha(closeBg, alpha));
+        int closeBg = SleekTheme.lerpColor(SleekTheme.cardBg(), 0x48F87171, closeHp);
+        int closeBorder = SleekTheme.lerpColor(SleekTheme.borderSubtle(), 0xA0F87171, closeHp);
+        SleekTheme.fillRounded(g, closeX, y + 2, closeSize, closeSize, Math.min(4, SleekTheme.buttonRadius()), SleekTheme.withAlpha(closeBg, alpha));
         SleekTheme.drawBorder(g, closeX, y + 2, closeSize, closeSize, SleekTheme.withAlpha(closeBorder, alpha));
         g.text(this.font, "x", closeX + 7, y + 7,
-                SleekTheme.withAlpha(SleekTheme.lerpColor(SleekTheme.TEXT_SECONDARY, SleekTheme.STATUS_RED, closeHp), alpha), false);
+                SleekTheme.withAlpha(SleekTheme.lerpColor(SleekTheme.textSecondary(), SleekTheme.STATUS_RED, closeHp), alpha), false);
         clickZones.add(new ClickZone("win_close", closeX, y + 2, closeSize, closeSize, this::onClose));
 
-        // Subtle keybind chip next to close button
+        // Subtle keybind chips next to close button
         if (w >= 300) {
             String hintTxt = "Pause";
             int hintW = this.font.width(hintTxt) + 24;
             int hx = closeX - hintW - 8;
             int kw = SleekTheme.drawKeycap(g, this.font, "P", hx, y + 4, alpha * 0.9f);
-            g.text(this.font, hintTxt, hx + kw + 4, y + 7, SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
+            g.text(this.font, hintTxt, hx + kw + 4, y + 7, SleekTheme.withAlpha(SleekTheme.textMuted(), alpha), false);
+
+            if (w >= 375) {
+                String wheelTxt = "Wheel";
+                int wheelW = this.font.width(wheelTxt) + 24;
+                int wx = hx - wheelW - 8;
+                int wkw = SleekTheme.drawKeycap(g, this.font, "G", wx, y + 4, alpha * 0.9f);
+                g.text(this.font, wheelTxt, wx + wkw + 4, y + 7, SleekTheme.withAlpha(SleekTheme.textMuted(), alpha), false);
+            }
         }
 
-        g.fill(x, y + 29, x + w, y + 30, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, alpha));
+        g.fill(x, y + 29, x + w, y + 30, SleekTheme.withAlpha(SleekTheme.borderSubtle(), alpha));
     }
 
     private void drawBlueprintsTab(GuiGraphicsExtractor g, int x, int y, int w, int h,
@@ -1221,14 +1257,16 @@ public class SleekDashboardScreen extends Screen {
         toggleAnim.put(row.id(), cur);
         toggleVel.put(row.id(), vel);
 
+        String zoneKey = "tgl:" + row.id();
         SleekTheme.drawGlassCard(g, x, y, w, h, hp, alpha, mouseX, mouseY, displayTabAccent);
-        g.text(this.font, row.title(), x + 10, y + 6, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
-        g.text(this.font, row.desc(), x + 10, y + 17, SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
+        SleekTheme.drawRipples(g, zoneKey, x, y, w, h, alpha);
+        g.text(this.font, row.title(), x + 10, y + 6, SleekTheme.withAlpha(SleekTheme.textPrimary(), alpha), false);
+        g.text(this.font, row.desc(), x + 10, y + 17, SleekTheme.withAlpha(SleekTheme.textMuted(), alpha), false);
 
-        SleekTheme.drawTogglePill(g, x + w - 38, y + 8, enabled, cur, hp, displayTabAccent, alpha);
+        SleekTheme.drawTogglePill(g, x + w - 38, y + 8, enabled, cur, hp, displayTabAccent, alpha, vel);
 
         if (hitBottom > hitTop) {
-            clickZones.add(new ClickZone("tgl:" + row.id(), x, hitTop, w, hitBottom - hitTop, () -> {
+            clickZones.add(new ClickZone(zoneKey, x, hitTop, w, hitBottom - hitTop, () -> {
                 row.setter().accept(!row.getter().get());
                 SleekConfig.save();
             }));
@@ -1253,7 +1291,7 @@ public class SleekDashboardScreen extends Screen {
         sliderVisual.put(row.id(), displayNorm);
 
         SleekTheme.drawGlassCard(g, x, y, w, h, hp, alpha, mouseX, mouseY, displayTabAccent);
-        g.text(this.font, row.title(), x + 10, y + 6, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
+        g.text(this.font, row.title(), x + 10, y + 6, SleekTheme.withAlpha(SleekTheme.textPrimary(), alpha), false);
 
         String formatted = row.formatter().apply(rawVal);
         int valW = this.font.width(formatted);
@@ -1296,12 +1334,13 @@ public class SleekDashboardScreen extends Screen {
         int tabAccent = displayTabAccent;
         int bg = accent
                 ? SleekTheme.lerpColor(SleekTheme.setAlpha(tabAccent, 46), SleekTheme.setAlpha(tabAccent, 82), hp)
-                : SleekTheme.lerpColor(SleekTheme.CARD_BG, SleekTheme.CARD_HOVER, hp);
+                : SleekTheme.lerpColor(SleekTheme.cardBg(), SleekTheme.cardHover(), hp);
         int border = accent
                 ? SleekTheme.lerpColor(tabAccent, SleekTheme.lerpColor(tabAccent, 0xFFFFFFFF, 0.45f), hp)
-                : SleekTheme.lerpColor(SleekTheme.BORDER_SUBTLE, SleekTheme.setAlpha(tabAccent, 148), hp);
+                : SleekTheme.lerpColor(SleekTheme.borderSubtle(), SleekTheme.setAlpha(tabAccent, 148), hp);
 
-        SleekTheme.fillRounded(g, x, drawY, w, h, 5, SleekTheme.withAlpha(bg, alpha));
+        SleekTheme.fillRounded(g, x, drawY, w, h, SleekTheme.buttonRadius(), SleekTheme.withAlpha(bg, alpha));
+        SleekTheme.drawRipples(g, key, x, drawY, w, h, alpha);
         if (sweep > 0.001f && sweep < 0.999f) {
             SleekTheme.drawSpecularSweep(g, x, drawY, w, h, sweep, tabAccent, alpha * (accent ? 1.0f : 0.72f));
         }
@@ -1311,7 +1350,7 @@ public class SleekDashboardScreen extends Screen {
         int textW = this.font.width(label);
         int textCol = accent
                 ? SleekTheme.lerpColor(tabAccent, 0xFFFFFFFF, 0.25f + hp * 0.2f)
-                : SleekTheme.lerpColor(SleekTheme.TEXT_SECONDARY, SleekTheme.TEXT_PRIMARY, Math.max(0.55f, hp));
+                : SleekTheme.lerpColor(SleekTheme.textSecondary(), SleekTheme.textPrimary(), Math.max(0.55f, hp));
         g.text(this.font, label, x + (w - textW) / 2, drawY + (h - 7) / 2, SleekTheme.withAlpha(textCol, alpha), false);
 
         clickZones.add(new ClickZone(key, x, y, w, h, onClick));
@@ -1323,6 +1362,9 @@ public class SleekDashboardScreen extends Screen {
             return true;
         }
         if (event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+            if (activeTab == Tab.THEME && ThemeStudioPanel.mouseClicked(event.x(), event.y())) {
+                return true;
+            }
             for (SliderHitbox box : sliderHitboxes) {
                 if (SleekTheme.isHovered(event.x(), event.y(), box.x(), box.y(), box.w(), box.h())) {
                     draggingSlider = box.row();
@@ -1335,6 +1377,7 @@ public class SleekDashboardScreen extends Screen {
             for (ClickZone zone : clickZones) {
                 if (SleekTheme.isHovered(event.x(), event.y(), zone.x(), zone.y(), zone.w(), zone.h())) {
                     pressRecoil.put(zone.key(), 1f);
+                    SleekTheme.spawnRipple(zone.key(), event.x(), event.y(), displayTabAccent);
                     zone.action().run();
                     return true;
                 }
@@ -1353,6 +1396,10 @@ public class SleekDashboardScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
+        if (activeTab == Tab.THEME && event.button() == InputConstants.MOUSE_BUTTON_LEFT
+                && ThemeStudioPanel.mouseDragged(event.x())) {
+            return true;
+        }
         if (draggingSlider != null && event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
             updateDraggingSlider(event.x());
             return true;
@@ -1371,6 +1418,9 @@ public class SleekDashboardScreen extends Screen {
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
         boolean handled = false;
+        if (ThemeStudioPanel.mouseReleased()) {
+            handled = true;
+        }
         if (draggingSlider != null) {
             draggingSlider = null;
             SleekConfig.save();
@@ -1408,6 +1458,9 @@ public class SleekDashboardScreen extends Screen {
             return true;
         } else if (activeTab == Tab.SAFETY) {
             safetyScrollTarget -= scrollY * 24.0;
+            return true;
+        } else if (activeTab == Tab.THEME) {
+            ThemeStudioPanel.scroll(scrollY);
             return true;
         }
         return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);

@@ -144,35 +144,37 @@ public class SleekIntroScreen extends Screen {
         int slideUp = Math.round((1f - easedOpen) * 18f);
         int winY = (this.height - winH) / 2 + slideUp;
 
-        // Soft floating shadow + obsidian glass container
-        SleekTheme.drawShadow(g, winX, winY, winW, winH, 8, 4, easedOpen);
-        SleekTheme.fillRoundedVerticalGradient(g, winX, winY, winW, winH, 8,
-                SleekTheme.withAlpha(SleekTheme.WINDOW_BG_TOP, easedOpen),
-                SleekTheme.withAlpha(SleekTheme.WINDOW_BG, easedOpen));
-        SleekTheme.drawBorder(g, winX, winY, winW, winH, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, easedOpen));
-        SleekTheme.drawDraftingBackdrop(g, winX + 2, winY + 2, winW - 4, winH - 4, SleekTheme.ACCENT_CYAN, animTime, easedOpen);
-        SleekTheme.drawShimmerBar(g, winX + 12, winY, winW - 24, 2,
-                SleekTheme.ACCENT_CYAN, SleekTheme.ACCENT_INDIGO, animTime, easedOpen);
+        // Soft floating shadow + customizable obsidian glass container
+        int winRad = SleekTheme.windowRadius();
+        int primary = SleekTheme.primaryAccent();
+        int secondary = SleekTheme.secondaryAccent();
+        SleekTheme.drawShadow(g, winX, winY, winW, winH, winRad, 4, easedOpen);
+        SleekTheme.fillRoundedVerticalGradient(g, winX, winY, winW, winH, winRad,
+                SleekTheme.withAlpha(SleekTheme.winBgTop(), easedOpen),
+                SleekTheme.withAlpha(SleekTheme.winBg(), easedOpen));
+        SleekTheme.drawBorder(g, winX, winY, winW, winH, SleekTheme.withAlpha(SleekTheme.borderSubtle(), easedOpen));
+        SleekTheme.drawDraftingBackdrop(g, winX + 2, winY + 2, winW - 4, winH - 4, primary, animTime, easedOpen, mouseX, mouseY);
+        SleekTheme.drawShimmerBar(g, winX + 12, winY, winW - 24, 2, primary, secondary, animTime, easedOpen);
 
         // Header bar
         int headerY = winY + 12;
-        SleekTheme.drawGlowDot(g, winX + 16, headerY + 4, 6, SleekTheme.ACCENT_CYAN, animTime, easedOpen);
-        g.text(this.font, "SLEEK", winX + 27, headerY + 3, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, easedOpen), false);
+        SleekTheme.drawGlowDot(g, winX + 16, headerY + 4, 6, primary, animTime, easedOpen);
+        g.text(this.font, "SLEEK", winX + 27, headerY + 3, SleekTheme.withAlpha(SleekTheme.textPrimary(), easedOpen), false);
         int badgeX = winX + 27 + this.font.width("SLEEK") + 6;
         SleekTheme.drawBadge(g, this.font, "QUICK START", badgeX, headerY,
-                SleekTheme.withAlpha(0x2838BDF8, easedOpen), SleekTheme.withAlpha(SleekTheme.ACCENT_CYAN, easedOpen));
+                SleekTheme.withAlpha(SleekTheme.setAlpha(primary, 40), easedOpen), SleekTheme.withAlpha(primary, easedOpen));
 
         // Step counter & Skip button
         String stepText = "Step " + (currentSlide + 1) + " of " + TOTAL_SLIDES;
         int skipW = 42;
         int skipX = winX + winW - skipW - 14;
         int stepX = skipX - this.font.width(stepText) - 10;
-        g.text(this.font, stepText, stepX, headerY + 3, SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, easedOpen), false);
+        g.text(this.font, stepText, stepX, headerY + 3, SleekTheme.withAlpha(SleekTheme.textMuted(), easedOpen), false);
         drawButton(g, "intro_skip", skipX, headerY - 2, skipW, 17, "Skip", false, mouseX, mouseY, dt, easedOpen, this::onClose);
 
         // Header divider
         int bodyTop = winY + 36;
-        g.fill(winX + 14, bodyTop - 3, winX + winW - 14, bodyTop - 2, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, easedOpen));
+        g.fill(winX + 14, bodyTop - 3, winX + winW - 14, bodyTop - 2, SleekTheme.withAlpha(SleekTheme.borderSubtle(), easedOpen));
 
         // Body viewport (clipped for crisp horizontal slide transitions)
         int footerH = 38;

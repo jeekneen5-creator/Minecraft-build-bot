@@ -23,6 +23,7 @@ import com.sleek.human.XpBottleRepairController;
 import com.sleek.ui.SleekDashboardScreen;
 import com.sleek.ui.SleekHud;
 import com.sleek.ui.SleekIntroScreen;
+import com.sleek.ui.SleekRadialScreen;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
@@ -50,6 +51,7 @@ public class SleekClient implements ClientModInitializer {
 
     private static KeyMapping openMenuKey;
     private static KeyMapping panicStopKey;
+    private static KeyMapping radialMenuKey;
     private static boolean paused = false;
     private static ResourceKey<Level> lastDimension = null;
     private static String activeWorldKey = null;
@@ -111,6 +113,13 @@ public class SleekClient implements ClientModInitializer {
                 "key.sleek.panic_stop",
                 InputConstants.Type.KEYBOARD,
                 InputConstants.KEY_P,
+                sleekCategory
+        ));
+
+        radialMenuKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.sleek.radial_menu",
+                InputConstants.Type.KEYBOARD,
+                InputConstants.KEY_G,
                 sleekCategory
         ));
 
@@ -240,6 +249,16 @@ public class SleekClient implements ClientModInitializer {
                             Component.literal(paused ? "§e[Sleek] " + role + " Paused" : "§b[Sleek] " + role + " Resumed"),
                             false
                     );
+                }
+            }
+
+            while (radialMenuKey.consumeClick()) {
+                if (client.player != null && !client.isPaused()) {
+                    if (client.gui.screen() instanceof SleekRadialScreen) {
+                        client.gui.setScreen(null);
+                    } else if (client.gui.screen() == null) {
+                        client.gui.setScreen(new SleekRadialScreen(radialMenuKey));
+                    }
                 }
             }
 

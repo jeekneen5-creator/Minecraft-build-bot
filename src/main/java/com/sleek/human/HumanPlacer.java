@@ -2036,6 +2036,7 @@ public final class HumanPlacer {
             }
             statusText = "COMPLETE!";
             stop();
+            com.sleek.ui.SleekHud.triggerBuildCompleteCelebration();
             mc.gui.hud.setOverlayMessage(Component.literal("§a[Sleek] Blueprint Complete!"), false);
             return;
         }

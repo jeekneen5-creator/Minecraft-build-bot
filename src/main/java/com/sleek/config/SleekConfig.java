@@ -10,7 +10,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 public class SleekConfig {
     private static final Logger LOGGER = LoggerFactory.getLogger("SleekClient");
@@ -66,6 +68,10 @@ public class SleekConfig {
     public boolean diegetic3dFx = true;     // 3D placement impact echoes, thought-path & chest tags
     public boolean debugLogs = false;        // Keep latest.log vanilla-clean unless debugging
     public boolean hasSeenIntro = false;     // Plays animated welcome & setup guide on first world join
+
+    // --- UI Theme Studio (Per-Preset Saved Customizations) ---
+    public String activeUiPreset = UiThemeConfig.DEFAULT_PRESET_ID;
+    public Map<String, UiThemeConfig.UiThemeProfile> uiPresets = new LinkedHashMap<>();
 
     // --- Vanilla Conformance / Protocol Parity ---
     public VanillaParityConfig vanillaParity = new VanillaParityConfig();
@@ -159,8 +165,72 @@ public class SleekConfig {
         this.minHealthHearts = Math.clamp(Float.isFinite(this.minHealthHearts) ? this.minHealthHearts : 6.0f, 2.0f, 9.5f);
         this.nearbyPlayerPauseRadius = Math.clamp(Double.isFinite(this.nearbyPlayerPauseRadius) ? this.nearbyPlayerPauseRadius : 18.0, 4.0, 64.0);
         if (this.preset == null || this.preset.isBlank()) this.preset = "Hyper-Realistic";
+        if (this.activeUiPreset == null || this.activeUiPreset.isBlank()) {
+            this.activeUiPreset = UiThemeConfig.DEFAULT_PRESET_ID;
+        }
+        this.activeUiPreset = UiThemeConfig.getPresetDefinition(this.activeUiPreset).id();
+        if (this.uiPresets == null) {
+            this.uiPresets = new LinkedHashMap<>();
+        }
+        for (UiThemeConfig.PresetDefinition def : UiThemeConfig.PRESETS) {
+            UiThemeConfig.UiThemeProfile prof = this.uiPresets.get(def.id());
+            if (prof == null) {
+                prof = def.factory().copy();
+                this.uiPresets.put(def.id(), prof);
+            } else {
+                prof.clamp();
+            }
+        }
         if (this.vanillaParity == null) this.vanillaParity = new VanillaParityConfig();
         this.vanillaParity.clamp();
+    }
+
+    public static UiThemeConfig.UiThemeProfile getActiveTheme() {
+        SleekConfig cfg = get();
+        return cfg.getThemeForPreset(cfg.activeUiPreset);
+    }
+
+    public UiThemeConfig.UiThemeProfile getThemeForPreset(String presetId) {
+        String validId = UiThemeConfig.getPresetDefinition(presetId).id();
+        if (this.uiPresets == null) {
+            this.uiPresets = new LinkedHashMap<>();
+        }
+        UiThemeConfig.UiThemeProfile prof = this.uiPresets.get(validId);
+        if (prof == null) {
+            prof = UiThemeConfig.createFactoryProfile(validId);
+            this.uiPresets.put(validId, prof);
+        }
+        return prof;
+    }
+
+    public void selectUiPreset(String presetId) {
+        this.activeUiPreset = UiThemeConfig.getPresetDefinition(presetId).id();
+        getThemeForPreset(this.activeUiPreset);
+        save();
+    }
+
+    public void resetActiveThemeToDefault() {
+        String validId = UiThemeConfig.getPresetDefinition(this.activeUiPreset).id();
+        if (this.uiPresets == null) {
+            this.uiPresets = new LinkedHashMap<>();
+        }
+        this.uiPresets.put(validId, UiThemeConfig.createFactoryProfile(validId));
+        save();
+    }
+
+    public void resetAllThemesToDefault() {
+        this.uiPresets = new LinkedHashMap<>();
+        for (UiThemeConfig.PresetDefinition def : UiThemeConfig.PRESETS) {
+            this.uiPresets.put(def.id(), def.factory().copy());
+        }
+        this.activeUiPreset = UiThemeConfig.DEFAULT_PRESET_ID;
+        save();
+    }
+
+    public boolean isPresetModified(String presetId) {
+        UiThemeConfig.PresetDefinition def = UiThemeConfig.getPresetDefinition(presetId);
+        UiThemeConfig.UiThemeProfile cur = getThemeForPreset(def.id());
+        return !cur.matches(def.factory());
     }
 
     public static void save() {
