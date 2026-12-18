@@ -178,6 +178,8 @@ public final class ScaffoldController {
 
     private static int phaseTicks = 0;
     private static int clickCooldown = 0;
+    private static int scaffoldStreakCount = 0;
+    private static int nextScaffoldBreathAt = 6;
     private static int settleTicks = 0;
     private static int baseSneakTicks = 0;
     private static boolean selfTileSneakCommitted = false;
@@ -489,6 +491,8 @@ public final class ScaffoldController {
         pendingTowerTempCleanup = false;
         phaseTicks = 0;
         clickCooldown = 0;
+        scaffoldStreakCount = 0;
+        nextScaffoldBreathAt = 5 + RNG.nextInt(4);
         settleTicks = 0;
         baseSneakTicks = 0;
         stackNoHitTicks = 0;
@@ -522,6 +526,8 @@ public final class ScaffoldController {
     public static void releaseActiveTower() {
         if (towerBase != null) placedTowerBases.add(towerBase.immutable());
         phase = Phase.IDLE;
+        scaffoldStreakCount = 0;
+        nextScaffoldBreathAt = 5 + RNG.nextInt(4);
         towerBase = null;
         besideBase = null;
         targetStandY = 0;
@@ -2888,7 +2894,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
             baseSneakTicks = 0;
             lastStackTopY = getCurrentTowerTopY(level, towerBase);
             stackStallTicks = 0;
-            clickCooldown = 3 + RNG.nextInt(3);
+            clickCooldown = scaffoldPacedCooldown(false);
             return;
         }
 
@@ -2907,7 +2913,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 clickCooldown = Math.max(clickCooldown, 1);
                 return;
             }
-            clickCooldown = Math.max(clickCooldown, 2 + RNG.nextInt(3));
+            clickCooldown = Math.max(clickCooldown, scaffoldHotbarSwapCooldown());
         }
 
         BlockPos floorPos = towerBase.below();
@@ -2977,7 +2983,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 int neededSettle = inWater ? 1 : 2;
                 if (++settleTicks >= neededSettle) {
                     HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    clickCooldown = 4 + RNG.nextInt(4);
+                    clickCooldown = scaffoldPacedCooldown(true);
                     settleTicks = 0;
                 }
             } else if (++stackNoHitTicks >= 10) {
@@ -2990,8 +2996,53 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
     }
 
     private static int scaffoldClickDelay() {
-        double median = 3.2 + (1.0 - SleekConfig.get().buildSpeed) * 4.2;
-        return HumanLookController.logNormalTicks(median, 0.34, 2, 13);
+        return scaffoldPacedCooldown(true);
+    }
+
+    /**
+     * Humanized scaffold/tower/temp-block click pacing that honors SleekConfig.VanillaParityConfig
+     * scaffold cadence throttling and modulates timing through HumanRhythmEngine (1/f pink noise,
+     * ex-Gaussian right tails, and occasional tiny breath beats during sustained tower stacking).
+     */
+    private static int scaffoldPacedCooldown(boolean isPlacement) {
+        SleekConfig cfg = SleekConfig.get();
+        SleekConfig.VanillaParityConfig vp = cfg.vanillaParity;
+        double speedScale = 0.85 + (1.0 - cfg.buildSpeed) * 0.55;
+        double pace = HumanRhythmEngine.getPaceMultiplier();
+
+        if (!isPlacement) {
+            HumanRhythmEngine.recordAction(false);
+            return HumanRhythmEngine.exGaussianTicks(3.6 * pace, 0.85, 1.3, 2, 10);
+        }
+
+        HumanRhythmEngine.recordAction(true);
+        int baseTicks;
+        if (vp != null && vp.throttleScaffoldCadence) {
+            int minT = Math.max(2, vp.minScaffoldClickDelayTicks);
+            int maxT = Math.max(minT, vp.maxScaffoldClickDelayTicks);
+            double span = Math.max(1.0, maxT - minT);
+            double mu = (minT + span * 0.38) * speedScale * pace;
+            double sigma = Math.max(0.75, span * 0.22);
+            double tau = Math.max(1.1, span * 0.36);
+            baseTicks = HumanRhythmEngine.exGaussianTicks(mu, sigma, tau, minT, maxT + 6);
+        } else {
+            double mu = (3.4 + (1.0 - cfg.buildSpeed) * 3.8) * pace;
+            baseTicks = HumanRhythmEngine.exGaussianTicks(mu, 0.95, 1.5, 3, 14);
+        }
+
+        // Occasional micro-breath / visual height-check beat every 5..8 consecutive placements
+        if (++scaffoldStreakCount >= nextScaffoldBreathAt) {
+            scaffoldStreakCount = 0;
+            nextScaffoldBreathAt = 5 + RNG.nextInt(4);
+            int breath = HumanRhythmEngine.exGaussianTicks(2.6, 0.9, 1.4, 1, 7);
+            HumanRhythmEngine.recordRestTicks(breath);
+            baseTicks += breath;
+        }
+        return baseTicks;
+    }
+
+    private static int scaffoldHotbarSwapCooldown() {
+        return HumanRhythmEngine.exGaussianTicks(2.4, 0.65, 0.9, 2, 6);
     }
 
     private static void tickStackUp(Minecraft mc, LocalPlayer player, ClientLevel level) {
@@ -3048,7 +3099,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 clickCooldown = Math.max(clickCooldown, 1);
                 return;
             }
-            clickCooldown = Math.max(clickCooldown, 2 + RNG.nextInt(3));
+            clickCooldown = Math.max(clickCooldown, scaffoldHotbarSwapCooldown());
         }
         mc.options.keyShift.setDown(false);
 
@@ -3113,7 +3164,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                     selfTileSneakPostTicks = 1 + RNG.nextInt(3); // Varied 1–3 tick crouch linger past click
                     selfTilePreSneakTarget = 1 + RNG.nextInt(2);
                     baseSneakTicks = 0;
-                    clickCooldown = 4 + RNG.nextInt(5);
+                    clickCooldown = scaffoldPacedCooldown(true);
                     settleTicks = 0;
                 } else {
                     mc.options.keyShift.setDown(false);
@@ -3191,7 +3242,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 int neededSettle = inWater ? 1 : 2;
                 if (++settleTicks >= neededSettle) {
                     HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    clickCooldown = 4 + RNG.nextInt(4);
+                    clickCooldown = scaffoldPacedCooldown(true);
                     settleTicks = 0;
                 }
             } else if (++stackNoHitTicks >= 10) {
@@ -3345,7 +3396,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 clickCooldown = Math.max(clickCooldown, 1);
                 return;
             }
-            clickCooldown = Math.max(clickCooldown, 2 + RNG.nextInt(3));
+            clickCooldown = Math.max(clickCooldown, scaffoldHotbarSwapCooldown());
         }
 
         BlockPos towerTop = new BlockPos(towerBase.getX(), targetStandY - 1, towerBase.getZ());
@@ -3397,7 +3448,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 stackNoHitTicks = 0;
                 if (++settleTicks >= 2) {
                     HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    clickCooldown = 4 + RNG.nextInt(4);
+                    clickCooldown = scaffoldPacedCooldown(true);
                     settleTicks = 0;
                 }
             } else if (++stackNoHitTicks >= 10) {
@@ -3810,7 +3861,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 clickCooldown = Math.max(clickCooldown, 1);
                 return;
             }
-            clickCooldown = Math.max(clickCooldown, 2 + RNG.nextInt(3));
+            clickCooldown = Math.max(clickCooldown, scaffoldHotbarSwapCooldown());
         }
 
         HumanNavigator.releaseAllKeys(mc);
@@ -3840,7 +3891,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 stackNoHitTicks = 0;
                 if (++settleTicks >= 2) {
                     HumanPlacer.performLegitUseItemOn(mc, player, bhr, true, false);
-                    clickCooldown = 5 + RNG.nextInt(3);
+                    clickCooldown = scaffoldPacedCooldown(false);
                     settleTicks = 0;
                 }
             } else if (++stackNoHitTicks >= 10) {
@@ -3979,7 +4030,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 clickCooldown = Math.max(clickCooldown, 1);
                 return;
             }
-            clickCooldown = Math.max(clickCooldown, 2 + RNG.nextInt(3));
+            clickCooldown = Math.max(clickCooldown, scaffoldHotbarSwapCooldown());
         }
 
         double cx = shaftTargetPos.getX() + 0.5;
@@ -4015,7 +4066,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 BlockHitResult bhr = getMatchingHit(mc, supportBelow, Direction.UP);
                 if (bhr != null) {
                     HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    clickCooldown = 5 + RNG.nextInt(3);
+                    clickCooldown = scaffoldPacedCooldown(true);
                 } else if (++stackNoHitTicks >= 12) {
                     aimStarted = false;
                     stackNoHitTicks = 0;
@@ -4047,7 +4098,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 BlockHitResult bhr = getMatchingHit(mc, supportBelow, Direction.UP);
                 if (bhr != null) {
                     HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    clickCooldown = 5;
+                    clickCooldown = scaffoldPacedCooldown(true);
                 }
             }
         }
@@ -4100,7 +4151,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 clickCooldown = Math.max(clickCooldown, 1);
                 return;
             }
-            clickCooldown = Math.max(clickCooldown, 2 + RNG.nextInt(3));
+            clickCooldown = Math.max(clickCooldown, scaffoldHotbarSwapCooldown());
         }
 
         if (!aimStarted) {
@@ -4127,7 +4178,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 if (++settleTicks >= 2) {
                     BlockHitResult solidHit = (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) ? bhr : null;
                     HumanPlacer.performLegitUseItemOn(mc, player, solidHit, true, true);
-                    clickCooldown = 4 + RNG.nextInt(3);
+                    clickCooldown = scaffoldPacedCooldown(false);
                     settleTicks = 0;
                 }
             }
@@ -4340,7 +4391,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
             return;
         }
         if (player.getInventory().getSelectedSlot() != prevSlot) {
-            clickCooldown = Math.max(clickCooldown, 2 + RNG.nextInt(3));
+            clickCooldown = Math.max(clickCooldown, scaffoldHotbarSwapCooldown());
         }
         boolean inWater = player.isInWater();
         HumanNavigator.releaseAllKeys(mc);
@@ -4375,7 +4426,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 int neededSettle = inWater ? 1 : 2;
                 if (++settleTicks >= neededSettle) {
                     HumanPlacer.performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(), true);
-                    clickCooldown = 4 + RNG.nextInt(3);
+                    clickCooldown = scaffoldPacedCooldown(false);
                     settleTicks = 0;
                 }
                 return;
@@ -6497,7 +6548,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         }
         if (inv.getSelectedSlot() != slot) {
             if (HumanHotbarController.stepTowardSlot(player, slot)) {
-                clickCooldown = Math.max(clickCooldown, 2 + RNG.nextInt(3));
+                clickCooldown = Math.max(clickCooldown, scaffoldHotbarSwapCooldown());
             }
             return;
         }
@@ -6535,7 +6586,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 BlockHitResult bhr = getMatchingHit(mc, sup, Direction.UP);
                 if (bhr != null) {
                     HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    clickCooldown = 4 + RNG.nextInt(3);
+                    clickCooldown = scaffoldPacedCooldown(true);
                 }
             }
             return;
@@ -6593,7 +6644,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 stackNoHitTicks = 0;
                 if (++settleTicks >= 2) {
                     HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false);
-                    clickCooldown = 4 + RNG.nextInt(3);
+                    clickCooldown = scaffoldPacedCooldown(true);
                     settleTicks = 0;
                 }
             } else if (++stackNoHitTicks >= 10) {
@@ -6670,8 +6721,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
             cleanupTempMining = false;
             cleanupTempMineTicks = 0;
             aimStarted = false;
-            clickCooldown = 3 + RNG.nextInt(5) + (RNG.nextFloat() < 0.25f ? (4 + RNG.nextInt(6)) : 0);
-            tempPillarCrouchCooldown = 2 + RNG.nextInt(4);
+            clickCooldown = HumanRhythmEngine.exGaussianTicks(4.6, 1.2, 2.8, 3, 15);
+            tempPillarCrouchCooldown = HumanRhythmEngine.exGaussianTicks(2.6, 0.7, 1.0, 2, 6);
             tempPillarAllowCrouch = RNG.nextFloat() < 0.55f;
             return;
         }
@@ -6697,7 +6748,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         }
         if (inv.getSelectedSlot() != toolSlot) {
             if (HumanHotbarController.stepTowardSlot(player, toolSlot)) {
-                clickCooldown = Math.max(clickCooldown, 3 + RNG.nextInt(4));
+                clickCooldown = Math.max(clickCooldown, scaffoldHotbarSwapCooldown());
             }
             return;
         }
@@ -7071,7 +7122,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         }
         if (inv.getSelectedSlot() != toolSlot) {
             if (HumanHotbarController.stepTowardSlot(player, toolSlot)) {
-                clickCooldown = Math.max(clickCooldown, 2 + RNG.nextInt(3));
+                clickCooldown = Math.max(clickCooldown, scaffoldHotbarSwapCooldown());
             }
             return;
         }

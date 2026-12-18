@@ -3,6 +3,8 @@ package com.sleek.ui;
 import com.sleek.blueprint.Blueprint;
 import com.sleek.blueprint.BlueprintManager;
 import com.sleek.blueprint.MaterialTracker;
+import com.sleek.config.SleekConfig;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 
@@ -22,6 +24,8 @@ public final class MaterialsPanel {
     private static double targetScroll = 0.0;
     private static double displayScroll = 0.0;
     private static float chipHoverAnim = 0f;
+    private static float reqToggleHoverAnim = 0f;
+    private static float reqToggleAnim = -1f;
     private static final Map<String, Float> rowHoverAnim = new HashMap<>();
 
     private MaterialsPanel() {}
@@ -35,17 +39,46 @@ public final class MaterialsPanel {
         render(g, font, x, y, w, h, mouseX, mouseY, 0.016f, 1f, clicks);
     }
 
+    private static void drawOnScreenReqToggle(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
+                                              int mouseX, int mouseY, float dt, float alpha, ClickRegistrar clicks) {
+        SleekConfig cfg = SleekConfig.get();
+        boolean enabled = cfg.showBlockRequirementsHud;
+        boolean hovered = SleekTheme.isHovered(mouseX, mouseY, x, y, w, h);
+        reqToggleHoverAnim = SleekTheme.approach(reqToggleHoverAnim, hovered ? 1f : 0f, 16f, dt);
+        if (reqToggleAnim < 0f) {
+            reqToggleAnim = enabled ? 1f : 0f;
+        } else {
+            reqToggleAnim = SleekTheme.approach(reqToggleAnim, enabled ? 1f : 0f, 16f, dt);
+        }
+
+        SleekTheme.drawGlassCard(g, x, y, w, h, reqToggleHoverAnim, alpha);
+        String title = SleekTheme.trimText(font, "Show On-Screen Block List Requirements", Math.max(80, w - 54));
+        String sub = SleekTheme.trimText(font, "Shows 1 item at a time until stocked in marked storage (skips water)", Math.max(80, w - 54));
+        g.text(font, title, x + 10, y + 5, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
+        g.text(font, sub, x + 10, y + 16, SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
+        SleekTheme.drawTogglePill(g, x + w - 38, y + (h - 14) / 2, enabled, reqToggleAnim, reqToggleHoverAnim, alpha);
+        clicks.add(x, y, w, h, () -> {
+            cfg.showBlockRequirementsHud = !cfg.showBlockRequirementsHud;
+            SleekConfig.save();
+            SleekTheme.playClickSound(Minecraft.getInstance(), cfg.showBlockRequirementsHud ? 1.14f : 0.92f);
+        });
+    }
+
     public static void render(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
                               int mouseX, int mouseY, float dt, float alpha, ClickRegistrar clicks) {
         Blueprint bp = BlueprintManager.getActiveBlueprint();
+        int reqToggleH = 28;
         if (bp == null) {
-            SleekTheme.fillRounded(g, x, y, w, h, 6, SleekTheme.withAlpha(SleekTheme.SURFACE_INSET, alpha));
-            SleekTheme.drawBorder(g, x, y, w, h, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, alpha));
+            drawOnScreenReqToggle(g, font, x, y, w, reqToggleH, mouseX, mouseY, dt, alpha, clicks);
+            int emptyY = y + reqToggleH + 6;
+            int emptyH = Math.max(40, h - reqToggleH - 6);
+            SleekTheme.fillRounded(g, x, emptyY, w, emptyH, 6, SleekTheme.withAlpha(SleekTheme.SURFACE_INSET, alpha));
+            SleekTheme.drawBorder(g, x, emptyY, w, emptyH, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, alpha));
             String m1 = "No blueprint selected";
             String m2 = "Load a blueprint or Test Hut in the Blueprints tab";
-            g.text(font, m1, x + (w - font.width(m1)) / 2, y + h / 2 - 10,
+            g.text(font, m1, x + (w - font.width(m1)) / 2, emptyY + emptyH / 2 - 10,
                     SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
-            g.text(font, m2, x + (w - font.width(m2)) / 2, y + h / 2 + 4,
+            g.text(font, m2, x + (w - font.width(m2)) / 2, emptyY + emptyH / 2 + 4,
                     SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
             return;
         }
@@ -99,9 +132,13 @@ public final class MaterialsPanel {
             targetScroll = 0.0;
         });
 
+        // On-Screen Block List Requirements toggle bar
+        int toggleY = y + topH + 6;
+        drawOnScreenReqToggle(g, font, x, toggleY, w, reqToggleH, mouseX, mouseY, dt, alpha, clicks);
+
         // Scrollable material list container
-        int listY = y + topH + 7;
-        int listH = h - topH - 7;
+        int listY = toggleY + reqToggleH + 6;
+        int listH = Math.max(48, h - (listY - y));
         SleekTheme.fillRounded(g, x, listY, w, listH, 6, SleekTheme.withAlpha(SleekTheme.SURFACE_INSET, alpha));
         SleekTheme.drawBorder(g, x, listY, w, listH, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, alpha));
 

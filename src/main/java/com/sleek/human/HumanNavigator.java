@@ -102,6 +102,8 @@ public final class HumanNavigator {
     private static int sprintJumpBurstLeft = 3;
     private static int sprintJumpLandDelay = 0;
     private static double arrivalStopRadius = 0.42;
+    private static double sprintStopDist = 4.2;
+    private static float smoothSlopePitchBias = 0.0f;
     private static int waterNudgeTicks = 0;
     private static int waterNudgeRestTicks = 0;
     private static boolean waterNudgeW = false, waterNudgeS = false, waterNudgeA = false, waterNudgeD = false;
@@ -159,15 +161,17 @@ public final class HumanNavigator {
         walkPitchTarget = 4.5f + RNG.nextFloat() * 11.0f;
         walkYawDrift = 0.0f;
         walkPitchDrift = 0.0f;
+        smoothSlopePitchBias = 0.0f;
         walkSteerDeadband = 2.4f + RNG.nextFloat() * 2.4f;
         walkSteerCoastTicks = 0;
         forwardWalkTicks = 0;
-        sprintDelayThreshold = 4 + RNG.nextInt(4);
-        sprintJumpEnabled = RNG.nextFloat() < 0.78f;
+        sprintDelayThreshold = HumanRhythmEngine.exGaussianTicks(4.2, 0.9, 1.4, 3, 9);
+        sprintJumpEnabled = RNG.nextFloat() < HumanRhythmEngine.getSprintJumpHabit();
         sprintJumpSkipStrides = 0;
-        sprintJumpBurstLeft = 2 + RNG.nextInt(4);
+        sprintJumpBurstLeft = HumanRhythmEngine.exGaussianTicks(2.8, 0.9, 1.2, 1, 7);
         sprintJumpLandDelay = RNG.nextInt(3);
         arrivalStopRadius = 0.34 + RNG.nextDouble() * 0.22;
+        sprintStopDist = 3.3 + RNG.nextDouble() * 1.9;
         int baseBudget = computeWalkBudgetTicks(level, start, path, activeHorizonPath);
         resetWatchdogs(player.position(), goalFeet, baseBudget);
         return true;
@@ -717,9 +721,10 @@ public final class HumanNavigator {
             return true;
         }
 
-        // Responsive human steering with mild micro-drift (no course-breaking yaw swerves mid-walk)
-        walkYawDrift = Mth.clamp(walkYawDrift * 0.85f + (float) (RNG.nextGaussian() * 0.16), -1.1f, 1.1f);
-        walkPitchDrift = Mth.clamp(walkPitchDrift * 0.88f + (float) (RNG.nextGaussian() * 0.22), -2.5f, 2.5f);
+        // Responsive human steering with mild micro-drift and organic postural gait sway
+        float gaitWave = HumanRhythmEngine.nextPosturalWave(0.16f);
+        walkYawDrift = Mth.clamp(walkYawDrift * 0.85f + (float) (RNG.nextGaussian() * 0.16) + gaitWave * 0.08f, -1.15f, 1.15f);
+        walkPitchDrift = Mth.clamp(walkPitchDrift * 0.88f + (float) (RNG.nextGaussian() * 0.20) + gaitWave * 0.22f, -2.6f, 2.6f);
         float yawDiff = 0.0f;
         if (horizToWp > 0.14 || Math.hypot(lookDx, lookDz) > 0.14) {
             float lookYaw = (float) (Math.toDegrees(Math.atan2(lookDz, lookDx)) - 90.0) + walkYawDrift;
@@ -727,7 +732,23 @@ public final class HumanNavigator {
             if (RNG.nextFloat() < 0.032f) {
                 walkPitchTarget = inWater ? (-3.5f + RNG.nextFloat() * 12.0f) : (2.5f + RNG.nextFloat() * 13.0f);
             }
-            float desiredPitch = walkPitchTarget + walkPitchDrift;
+            // Terrain-slope pitch anticipation: real players lift gaze slightly climbing hills/stairs and dip it descending
+            double aheadY = wpSurfaceY;
+            if (nextWpOrNull != null && horizToWp < 2.2) {
+                aheadY = (wpSurfaceY + getSurfaceY(level, nextWpOrNull)) * 0.5;
+            }
+            double dyAhead = aheadY - player.getY();
+            float slopeTarget = 0.0f;
+            if (!climbingNow && !inWater) {
+                if (dyAhead > 0.42) {
+                    slopeTarget = (float) -Mth.clamp(dyAhead * 6.5, 3.0, 11.5);
+                } else if (dyAhead < -0.45) {
+                    slopeTarget = (float) Mth.clamp(-dyAhead * 7.0, 4.0, 14.0);
+                }
+            }
+            smoothSlopePitchBias = smoothSlopePitchBias * 0.84f + slopeTarget * 0.16f;
+
+            float desiredPitch = Mth.clamp(walkPitchTarget + smoothSlopePitchBias + walkPitchDrift, -32.0f, 38.0f);
             if (climbingNow) {
                 if (currentWp.getY() > player.getY() + 0.35) desiredPitch = -21.0f + walkPitchDrift;
                 else if (currentWp.getY() < player.getY() - 0.35) desiredPitch = 23.0f + walkPitchDrift;
@@ -746,12 +767,15 @@ public final class HumanNavigator {
                 if (Math.abs(yawDiff) <= walkSteerDeadband * 0.55f) {
                     walkSteerDeadband = 2.4f + RNG.nextFloat() * 3.2f;
                     // Longer Pos-only coast windows on flat straightaways match vanilla mouse stillness
-                    walkSteerCoastTicks = nearLedgeOrLavaNow ? (2 + RNG.nextInt(5)) : (6 + RNG.nextInt(15));
+                    walkSteerCoastTicks = nearLedgeOrLavaNow
+                            ? HumanRhythmEngine.exGaussianTicks(3.0, 0.9, 1.2, 2, 7)
+                            : HumanRhythmEngine.exGaussianTicks(9.5, 2.8, 4.2, 5, 24);
                 }
                 float smooth = SleekConfig.get().aimSmoothness;
                 boolean sharpTurn = Math.abs(yawDiff) > 34.0f;
+                float paceInv = (float) (1.0 / Mth.clamp(HumanRhythmEngine.getPaceMultiplier(), 0.82, 1.25));
                 float maxTurn = (sharpTurn ? (12.0f + (1.0f - smooth) * 6.5f) : (7.2f + (1.0f - smooth) * 5.2f))
-                        * (0.85f + RNG.nextFloat() * 0.32f);
+                        * (0.85f + RNG.nextFloat() * 0.30f) * paceInv;
                 HumanLookController.steerSmooth(player, lookYaw, desiredPitch, maxTurn, 3.8f);
                 yawDiff = Mth.wrapDegrees(lookYaw - player.getYRot());
             }
@@ -801,7 +825,7 @@ public final class HumanNavigator {
             forwardWalkTicks++;
         } else {
             forwardWalkTicks = 0;
-            sprintDelayThreshold = 4 + RNG.nextInt(4);
+            sprintDelayThreshold = HumanRhythmEngine.exGaussianTicks(4.2, 0.9, 1.4, 3, 9);
         }
 
         double remainingDist = computeRemainingPathDist(player);
@@ -822,7 +846,7 @@ public final class HumanNavigator {
                 && !nearLedgeOrLavaNow
                 && !approachingDrop
                 && !sharpTurnAhead
-                && remainingDist > 4.2
+                && remainingDist > sprintStopDist
                 && player.getFoodData().getFoodLevel() > 6
                 && !player.horizontalCollision
                 && sprintReady;
@@ -891,20 +915,20 @@ public final class HumanNavigator {
             if ((gapTakeoff || allowStepJump || lipRecoveryHop)
                     && player.onGround() && jumpCooldown == 0) {
                 pressJump = true;
-                jumpCooldown = 6 + RNG.nextInt(4);
+                jumpCooldown = HumanRhythmEngine.exGaussianTicks(6.6, 1.0, 1.3, 5, 11);
             } else if (flatSprintJump && player.onGround() && jumpCooldown == 0) {
                 if (sprintJumpSkipStrides > 0) {
                     sprintJumpSkipStrides--;
-                    jumpCooldown = 7 + RNG.nextInt(8);
+                    jumpCooldown = HumanRhythmEngine.exGaussianTicks(8.8, 1.8, 2.5, 6, 17);
                 } else if (sprintJumpLandDelay > 0) {
                     sprintJumpLandDelay--;
                 } else {
                     pressJump = true;
-                    jumpCooldown = 9 + RNG.nextInt(3);
-                    sprintJumpLandDelay = RNG.nextInt(3); // 0-2 tick natural ground contact between hops
+                    jumpCooldown = HumanRhythmEngine.exGaussianTicks(9.4, 0.9, 1.1, 8, 14);
+                    sprintJumpLandDelay = RNG.nextFloat() < 0.30f ? 0 : (1 + RNG.nextInt(3)); // Varied ground contact between hops
                     if (--sprintJumpBurstLeft <= 0) {
-                        sprintJumpBurstLeft = 2 + RNG.nextInt(4);
-                        sprintJumpSkipStrides = 2 + RNG.nextInt(4); // Occasional flat-running rest between bursts
+                        sprintJumpBurstLeft = HumanRhythmEngine.exGaussianTicks(2.8, 0.9, 1.3, 1, 7);
+                        sprintJumpSkipStrides = HumanRhythmEngine.exGaussianTicks(2.6, 0.9, 1.5, 1, 7); // Organic flat-running rest between bursts
                     }
                 }
             }

@@ -502,14 +502,8 @@ public final class WaterClutchController {
                 phase = Phase.SCOOP_WATER;
                 phaseTicks = 0;
                 scoopAimStarted = false;
-                float rScoop = RNG.nextFloat();
-                if (rScoop < 0.45f) {
-                    scoopDelayTicks = 4 + RNG.nextInt(5);      // 4..8 ticks
-                } else if (rScoop < 0.80f) {
-                    scoopDelayTicks = 9 + RNG.nextInt(7);      // 9..15 ticks
-                } else {
-                    scoopDelayTicks = 16 + RNG.nextInt(9);     // 16..24 ticks
-                }
+                scoopDelayTicks = HumanRhythmEngine.exGaussianTicks(7.5, 2.2, 4.8, 4, 24);
+                HumanRhythmEngine.recordRestTicks(scoopDelayTicks);
                 return;
             }
         } else if (player.isInWater()) {
@@ -546,17 +540,28 @@ public final class WaterClutchController {
             Vec3 aimTarget = new Vec3(tx, steerGround.getY() + 1.0, tz);
             float[] ideal = computeAngles(eye, aimTarget);
 
-            float maxPitchStep = heightLeft < 2.6 ? (34.0f + RNG.nextFloat() * 14.0f)
-                    : (heightLeft < 3.8 ? (26.0f + RNG.nextFloat() * 11.0f) : (16.0f + RNG.nextFloat() * 9.0f));
-            float maxYawStep = 16.0f + RNG.nextFloat() * 8.0f;
-            float pitchGain = heightLeft < 2.6 ? (0.64f + RNG.nextFloat() * 0.22f)
-                    : (heightLeft < 3.8 ? (0.48f + RNG.nextFloat() * 0.20f) : (0.34f + RNG.nextFloat() * 0.16f));
-            float yawGain = 0.34f + RNG.nextFloat() * 0.18f;
-
+            // Smooth urgency-scaled S-curve flick (avoids linear exponential proportional-gain tails while staying landing-safe)
+            float urgency = (float) Mth.clamp((4.3 - heightLeft) / 2.7, 0.0, 1.0);
+            float sUrgency = urgency * urgency * (3.0f - 2.0f * urgency);
             float dYaw = Mth.wrapDegrees(ideal[0] - player.getYRot());
             float dPitch = ideal[1] - player.getXRot();
-            float stepYaw = Mth.clamp(dYaw * yawGain, -maxYawStep, maxYawStep);
-            float stepPitch = Mth.clamp(dPitch * pitchGain, -maxPitchStep, maxPitchStep);
+
+            float pitchNorm = Mth.clamp(Math.abs(dPitch) / 48.0f, 0.0f, 1.0f);
+            float yawNorm = Mth.clamp(Math.abs(dYaw) / 36.0f, 0.0f, 1.0f);
+            float sPitchBell = 0.24f + 0.76f * (pitchNorm * (2.0f - pitchNorm));
+            float sYawBell = 0.26f + 0.74f * (yawNorm * (2.0f - yawNorm));
+
+            float maxPitchStep = (16.0f + sUrgency * 22.0f) * (0.86f + RNG.nextFloat() * 0.28f);
+            float maxYawStep = (14.0f + sUrgency * 10.0f) * (0.86f + RNG.nextFloat() * 0.28f);
+
+            float pitchFrac = (0.34f + sUrgency * 0.44f) * sPitchBell * (0.88f + RNG.nextFloat() * 0.24f);
+            float yawFrac = (0.30f + sUrgency * 0.26f) * sYawBell * (0.88f + RNG.nextFloat() * 0.24f);
+
+            float stepPitch = Mth.clamp(dPitch * pitchFrac, -maxPitchStep, maxPitchStep);
+            // Subtle natural cross-axis wrist arc coupled to vertical dive velocity
+            float wristCrossYaw = Math.abs(stepPitch) * HumanRhythmEngine.getWristBowBias() * 0.14f;
+            float stepYaw = Mth.clamp(dYaw * yawFrac + wristCrossYaw, -maxYawStep, maxYawStep);
+
             float nextYaw = player.getYRot() + stepYaw;
             float nextPitch = Mth.clamp(player.getXRot() + stepPitch, -90.0f, 90.0f);
 
@@ -590,7 +595,8 @@ public final class WaterClutchController {
                         InteractionResult res = HumanPlacer.performLegitUseItemOn(mc, player, povHit, true, true);
                         if (res.consumesAction()) {
                             placedWaterPos = hitPos.above();
-                            clickCooldown = 3;
+                            HumanRhythmEngine.recordAction(false);
+                            clickCooldown = HumanRhythmEngine.exGaussianTicks(2.8, 0.55, 0.85, 2, 6);
                         }
                     }
                 }
@@ -650,7 +656,8 @@ public final class WaterClutchController {
             BlockHitResult solidHit = (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) ? bhr : null;
             InteractionResult res = HumanPlacer.performLegitUseItemOn(mc, player, solidHit, true, true);
             if (res.consumesAction()) {
-                clickCooldown = HumanLookController.logNormalTicks(5.0, 0.30, 3, 9);
+                HumanRhythmEngine.recordAction(false);
+                clickCooldown = HumanRhythmEngine.exGaussianTicks(4.6, 1.0, 1.6, 3, 10);
             }
         }
     }
@@ -669,7 +676,7 @@ public final class WaterClutchController {
 
     private static void finishAndRestoreSlot(LocalPlayer player) {
         phase = Phase.FINISH_PAUSE;
-        finishTicks = HumanLookController.logNormalTicks(6.0, 0.32, 4, 11);
+        finishTicks = HumanRhythmEngine.exGaussianTicks(5.4, 1.2, 2.0, 4, 12);
         postLandLiftPitch = 14.0f + RNG.nextFloat() * 24.0f;
         postLandLiftYaw = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 14.0f;
     }

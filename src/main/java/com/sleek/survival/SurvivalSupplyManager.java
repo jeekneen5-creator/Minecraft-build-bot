@@ -9,6 +9,7 @@ import com.sleek.human.HumanHotbarController;
 import com.sleek.human.HumanLookController;
 import com.sleek.human.HumanNavigator;
 import com.sleek.human.HumanPlacer;
+import com.sleek.human.HumanRhythmEngine;
 import com.sleek.human.RedstonePlacementRules;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
@@ -113,6 +114,9 @@ public final class SurvivalSupplyManager {
     private static int actionCooldown = 0;
     private static boolean chestMisclickDoneThisTrip = false;
     private static int lastClickedMenuSlot = -1;
+    private static Item lastClickedMenuItem = Items.AIR;
+    private static int sameItemClickStreak = 0;
+    private static final Set<BlockPos> sessionMemorizedChests = new HashSet<>();
     private static boolean sortAbortedCheck = false;
     private static boolean sortWasIntentionalAbort = false;
     private static boolean pendingPickupAll = false;
@@ -450,6 +454,9 @@ public final class SurvivalSupplyManager {
         depositedItemsThisTrip.clear();
         badChestUntilTick.clear();
         chestMemorySavedAtTick.clear();
+        sessionMemorizedChests.clear();
+        lastClickedMenuItem = Items.AIR;
+        sameItemClickStreak = 0;
         lootBlockedDepositSlots.clear();
         noExtraWaterChestRetryUntilTick = -400;
         stop(Minecraft.getInstance());
@@ -640,6 +647,29 @@ public final class SurvivalSupplyManager {
             if (!st.isEmpty() && st.is(item)) total += st.getCount();
         }
         return total;
+    }
+
+    /**
+     * Counts how many of {@code item} are currently remembered inside all marked supply storage
+     * (chests, double chests, barrels, and shulker boxes) in the active dimension.
+     */
+    public static int countItemInMarkedStorage(Item item) {
+        if (item == null || item == Items.AIR) return 0;
+        Set<BlockPos> tagged = currentTaggedChests();
+        if (tagged.isEmpty()) return 0;
+        Map<BlockPos, Map<Item, Integer>> mem = currentChestMemory();
+        int total = 0;
+        for (BlockPos pos : tagged) {
+            Map<Item, Integer> contents = mem.get(pos);
+            if (contents != null) {
+                total += contents.getOrDefault(item, 0);
+            }
+        }
+        return total;
+    }
+
+    public static int getMarkedStorageCount() {
+        return currentTaggedChests().size();
     }
 
     private static boolean canChestsSupplyExtraWater(ClientLevel level) {
@@ -1558,7 +1588,9 @@ public final class SurvivalSupplyManager {
             pendingPickupAll = false;
             pickupAllSlot = -1;
             lastClickedMenuSlot = -1;
-            actionCooldown = chestOpenScanTicks();
+            lastClickedMenuItem = Items.AIR;
+            sameItemClickStreak = 0;
+            actionCooldown = chestOpenScanTicks(player.containerMenu, player.getInventory(), targetChest);
             return;
         }
 
@@ -1912,8 +1944,10 @@ public final class SurvivalSupplyManager {
 
     private static int fittsUiDelayTicks(AbstractContainerMenu menu, int targetSlot, float pauseChance) {
         double distPx = 36.0;
+        Item clickedItem = Items.AIR;
         if (menu != null && targetSlot >= 0 && targetSlot < menu.slots.size()) {
             Slot dst = menu.slots.get(targetSlot);
+            clickedItem = dst.getItem().getItem();
             double x1 = 88.0;
             double y1 = 88.0;
             if (lastClickedMenuSlot >= 0 && lastClickedMenuSlot < menu.slots.size()) {
@@ -1924,32 +1958,66 @@ public final class SurvivalSupplyManager {
             distPx = Math.hypot(dst.x - x1, dst.y - y1);
             lastClickedMenuSlot = targetSlot;
         }
+        // Consecutive stacks of the same item get natural rhythmic speedup; switching items adds a subtle scan beat
+        boolean sameItem = clickedItem != Items.AIR && clickedItem == lastClickedMenuItem;
+        if (sameItem) {
+            sameItemClickStreak = Math.min(5, sameItemClickStreak + 1);
+        } else {
+            sameItemClickStreak = 0;
+            lastClickedMenuItem = clickedItem;
+        }
+        HumanRhythmEngine.recordAction(sameItem);
+
         // Fitts' Law: base motor time scales logarithmically with pixel distance across GUI slots
         double indexOfDifficulty = Math.log1p(distPx / 18.0) / Math.log(2.0);
-        int fastMin = Math.max(3, (int) Math.round(2.4 + indexOfDifficulty * 2.25));
+        double streakMult = sameItem ? Math.max(0.76, 1.0 - sameItemClickStreak * 0.065) : 1.08;
+        int fastMin = Math.max(3, (int) Math.round((2.4 + indexOfDifficulty * 2.25) * streakMult));
         int fastMax = fastMin + 2 + (distPx > 90.0 ? 2 : 1);
-        return humanUiDelayTicks(fastMin, fastMax, pauseChance, fastMax + 3, fastMax + 11);
+        float effPause = sameItem ? (pauseChance * 0.55f) : pauseChance;
+        return humanUiDelayTicks(fastMin, fastMax, effPause, fastMax + 3, fastMax + 11);
     }
 
     private static int humanUiDelayTicks(int fastMin, int fastMax, float pauseChance, int pauseMin, int pauseMax) {
-        float speedScale = 1.25f - SleekConfig.get().buildSpeed * 0.50f;
+        float speedScale = (1.22f - SleekConfig.get().buildSpeed * 0.48f) * HumanRhythmEngine.getPaceMultiplier();
         float r = RNG.nextFloat();
         if (r < pauseChance * 0.25f) {
-            return HumanLookController.logNormalTicks((pauseMax + 4) * speedScale, 0.28, pauseMin, pauseMax + 14);
+            return HumanRhythmEngine.exGaussianTicks((pauseMax + 2) * speedScale, 2.2, 3.8, pauseMin, pauseMax + 14);
         }
         if (r < pauseChance) {
             double mid = ((pauseMin + pauseMax) * 0.5) * speedScale;
-            return HumanLookController.logNormalTicks(mid, 0.30, Math.max(2, pauseMin - 1), pauseMax + 6);
+            return HumanRhythmEngine.exGaussianTicks(mid, 1.8, 2.6, Math.max(2, pauseMin - 1), pauseMax + 6);
         }
         double median = ((fastMin + fastMax) * 0.5) * speedScale;
-        return HumanLookController.logNormalTicks(median, 0.32, Math.max(2, fastMin), fastMax + 5);
+        return HumanRhythmEngine.exGaussianTicks(median, 1.1, 1.4, Math.max(2, fastMin), fastMax + 5);
     }
 
     private static int chestOpenScanTicks() {
-        float r = RNG.nextFloat();
-        if (r < 0.55f) return 8 + RNG.nextInt(6);      // 8..13 ticks
-        if (r < 0.88f) return 14 + RNG.nextInt(7);     // 14..20 ticks
-        return 21 + RNG.nextInt(8);                    // 21..28 ticks
+        return chestOpenScanTicks(null, null, null);
+    }
+
+    /**
+     * Hick-Hyman visual search model for opening a chest: fuller chests take longer to visually scan,
+     * while chests already visited this session are recognized ~30% faster from spatial memory.
+     */
+    private static int chestOpenScanTicks(AbstractContainerMenu menu, Inventory inv, BlockPos chestPos) {
+        int occupied = 12;
+        if (menu != null && inv != null) {
+            int count = 0;
+            for (int i = 0; i < menu.slots.size(); i++) {
+                Slot sl = menu.slots.get(i);
+                if (sl.container != inv && !sl.getItem().isEmpty()) {
+                    count++;
+                }
+            }
+            occupied = count;
+        }
+        boolean familiar = chestPos != null && sessionMemorizedChests.contains(chestPos);
+        if (chestPos != null) {
+            sessionMemorizedChests.add(chestPos.immutable());
+        }
+        double hickBits = Math.log1p(occupied) / Math.log(2.0); // 0..5.8 bits
+        double baseMu = (6.2 + hickBits * 1.45) * (familiar ? 0.72 : 1.0);
+        return HumanRhythmEngine.exGaussianTicks(baseMu, 2.1, 3.2, familiar ? 6 : 8, 30);
     }
 
     private static void tickWalkToWater(Minecraft mc, LocalPlayer player) {

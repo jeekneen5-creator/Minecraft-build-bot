@@ -119,6 +119,7 @@ public final class HumanPlacer {
     private static String statusText = "IDLE";
     private static ActionCandidate activeAction = null;
     private static int activeHotbarSlot = -1;
+    private static BlockPos prevPlacedPos = null;
     private static BlockPos lastPlacedPos = null;
     private static Item lastPlacedItem = null;
 
@@ -228,6 +229,7 @@ public final class HumanPlacer {
         SleekClient.setPaused(false);
         activeAction = null;
         activeHotbarSlot = -1;
+        prevPlacedPos = null;
         walkingForTarget = null;
         walkingToSpot = null;
         justArrivedForTarget = null;
@@ -321,6 +323,7 @@ public final class HumanPlacer {
         running = false;
         activeAction = null;
         activeHotbarSlot = -1;
+        prevPlacedPos = null;
         walkingForTarget = null;
         walkingToSpot = null;
         justArrivedForTarget = null;
@@ -1365,6 +1368,7 @@ public final class HumanPlacer {
                         boolean sameMaterial = placedItem == lastPlacedItem;
                         boolean adjacentBlock = lastPlacedPos != null && placedAt.distManhattan(lastPlacedPos) <= 2;
 
+                        prevPlacedPos = lastPlacedPos;
                         lastPlacedPos = placedAt;
                         lastPlacedItem = placedItem;
                         clearActiveAim(mc);
@@ -1643,8 +1647,9 @@ public final class HumanPlacer {
                 }
                 if (inv.getSelectedSlot() != slot) {
                     HumanHotbarController.stepTowardSlot(player, slot);
-                    hotbarSwapDelay = 2 + RNG.nextInt(4);
+                    hotbarSwapDelay = HumanRhythmEngine.exGaussianTicks(2.6, 0.75, 1.2, 2, 7);
                     consecutiveBurst = 0;
+                    HumanRhythmEngine.recordAction(false);
                 }
                 activeHotbarSlot = slot;
                 if (nextAction.kind() == ActionKind.WATERLOG) statusText = "WATERLOGGING";
@@ -1671,7 +1676,7 @@ public final class HumanPlacer {
                 int toolSlot = findBestToolHotbarSlot(level, nextAction.targetPos(), inv, wrongState);
                 if (toolSlot >= 0 && inv.getSelectedSlot() != toolSlot) {
                     HumanHotbarController.stepTowardSlot(player, toolSlot);
-                    hotbarSwapDelay = 2 + RNG.nextInt(3);
+                    hotbarSwapDelay = HumanRhythmEngine.exGaussianTicks(2.3, 0.65, 1.0, 2, 6);
                 }
                 activeHotbarSlot = toolSlot;
                 statusText = "FIXING WRONG BLOCK";
@@ -1699,11 +1704,24 @@ public final class HumanPlacer {
             jumpAirTicks = 0;
             jumpAttempts = 0;
             boolean onScaffNow = isStandingOnScaffolding(level, player);
-            requiredSneakPreTicks = onScaffNow ? (1 + RNG.nextInt(2)) : (2 + RNG.nextInt(3));
-            boolean fastFlowClick = !onScaffNow && !nextAction.needsJump() && !nextAction.needsSneak()
+            requiredSneakPreTicks = onScaffNow
+                    ? (1 + RNG.nextInt(2))
+                    : HumanRhythmEngine.exGaussianTicks(2.4, 0.6, 0.85, 2, 5);
+            Vec3 toHitDir = nextAction.hitPoint().subtract(player.getEyePosition());
+            double toHitLen = toHitDir.length();
+            double gazeDot = toHitLen > 1.0e-5
+                    ? Mth.clamp(player.getViewVector(1.0f).dot(toHitDir.scale(1.0 / toHitLen)), -1.0, 1.0)
+                    : 1.0;
+            boolean wideTurn = gazeDot < 0.25; // > ~75 deg turn warrants an extra visual-confirmation beat
+            boolean fastFlowClick = !onScaffNow && !wideTurn && !nextAction.needsJump() && !nextAction.needsSneak()
                     && consecutiveBurst >= 2 && cfg.buildSpeed > 0.45f && RNG.nextFloat() < 0.28f;
-            requiredSettleTicks = fastFlowClick ? 0
-                    : ((consecutiveBurst >= 2 && cfg.buildSpeed > 0.6f) ? (1 + RNG.nextInt(2)) : (2 + RNG.nextInt(3)));
+            if (fastFlowClick) {
+                requiredSettleTicks = 0;
+            } else if (consecutiveBurst >= 2 && cfg.buildSpeed > 0.6f && !wideTurn) {
+                requiredSettleTicks = HumanRhythmEngine.exGaussianTicks(1.3, 0.45, 0.55, 1, 3);
+            } else {
+                requiredSettleTicks = HumanRhythmEngine.exGaussianTicks(wideTurn ? 2.9 : 2.3, 0.65, 0.95, 2, 6);
+            }
             if (nextAction.needsJump()) {
                 HumanLookController.aimAtForJump(nextAction.hitPoint(), JUMP_EYE_BOOST);
             } else {
@@ -2625,7 +2643,7 @@ public final class HumanPlacer {
             Inventory inv = player.getInventory();
             if (inv.getSelectedSlot() != activeHotbarSlot) {
                 HumanHotbarController.stepTowardSlot(player, activeHotbarSlot);
-                hotbarSwapDelay = 2 + RNG.nextInt(3);
+                hotbarSwapDelay = HumanRhythmEngine.exGaussianTicks(2.4, 0.65, 0.95, 2, 6);
                 return false;
             }
         }
@@ -2685,17 +2703,22 @@ public final class HumanPlacer {
         if (inFlow) consecutiveBurst++;
         else consecutiveBurst = 0;
 
+        HumanRhythmEngine.recordAction(inFlow);
+
         if (--blocksUntilFocusShift <= 0) {
             blocksUntilFocusShift = HumanLookController.exponentialTicks(55.0, 22, 120);
             preferredVantageDist = 1.85 + RNG.nextDouble() * 1.40;
-            float fatigueFactor = 1.0f + Math.min(0.28f, (float) sessionBuildTicks / 48000.0f);
-            focusPaceMult = (0.84f + RNG.nextFloat() * 0.56f) * fatigueFactor;
+            float fatigueFactor = 1.0f + Math.min(0.22f, (float) sessionBuildTicks / 54000.0f);
+            focusPaceMult = (0.86f + RNG.nextFloat() * 0.48f) * fatigueFactor;
         }
 
-        double median = (2.2 + (1.0 - cfg.buildSpeed) * 6.5) * focusPaceMult;
-        if (consecutiveBurst >= 2) median *= 0.74;
-        else if (!inFlow) median *= 1.25;
-        int delay = HumanLookController.logNormalTicks(median, 0.38, 2, 24);
+        double rhythmPace = HumanRhythmEngine.getPaceMultiplier();
+        double baseMu = (1.9 + (1.0 - cfg.buildSpeed) * 5.6) * focusPaceMult * rhythmPace;
+        if (consecutiveBurst >= 2) baseMu *= 0.74;
+        else if (!inFlow) baseMu *= 1.24;
+        double sigma = Math.max(0.65, baseMu * 0.20);
+        double tau = Math.max(0.95, baseMu * (inFlow ? 0.28 : 0.42));
+        int delay = HumanRhythmEngine.exGaussianTicks(baseMu, sigma, tau, 2, 26);
 
         // True memoryless exponential session breaks (decoupled from fixed uniform windows)
         if (localTick >= nextLongAfkTick) {
@@ -2708,6 +2731,8 @@ public final class HumanPlacer {
             int afkTicks = multiMinAfk
                     ? HumanLookController.logNormalTicks(3400.0, 0.35, 1800, 5600)
                     : HumanLookController.logNormalTicks(1450.0, 0.38, 700, 3000);
+            if (multiMinAfk) HumanRhythmEngine.resetSessionFatigue();
+            else HumanRhythmEngine.recordRestTicks(afkTicks);
             delay += afkTicks;
             deepAfkPauseActive = true;
             deepAfkInitialTicks = delay;
@@ -2717,7 +2742,9 @@ public final class HumanPlacer {
             nextMedPauseTick = localTick + HumanLookController.exponentialTicks(3800.0, 1400, 9600);
             nextShortPauseTick = localTick + HumanLookController.exponentialTicks(950.0, 360, 2400);
             consecutiveBurst = 0;
-            delay += HumanLookController.logNormalTicks(210.0, 0.42, 95, 480);
+            int medPause = HumanLookController.logNormalTicks(210.0, 0.42, 95, 480);
+            HumanRhythmEngine.recordRestTicks(medPause);
+            delay += medPause;
             statusText = "INSPECTING";
             if (mc != null && mc.player != null && mc.level != null
                     && !isStandingOnScaffolding(mc.level, mc.player) && !mc.player.isInWater()
@@ -2734,15 +2761,21 @@ public final class HumanPlacer {
         } else if (localTick >= nextShortPauseTick) {
             nextShortPauseTick = localTick + HumanLookController.exponentialTicks(950.0, 360, 2400);
             consecutiveBurst = 0;
-            delay += HumanLookController.logNormalTicks(55.0, 0.42, 24, 130);
+            int shortPause = HumanLookController.logNormalTicks(55.0, 0.42, 24, 130);
+            HumanRhythmEngine.recordRestTicks(shortPause);
+            delay += shortPause;
             statusText = "INSPECTING";
             if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
         } else if (--blocksUntilMicroBreak <= 0) {
             blocksUntilMicroBreak = HumanLookController.exponentialTicks(12.0, 5, 28);
             consecutiveBurst = 0;
-            delay += HumanLookController.logNormalTicks(8.5, 0.38, 4, 20);
+            int microBreak = HumanRhythmEngine.exGaussianTicks(7.5, 2.2, 3.8, 4, 22);
+            HumanRhythmEngine.recordRestTicks(microBreak);
+            delay += microBreak;
         } else if (RNG.nextFloat() < cfg.pauseChance * 0.045f) {
-            delay += HumanLookController.logNormalTicks(20.0, 0.40, 10, 46);
+            int glancePause = HumanRhythmEngine.exGaussianTicks(16.0, 4.5, 8.5, 9, 46);
+            HumanRhythmEngine.recordRestTicks(glancePause);
+            delay += glancePause;
             statusText = "INSPECTING";
             if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
         }
@@ -2776,6 +2809,12 @@ public final class HumanPlacer {
         boolean allowJump = player.onGround() && !onScaffold && !player.isInWater() && hasHeadroom;
         double maxDistSq = (BUILD_REACH + 0.5) * (BUILD_REACH + 0.5);
         int maxLayerY = computeActiveLayerY(player, level);
+        Vec3 gazeDir = player.getViewVector(1.0f);
+        boolean hasRunStep = lastPlacedPos != null && prevPlacedPos != null
+                && lastPlacedPos.distManhattan(prevPlacedPos) == 1;
+        int runDx = hasRunStep ? (lastPlacedPos.getX() - prevPlacedPos.getX()) : 0;
+        int runDy = hasRunStep ? (lastPlacedPos.getY() - prevPlacedPos.getY()) : 0;
+        int runDz = hasRunStep ? (lastPlacedPos.getZ() - prevPlacedPos.getZ()) : 0;
         ActionCandidate[] best = {null};
 
         BlueprintManager.forEachBlockNear(eye, BUILD_REACH + 0.5, pb -> {
@@ -2978,9 +3017,28 @@ public final class HumanPlacer {
             score += (cfg.clusterBuilding && lastPlacedPos != null)
                     ? Math.sqrt(worldPos.distSqr(lastPlacedPos)) * 1.9
                     : Math.sqrt(distSq);
-            if (hotbarSlot == currentSlot) score -= 3.5;
-            else if (hotbarSlot >= 0) score -= 1.8;
-            else score += 1.2;
+            // Directional wall/row run-continuity: real players sweep straight lines/rows instead of zig-zagging
+            if (cfg.clusterBuilding && hasRunStep
+                    && (worldPos.getX() - lastPlacedPos.getX()) == runDx
+                    && (worldPos.getY() - lastPlacedPos.getY()) == runDy
+                    && (worldPos.getZ() - lastPlacedPos.getZ()) == runDz) {
+                score -= 1.45;
+            }
+            // Gaze-cone visual preference: naturally finish blocks inside current field of view before spinning around
+            Vec3 toTarget = support.hitVec().subtract(eye);
+            double toLen = toTarget.length();
+            if (toLen > 1.0e-5) {
+                double dot = Mth.clamp(gazeDir.dot(toTarget.scale(1.0 / toLen)), -1.0, 1.0);
+                score += (1.0 - dot) * 1.15;
+            }
+            if (hotbarSlot == currentSlot) {
+                score -= 3.5;
+                if (neededItem == lastPlacedItem) score -= 0.45;
+            } else if (hotbarSlot >= 0) {
+                score -= 1.8;
+            } else {
+                score += 1.2;
+            }
             // Subtle tie-jitter between equally safe adjacent blocks breaks grid-like print patterns
             score += (RNG.nextFloat() - 0.5f) * 1.85f;
 

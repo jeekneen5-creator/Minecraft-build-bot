@@ -47,9 +47,10 @@ public class SleekDashboardScreen extends Screen {
     private static final String BRAND_WORD = "SLEEK";
     private static final float[] TYPE_CLICK_PITCHES = {0.95f, 1.04f, 1.13f, 1.22f, 1.32f};
     private static boolean bootSplashPlayedThisLaunch = false;
+    private static Tab lastActiveTab = Tab.BLUEPRINTS;
 
     private final Screen parent;
-    private Tab activeTab = Tab.BLUEPRINTS;
+    private Tab activeTab = lastActiveTab;
 
     private long lastFrameNanos = System.nanoTime();
     private float openProgress = 0f;
@@ -114,9 +115,14 @@ public class SleekDashboardScreen extends Screen {
         }
     }
 
+    public static void resetBootSplashForReplay() {
+        bootSplashPlayedThisLaunch = false;
+    }
+
     private void switchTab(Tab target) {
         if (target == activeTab) return;
         activeTab = target;
+        lastActiveTab = target;
         tabTransition = 0f;
         SleekTheme.playClickSound(this.minecraft, 1.08f);
     }
@@ -252,9 +258,9 @@ public class SleekDashboardScreen extends Screen {
         float startX = winX + (winW - fullWordW * startScale) * 0.5f;
         float startY = winY + (winH - wordH * startScale) * 0.5f;
 
-        // Exact top-left target pixel of "SLEEK" in drawSidebar (bx + 12, by + 1)
+        // Exact top-left target pixel of "SLEEK" in drawSidebar (bx + 12, by + 2)
         float targetX = winX + 26f;
-        float targetY = winY + 16f;
+        float targetY = winY + 17f;
 
         float curScale = startScale + (1.0f - startScale) * moveEase;
         float curX = startX + (targetX - startX) * moveEase;
@@ -299,13 +305,13 @@ public class SleekDashboardScreen extends Screen {
 
         int bx = winX + 14;
         int by = winY + 15;
-        SleekTheme.drawGlowDot(g, bx + 1, by + 3, 6, SleekTheme.ACCENT_CYAN, animTime, alpha);
+        SleekTheme.drawGlowDot(g, bx + 1, by + 2, 6, SleekTheme.ACCENT_CYAN, animTime, alpha);
         if (drawBrandWord) {
-            g.text(this.font, BRAND_WORD, bx + 12, by + 1, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
+            g.text(this.font, BRAND_WORD, bx + 12, by + 2, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
         }
-        SleekTheme.drawBadge(g, this.font, "CLIENT", bx + 52, by - 1,
+        SleekTheme.drawBadge(g, this.font, "CLIENT", bx + 50, by - 1,
                 SleekTheme.withAlpha(0x2838BDF8, alpha), SleekTheme.withAlpha(SleekTheme.ACCENT_CYAN, alpha));
-        g.text(this.font, "v1.0  MC 26.3", bx, by + 14, SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
+        g.text(this.font, "v1.0  MC 26.3", bx, by + 15, SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
 
         g.fill(winX + 12, by + 28, winX + SIDEBAR_W - 12, by + 29, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, alpha));
 
@@ -360,7 +366,8 @@ public class SleekDashboardScreen extends Screen {
             drawActionButton(g, "sidebar_intro", cardX, guideY, cardW, 19, "Quick Start Guide", false,
                     mouseX, mouseY, dt, alpha, () -> {
                         if (this.minecraft != null) {
-                            this.minecraft.gui.setScreen(new SleekIntroScreen(this));
+                            resetBootSplashForReplay();
+                            this.minecraft.gui.setScreen(new SleekIntroScreen(null));
                         }
                     });
         }
@@ -790,7 +797,7 @@ public class SleekDashboardScreen extends Screen {
                 2.0f, 9.5f, () -> cfg.minHealthHearts, v -> cfg.minHealthHearts = v,
                 v -> String.format(Locale.US, "%.1f Hearts", v));
 
-        int totalContentH = toggles.size() * 34 + 38;
+        int totalContentH = toggles.size() * 34 + 38 + 34;
         int maxScroll = Math.max(0, totalContentH - h);
         safetyScrollTarget = Math.clamp(safetyScrollTarget, 0.0, maxScroll);
         safetyScroll = SleekTheme.approachDouble(safetyScroll, safetyScrollTarget, 15.0, dt);
@@ -808,6 +815,26 @@ public class SleekDashboardScreen extends Screen {
         }
         if (drawY + 34 > clipTop && drawY < clipBottom) {
             drawSliderCard(g, x, drawY + 2, cardW, minHp, mouseX, mouseY, dt, alpha, clipTop, clipBottom);
+        }
+        drawY += 38;
+        if (drawY + 28 > clipTop && drawY < clipBottom) {
+            SleekTheme.drawGlassCard(g, x, drawY, cardW, 28, 0.12f, alpha);
+            g.text(this.font, "First-Time Onboarding", x + 10, drawY + 5, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
+            g.text(this.font, "Replay tutorial & SLEEK launch intro", x + 10, drawY + 15, SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
+            int btnW = 104;
+            int btnX = x + cardW - btnW - 6;
+            int btnY = drawY + 5;
+            if (btnY + 18 > clipTop && btnY < clipBottom) {
+                drawActionButton(g, "safety_replay_intro", btnX, btnY, btnW, 18, "Replay Tutorial", true,
+                        mouseX, mouseY, dt, alpha, () -> {
+                            cfg.hasSeenIntro = false;
+                            SleekConfig.save();
+                            resetBootSplashForReplay();
+                            if (this.minecraft != null) {
+                                this.minecraft.gui.setScreen(new SleekIntroScreen(null));
+                            }
+                        });
+            }
         }
         g.disableScissor();
         SleekTheme.drawScrollbar(g, x + w - 4, curY + 2, h - 4, safetyScroll, maxScroll, totalContentH, alpha);

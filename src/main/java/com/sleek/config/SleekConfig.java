@@ -51,6 +51,7 @@ public class SleekConfig {
     public boolean emergencyWaterClutch = false;   // Unplanned mid-air emergency MLG reflex (off = more human)
     public float minHealthHearts = 6.0f;           // Pause if health drops below 6 hearts
     public boolean showHud = true;
+    public boolean showBlockRequirementsHud = false; // Step-by-step on-screen HUD tab for chest material requirements
     public boolean debugLogs = false;        // Keep latest.log vanilla-clean unless debugging
     public boolean hasSeenIntro = false;     // Plays animated welcome & setup guide on first world join
 
