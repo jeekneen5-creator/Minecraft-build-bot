@@ -681,6 +681,64 @@ public final class BlueprintManager {
         return collectLayerItems(player, level, false);
     }
 
+    /**
+     * Collects required items for up to {@code maxBlocks} nearest upcoming incomplete blocks
+     * (prioritizing the active layer and continuing sequentially) for multi-block lookahead restocking.
+     */
+    public static Set<Item> getUpcomingLookaheadItems(LocalPlayer player, ClientLevel level, int maxBlocks) {
+        Set<Item> items = new HashSet<>();
+        if (!hasPlacement() || level == null || maxBlocks <= 0) return items;
+
+        int activeY = player != null ? HumanPlacer.getActiveLayerYForShaft(player, level) : Integer.MAX_VALUE;
+        int targetY = (activeY != Integer.MAX_VALUE) ? activeY : lowestIncompleteLayerY;
+        BlockPos refPos = player != null ? player.blockPosition() : origin;
+        if (refPos == null) refPos = BlockPos.ZERO;
+
+        List<PlacedBlock> candidates = new ArrayList<>(Math.max(16, maxBlocks * 3));
+        List<PlacedBlock> primaryLayer = targetY != Integer.MAX_VALUE ? blocksByLayerY.get(targetY) : null;
+        if (primaryLayer != null && !primaryLayer.isEmpty()) {
+            candidates.addAll(primaryLayer);
+        }
+        if (candidates.size() < maxBlocks * 2 && targetY != Integer.MAX_VALUE) {
+            List<PlacedBlock> nextLayer = blocksByLayerY.get(targetY + 1);
+            if (nextLayer != null && !nextLayer.isEmpty()) {
+                candidates.addAll(nextLayer);
+            }
+        }
+        if (candidates.isEmpty()) {
+            candidates.addAll(placedBlocks);
+        }
+
+        final BlockPos anchor = refPos;
+        candidates.sort((a, b) -> {
+            int yCmp = Integer.compare(a.worldPos().getY(), b.worldPos().getY());
+            if (yCmp != 0) return yCmp;
+            return Double.compare(a.worldPos().distSqr(anchor), b.worldPos().distSqr(anchor));
+        });
+
+        int found = 0;
+        for (int i = 0, n = candidates.size(); i < n && found < maxBlocks; i++) {
+            PlacedBlock pb = candidates.get(i);
+            BlockPos pos = pb.worldPos();
+            BlockState expected = pb.expectedState();
+            BlockState actual = level.getBlockState(pos);
+            if (isBlockSatisfied(level, pos, actual, expected)) continue;
+
+            found++;
+            if (RedstonePlacementRules.isWaterSource(expected) || RedstonePlacementRules.needsWaterlogging(level, pos, actual, expected)) {
+                if (!level.dimension().equals(Level.NETHER)) items.add(Items.WATER_BUCKET);
+                continue;
+            }
+            if (RedstonePlacementRules.isLavaSource(expected)) {
+                items.add(Items.LAVA_BUCKET);
+                continue;
+            }
+            Item needed = RedstonePlacementRules.getRequiredItem(expected);
+            if (needed != Items.AIR) items.add(needed);
+        }
+        return items;
+    }
+
     private static Set<Item> collectLayerItems(LocalPlayer player, ClientLevel level, boolean dryOnly) {
         Set<Item> items = new HashSet<>();
         if (!hasPlacement() || level == null) return items;

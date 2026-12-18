@@ -74,6 +74,10 @@ public class SleekDashboardScreen extends Screen {
     private int draggingSliderX = 0;
     private int draggingSliderW = 1;
 
+    private boolean draggingPreview = false;
+    private boolean hasPreviewBox = false;
+    private int previewX, previewY, previewW, previewH;
+
     private double blueprintScrollTarget = 0, blueprintScroll = 0;
     private double humanizerScrollTarget = 0, humanizerScroll = 0;
     private double survivalScrollTarget = 0, survivalScroll = 0;
@@ -161,11 +165,13 @@ public class SleekDashboardScreen extends Screen {
 
         clickZones.clear();
         sliderHitboxes.clear();
+        hasPreviewBox = false;
 
         extractBackground(g, mouseX, mouseY, delta);
 
-        winW = Math.min(556, this.width - 24);
-        winH = Math.min(352, this.height - 24);
+        int targetMaxW = activeTab == Tab.BLUEPRINTS ? 640 : 556;
+        winW = Math.min(targetMaxW, this.width - 20);
+        winH = Math.min(358, this.height - 22);
         winX = (this.width - winW) / 2;
         int slideOffset = Math.round((1f - easedOpen) * 14f);
         winY = (this.height - winH) / 2 + slideOffset;
@@ -431,14 +437,21 @@ public class SleekDashboardScreen extends Screen {
         drawActionButton(g, "bp_refresh", x + folderW + gapX, y, refreshW, btnH, "Refresh", false,
                 mouseX, mouseY, dt, alpha, BlueprintLibrary::refresh);
         drawActionButton(g, "bp_hut", x + folderW + refreshW + gapX * 2, y, hutW, btnH, compact ? "Test Hut" : "Load Test Hut", false,
-                mouseX, mouseY, dt, alpha, BlueprintManager::loadDemoHut);
+                mouseX, mouseY, dt, alpha, () -> {
+                    BlueprintLibrary.setSelected(null);
+                    SleekSchematicPreview.clearSelectedFileOverride();
+                    BlueprintManager.loadDemoHut();
+                });
 
         BlueprintLibrary.BlueprintEntry selectedFile = BlueprintLibrary.getSelected();
         if (selectedFile != null) {
             int usedLeft = folderW + refreshW + hutW + gapX * 3;
             int loadW = Math.min(110, Math.max(66, w - usedLeft));
             drawActionButton(g, "bp_load", x + w - loadW, y, loadW, btnH, loadW < 86 ? "Load" : "Load & Place", true,
-                    mouseX, mouseY, dt, alpha, () -> BlueprintManager.loadFromFile(selectedFile.path()));
+                    mouseX, mouseY, dt, alpha, () -> {
+                        SleekSchematicPreview.selectFileForPreview(selectedFile);
+                        BlueprintManager.loadFromFile(selectedFile.path());
+                    });
         }
 
         int curY = y + btnH + 8;
@@ -596,73 +609,93 @@ public class SleekDashboardScreen extends Screen {
             }
         }
 
-        // Blueprint File List
-        int listH = Math.max(60, (y + h) - curY);
-        SleekTheme.fillRounded(g, x, curY, w, listH, 6, SleekTheme.withAlpha(SleekTheme.SURFACE_INSET, alpha));
-        SleekTheme.drawBorder(g, x, curY, w, listH, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, alpha));
+        // Split bottom area: Schematic File List on the left, live 3D Preview Window on the right
+        int areaH = Math.max(82, (y + h) - curY);
+        boolean splitPreview = w >= 320;
+        int paneGap = splitPreview ? 8 : 0;
+        int listW = splitPreview ? Math.round((w - paneGap) * 0.46f) : w;
+        int prevW = splitPreview ? (w - listW - paneGap) : 0;
+
+        SleekTheme.fillRounded(g, x, curY, listW, areaH, 6, SleekTheme.withAlpha(SleekTheme.SURFACE_INSET, alpha));
+        SleekTheme.drawBorder(g, x, curY, listW, areaH, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, alpha));
 
         List<BlueprintLibrary.BlueprintEntry> items = BlueprintLibrary.getEntries();
         if (items.isEmpty()) {
-            String msg1 = "No .litematic or .schem files in schematics/ yet";
-            String msg2 = "Click 'Load Test Hut' above to test Sleek right now!";
-            g.text(this.font, msg1, x + (w - this.font.width(msg1)) / 2, curY + listH / 2 - 10,
+            String msg1 = SleekTheme.trimText(this.font, "No .litematic or .schem files yet", listW - 14);
+            String msg2 = SleekTheme.trimText(this.font, "Click 'Load Test Hut' above!", listW - 14);
+            g.text(this.font, msg1, x + (listW - this.font.width(msg1)) / 2, curY + areaH / 2 - 10,
                     SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
-            g.text(this.font, msg2, x + (w - this.font.width(msg2)) / 2, curY + listH / 2 + 3,
+            g.text(this.font, msg2, x + (listW - this.font.width(msg2)) / 2, curY + areaH / 2 + 3,
                     SleekTheme.withAlpha(SleekTheme.ACCENT_CYAN, alpha), false);
-            return;
-        }
+        } else {
+            int rowH = 30;
+            int gap = 5;
+            int pad = 7;
+            int totalContentH = items.size() * (rowH + gap) + pad;
+            int maxScroll = Math.max(0, totalContentH - areaH);
+            blueprintScrollTarget = Math.clamp(blueprintScrollTarget, 0.0, maxScroll);
+            blueprintScroll = SleekTheme.approachDouble(blueprintScroll, blueprintScrollTarget, 15.0, dt);
+            int rightPad = maxScroll > 0 ? (pad + 6) : pad;
 
-        int rowH = 30;
-        int gap = 5;
-        int pad = 7;
-        int totalContentH = items.size() * (rowH + gap) + pad;
-        int maxScroll = Math.max(0, totalContentH - listH);
-        blueprintScrollTarget = Math.clamp(blueprintScrollTarget, 0.0, maxScroll);
-        blueprintScroll = SleekTheme.approachDouble(blueprintScroll, blueprintScrollTarget, 15.0, dt);
-        int rightPad = maxScroll > 0 ? (pad + 6) : pad;
+            int clipTop = curY + 2;
+            int clipBottom = curY + areaH - 2;
+            g.enableScissor(x + 2, clipTop, x + listW - 2, clipBottom);
+            int itemY = curY + pad - (int) Math.round(blueprintScroll);
 
-        int clipTop = curY + 2;
-        int clipBottom = curY + listH - 2;
-        g.enableScissor(x + 2, clipTop, x + w - 2, clipBottom);
-        int itemY = curY + pad - (int) Math.round(blueprintScroll);
+            for (BlueprintLibrary.BlueprintEntry entry : items) {
+                int rowX = x + pad;
+                int rowW = listW - pad - rightPad;
+                boolean isSelected = selectedFile != null && selectedFile.path().equals(entry.path());
+                int hitTop = Math.max(itemY, clipTop);
+                int hitBottom = Math.min(itemY + rowH, clipBottom);
+                boolean visible = hitBottom > hitTop;
+                boolean hovered = visible && SleekTheme.isHovered(mouseX, mouseY, rowX, hitTop, rowW, hitBottom - hitTop);
 
-        for (BlueprintLibrary.BlueprintEntry entry : items) {
-            int rowX = x + pad;
-            int rowW = w - pad - rightPad;
-            boolean isSelected = selectedFile != null && selectedFile.path().equals(entry.path());
-            int hitTop = Math.max(itemY, clipTop);
-            int hitBottom = Math.min(itemY + rowH, clipBottom);
-            boolean visible = hitBottom > hitTop;
-            boolean hovered = visible && SleekTheme.isHovered(mouseX, mouseY, rowX, hitTop, rowW, hitBottom - hitTop);
+                if (visible) {
+                    float hp = updateHover("bp_entry_" + entry.name(), hovered, dt);
+                    int bg = isSelected
+                            ? SleekTheme.lerpColor(0x2838BDF8, 0x3838BDF8, hp)
+                            : SleekTheme.lerpColor(SleekTheme.CARD_BG, SleekTheme.CARD_HOVER, hp);
+                    int border = isSelected
+                            ? SleekTheme.ACCENT_CYAN
+                            : SleekTheme.lerpColor(SleekTheme.BORDER_SUBTLE, SleekTheme.BORDER_ACCENT, hp);
 
-            if (visible) {
-                float hp = updateHover("bp_entry_" + entry.name(), hovered, dt);
-                int bg = isSelected
-                        ? SleekTheme.lerpColor(0x2838BDF8, 0x3838BDF8, hp)
-                        : SleekTheme.lerpColor(SleekTheme.CARD_BG, SleekTheme.CARD_HOVER, hp);
-                int border = isSelected
-                        ? SleekTheme.ACCENT_CYAN
-                        : SleekTheme.lerpColor(SleekTheme.BORDER_SUBTLE, SleekTheme.BORDER_ACCENT, hp);
+                    SleekTheme.fillRounded(g, rowX, itemY, rowW, rowH, 5, SleekTheme.withAlpha(bg, alpha));
+                    SleekTheme.drawBorder(g, rowX, itemY, rowW, rowH, SleekTheme.withAlpha(border, alpha));
 
-                SleekTheme.fillRounded(g, rowX, itemY, rowW, rowH, 5, SleekTheme.withAlpha(bg, alpha));
-                SleekTheme.drawBorder(g, rowX, itemY, rowW, rowH, SleekTheme.withAlpha(border, alpha));
+                    boolean showFormatBadge = rowW >= 145;
+                    String displayName = SleekTheme.trimText(this.font, entry.name(),
+                            Math.max(40, rowW - (showFormatBadge ? 72 : 18)));
+                    g.text(this.font, displayName, rowX + 9, itemY + 6,
+                            SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
+                    g.text(this.font, entry.formattedSize(), rowX + 9, itemY + 17,
+                            SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
 
-                String displayName = SleekTheme.trimText(this.font, entry.name(), Math.max(40, rowW - 86));
-                g.text(this.font, displayName, rowX + 10, itemY + 6,
-                        SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
-                g.text(this.font, entry.formattedSize(), rowX + 10, itemY + 17,
-                        SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
+                    if (showFormatBadge) {
+                        SleekTheme.drawBadge(g, this.font, entry.format(), rowX + rowW - 60, itemY + 8,
+                                SleekTheme.withAlpha(isSelected ? 0x3838BDF8 : SleekTheme.CONTROL_BG, alpha),
+                                SleekTheme.withAlpha(isSelected ? SleekTheme.ACCENT_CYAN : SleekTheme.TEXT_SECONDARY, alpha));
+                    }
 
-                SleekTheme.drawBadge(g, this.font, entry.format(), rowX + rowW - 64, itemY + 8,
-                        SleekTheme.withAlpha(isSelected ? 0x3838BDF8 : SleekTheme.CONTROL_BG, alpha),
-                        SleekTheme.withAlpha(isSelected ? SleekTheme.ACCENT_CYAN : SleekTheme.TEXT_SECONDARY, alpha));
-
-                clickZones.add(new ClickZone(rowX, hitTop, rowW, hitBottom - hitTop, () -> BlueprintLibrary.setSelected(entry)));
+                    clickZones.add(new ClickZone(rowX, hitTop, rowW, hitBottom - hitTop, () -> {
+                        BlueprintLibrary.setSelected(entry);
+                        SleekSchematicPreview.selectFileForPreview(entry);
+                    }));
+                }
+                itemY += rowH + gap;
             }
-            itemY += rowH + gap;
+            g.disableScissor();
+            SleekTheme.drawScrollbar(g, x + listW - 6, curY + 5, areaH - 10, blueprintScroll, maxScroll, totalContentH, alpha);
         }
-        g.disableScissor();
-        SleekTheme.drawScrollbar(g, x + w - 6, curY + 5, listH - 10, blueprintScroll, maxScroll, totalContentH, alpha);
+
+        if (splitPreview && prevW >= 110) {
+            previewX = x + listW + paneGap;
+            previewY = curY;
+            previewW = prevW;
+            previewH = areaH;
+            hasPreviewBox = true;
+            SleekSchematicPreview.render(g, this.font, previewX, previewY, previewW, previewH, mouseX, mouseY, dt, alpha);
+        }
     }
 
     private void drawHumanizerTab(GuiGraphicsExtractor g, int x, int y, int w, int h,
@@ -883,8 +916,8 @@ public class SleekDashboardScreen extends Screen {
                         () -> cfg.emergencyWaterClutch, v -> cfg.emergencyWaterClutch = v),
                 new ToggleRow("hud", "Show Minimal Corner HUD", "Display Sleek status pill while playing",
                         () -> cfg.showHud, v -> cfg.showHud = v),
-                new ToggleRow("hologram", "3D Blueprint Hologram", "Rotating 3D crystal schematic & live player beacon",
-                        () -> cfg.showHologramHud, v -> cfg.showHologramHud = v),
+                new ToggleRow("next_block", "Next Block Target Pill", "Show next target block underneath top HUD bar",
+                        () -> cfg.showNextBlockHud, v -> cfg.showNextBlockHud = v),
                 new ToggleRow("chameleon", "Chameleon Material Tinting", "Smoothly tint HUD glow to active block palette",
                         () -> cfg.chameleonHud, v -> cfg.chameleonHud = v),
                 new ToggleRow("diegetic3d", "Diegetic 3D Echoes & Tags", "Placement ripples, next-block chain & chest stock tags",
@@ -1047,6 +1080,11 @@ public class SleekDashboardScreen extends Screen {
                     return true;
                 }
             }
+            if (activeTab == Tab.BLUEPRINTS && hasPreviewBox
+                    && SleekTheme.isHovered(event.x(), event.y(), previewX, previewY, previewW, previewH)) {
+                draggingPreview = true;
+                return true;
+            }
         }
         return super.mouseClicked(event, doubleClick);
     }
@@ -1057,22 +1095,36 @@ public class SleekDashboardScreen extends Screen {
             updateDraggingSlider(event.x());
             return true;
         }
+        if (draggingPreview && event.button() == InputConstants.MOUSE_BUTTON_LEFT) {
+            SleekSchematicPreview.dragOrbit((float) dx, (float) dy);
+            return true;
+        }
         return super.mouseDragged(event, dx, dy);
     }
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
+        boolean handled = false;
         if (draggingSlider != null) {
             draggingSlider = null;
             SleekConfig.save();
-            return true;
+            handled = true;
         }
+        if (draggingPreview) {
+            draggingPreview = false;
+            handled = true;
+        }
+        if (handled) return true;
         return super.mouseReleased(event);
     }
 
     @Override
     public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
         if (activeTab == Tab.BLUEPRINTS) {
+            if (hasPreviewBox && SleekTheme.isHovered(mouseX, mouseY, previewX, previewY, previewW, previewH)) {
+                SleekSchematicPreview.scrollZoom(scrollY);
+                return true;
+            }
             blueprintScrollTarget -= scrollY * 26.0;
             return true;
         } else if (activeTab == Tab.HUMANIZER) {

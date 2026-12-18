@@ -606,6 +606,45 @@ public final class HumanPlacer {
         return null;
     }
 
+    public record NextBlockDisplay(BlockPos pos, BlockState state, String mode) {}
+
+    public static NextBlockDisplay getNextBlockTargetDisplay() {
+        if (activeAction != null && activeAction.desiredState() != null && !activeAction.desiredState().isAir()) {
+            String mode = switch (activeAction.kind()) {
+                case BREAK_WRONG -> "MINING";
+                case CONFIGURE -> "TUNING";
+                case WATERLOG, PLACE_WATER -> "WATER";
+                case PLACE_LAVA -> "LAVA";
+                default -> "BUILDING";
+            };
+            return new NextBlockDisplay(activeAction.targetPos(), activeAction.desiredState(), mode);
+        }
+        if (walkingForTarget != null) {
+            BlockState exp = BlueprintManager.getExpectedState(walkingForTarget);
+            if (exp != null && !exp.isAir()) {
+                return new NextBlockDisplay(walkingForTarget, exp, "WALKING");
+            }
+        }
+        if (!thoughtPathTargets.isEmpty()) {
+            BlockPos nextPos = thoughtPathTargets.getFirst();
+            BlockState exp = BlueprintManager.getExpectedState(nextPos);
+            if (exp != null && !exp.isAir()) {
+                return new NextBlockDisplay(nextPos, exp, "QUEUED");
+            }
+        }
+        if (AutoDigController.isSessionActive()) {
+            BlockPos digPos = AutoDigController.getCurrentTargetPos();
+            Minecraft mc = Minecraft.getInstance();
+            if (digPos != null && mc != null && mc.level != null) {
+                BlockState cur = mc.level.getBlockState(digPos);
+                if (!cur.isAir()) {
+                    return new NextBlockDisplay(digPos, cur, "MINING");
+                }
+            }
+        }
+        return null;
+    }
+
     public static List<BlockPos> getThoughtPathTargets() {
         return thoughtPathTargets.isEmpty() ? List.of() : List.copyOf(thoughtPathTargets);
     }
@@ -1621,9 +1660,7 @@ public final class HumanPlacer {
 
         if (cfg.layerByLayer && BlueprintManager.hasPlacement()) {
             computeActiveLayerY(player, level);
-            if ((cachedLowestAnyItemLayerY < cachedLowestWithItemLayerY
-                    || SurvivalSupplyManager.hasActionableActiveLayerRestock(player, level))
-                    && !ScaffoldController.isOnTower()) {
+            if (cachedLowestAnyItemLayerY < cachedLowestWithItemLayerY && !ScaffoldController.isOnTower()) {
                 if (BlueprintManager.hasRemainingWaterWork(level)
                         && !SurvivalSupplyManager.hasSpendableWaterBucket(player, level)
                         && SurvivalSupplyManager.hasItemInInventory(player.getInventory(), Items.BUCKET)
@@ -1964,6 +2001,13 @@ public final class HumanPlacer {
 
         if (fallbackCursor <= 0) {
             if (tryWalkToBestBlueprintSpot(player, level, cfg, playerReachable, reachableComplete)) {
+                fallbackCursor = 0;
+                return;
+            }
+            if (cfg.layerByLayer && cfg.autoRestockChests && SurvivalSupplyManager.getTaggedCount() > 0
+                    && SurvivalSupplyManager.hasActionableActiveLayerRestock(player, level)
+                    && SurvivalSupplyManager.tryStartRestock(mc)) {
+                statusText = SurvivalSupplyManager.getStatusText();
                 fallbackCursor = 0;
                 return;
             }
@@ -3239,6 +3283,26 @@ public final class HumanPlacer {
                 double dot = Mth.clamp(gazeDir.dot(toTarget.scale(1.0 / toLen)), -1.0, 1.0);
                 score += (1.0 - dot) * 1.15;
             }
+            // 3-block lookahead cluster chain bonus: prefer blocks that connect smoothly into 3+ queued blocks we already carry
+            int lookaheadChain = 0;
+            BlockPos[] adjLookahead = {
+                    worldPos.north(), worldPos.south(), worldPos.east(), worldPos.west(), worldPos.above()
+            };
+            for (BlockPos nb : adjLookahead) {
+                if (nb.getY() > maxLayerY) continue;
+                BlockState nbExp = BlueprintManager.getExpectedState(nb);
+                if (nbExp == null || nbExp.isAir()) continue;
+                BlockState nbAct = level.getBlockState(nb);
+                if (BlueprintManager.isBlockSatisfied(level, nb, nbAct, nbExp)) continue;
+                Item nbItem = RedstonePlacementRules.getRequiredItem(nbExp);
+                if (nbItem != Items.AIR && SurvivalSupplyManager.hasItemInInventory(inv, nbItem)) {
+                    lookaheadChain++;
+                    if (nbItem == neededItem) lookaheadChain++;
+                    if (lookaheadChain >= 4) break;
+                }
+            }
+            score -= Math.min(4, lookaheadChain) * 0.55;
+
             if (hotbarSlot == currentSlot) {
                 score -= 3.5;
                 if (neededItem == lastPlacedItem) score -= 0.45;
@@ -3248,7 +3312,7 @@ public final class HumanPlacer {
                 score += 1.2;
             }
             // Subtle tie-jitter between equally safe adjacent blocks breaks grid-like print patterns
-            score += (RNG.nextFloat() - 0.5f) * 1.85f;
+            score += (RNG.nextFloat() - 0.5f) * 1.10f;
 
             ActionCandidate cand = new ActionCandidate(ActionKind.PLACE, worldPos, expected,
                     support.clickedPos(), support.face(), support.hitVec(),
@@ -3385,10 +3449,12 @@ public final class HumanPlacer {
 
         BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
         unwalkableUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
-        Set<BlockPos> failedSpots = new HashSet<>();
-        int aStarBudget = 6;
-        int longRangeBudget = 2;
-        int checks = Math.min(40, targets.size());
+
+        record WalkChoice(BlockPos spot, BlockPos targetPos, double comboScore, boolean far) {}
+        List<WalkChoice> rankedChoices = new ArrayList<>();
+        Set<BlockPos> seenSpots = new HashSet<>();
+        int checks = Math.min(20, targets.size());
+        int clusterSample = Math.min(18, targets.size());
 
         for (int i = 0; i < checks; i++) {
             if (System.nanoTime() > deadline) break;
@@ -3398,45 +3464,67 @@ public final class HumanPlacer {
             for (int v = 0; v < vantages.size(); v++) {
                 if (System.nanoTime() > deadline) break;
                 BlockPos spot = vantages.get(v);
-                if (spot.equals(feetNow) || isBadVantage(spot) || isUnwalkableSpot(spot) || failedSpots.contains(spot)) continue;
+                if (spot.equals(feetNow) || isBadVantage(spot) || isUnwalkableSpot(spot) || !seenSpots.add(spot)) continue;
                 if (spot.equals(justArrivedSpot) && localTick < justArrivedSpotUntilTick) continue;
+                if (playerReachable != null && !playerReachable.contains(spot) && reachableComplete) continue;
 
+                // Score standing spots by how many upcoming blocks (3+ lookahead) are reachable from that single vantage
+                double sx = spot.getX() + 0.5;
+                double sy = spot.getY() + 1.62;
+                double sz = spot.getZ() + 0.5;
+                int coveredCount = 0;
+                double reachSqMax = (BUILD_REACH - 0.15) * (BUILD_REACH - 0.15);
+                for (int k = 0; k < clusterSample; k++) {
+                    BlockPos kp = targets.get(k).pos();
+                    double dx = (kp.getX() + 0.5) - sx;
+                    double dy = (kp.getY() + 0.5) - sy;
+                    double dz = (kp.getZ() + 0.5) - sz;
+                    if (dx * dx + dy * dy + dz * dz <= reachSqMax) {
+                        coveredCount++;
+                    }
+                }
+                double walkDist = Math.sqrt(feetNow.distSqr(spot));
+                double comboScore = t.score() + walkDist * 0.45 - Math.min(6, coveredCount) * 2.15 + v * 0.45;
                 boolean far = feetNow.distSqr(spot) > HumanNavigator.MAX_ASTAR_RANGE * HumanNavigator.MAX_ASTAR_RANGE;
-                if (playerReachable != null) {
-                    if (playerReachable.contains(spot)) {
-                        if (HumanNavigator.navigateTo(level, player, spot)) {
-                            walkingForTarget = t.pos();
-                            walkingToSpot = spot;
-                            statusText = "WALKING";
-                            return true;
-                        }
-                        failedSpots.add(spot);
-                        unwalkableUntilTick.put(spot, localTick + 80);
-                        continue;
-                    }
-                    if (reachableComplete) {
-                        failedSpots.add(spot);
-                        continue;
-                    }
-                }
+                rankedChoices.add(new WalkChoice(spot, t.pos(), comboScore, far));
+            }
+        }
 
-                if (far) {
-                    if (longRangeBudget <= 0) continue;
-                    longRangeBudget--;
-                } else {
-                    if (aStarBudget <= 0) continue;
-                    aStarBudget--;
-                }
+        rankedChoices.sort(Comparator.comparingDouble(WalkChoice::comboScore));
+        int aStarBudget = 6;
+        int longRangeBudget = 2;
 
+        for (int i = 0; i < rankedChoices.size(); i++) {
+            if (System.nanoTime() > deadline) break;
+            WalkChoice choice = rankedChoices.get(i);
+            BlockPos spot = choice.spot();
+
+            if (playerReachable != null && playerReachable.contains(spot)) {
                 if (HumanNavigator.navigateTo(level, player, spot)) {
-                    walkingForTarget = t.pos();
+                    walkingForTarget = choice.targetPos();
                     walkingToSpot = spot;
                     statusText = "WALKING";
                     return true;
                 }
-                failedSpots.add(spot);
                 unwalkableUntilTick.put(spot, localTick + 80);
+                continue;
             }
+
+            if (choice.far()) {
+                if (longRangeBudget <= 0) continue;
+                longRangeBudget--;
+            } else {
+                if (aStarBudget <= 0) continue;
+                aStarBudget--;
+            }
+
+            if (HumanNavigator.navigateTo(level, player, spot)) {
+                walkingForTarget = choice.targetPos();
+                walkingToSpot = spot;
+                statusText = "WALKING";
+                return true;
+            }
+            unwalkableUntilTick.put(spot, localTick + 80);
         }
         return false;
     }

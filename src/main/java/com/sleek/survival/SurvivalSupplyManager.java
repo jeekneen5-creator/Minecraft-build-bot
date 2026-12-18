@@ -1800,12 +1800,13 @@ public final class SurvivalSupplyManager {
         }
 
         int freeSlots = countEmptyBagSlots(inv);
-        Map<Item, Integer> needed = buildShoppingList(player, freeSlots > 5);
+        Map<Item, Integer> needed = buildShoppingList(player, freeSlots >= 1);
         boolean wantsFood = needsFoodRestock(player);
 
         if (!needed.isEmpty() || wantsFood) {
             Set<Item> immediateDry = BlueprintManager.getImmediateLayerDryItems(player, level);
             Set<Item> activeLayer = BlueprintManager.getActiveLayerItems(player, level);
+            Set<Item> lookahead = BlueprintManager.getUpcomingLookaheadItems(player, level, 8);
             boolean hasAnyFoodInInv = hasAnySafeFoodInInventory(inv);
             int scaffHave = countItemInInventory(inv, Items.SCAFFOLDING);
 
@@ -1835,15 +1836,16 @@ public final class SurvivalSupplyManager {
                 boolean missingType = takeForBuild && !hasItemInInventory(inv, stackItem);
                 boolean waterNeededForActive = activeLayer.contains(Items.WATER_BUCKET)
                         && (stackItem == Items.WATER_BUCKET || stackItem == Items.BUCKET);
+                boolean inLookahead = takeForBuild && lookahead.contains(stackItem);
                 boolean immediate = takeForBuild && (immediateDry.contains(stackItem) || waterNeededForActive);
                 boolean onActiveLayer = takeForBuild && (activeLayer.contains(stackItem)
                         || (stackItem == Items.SCAFFOLDING && scaffHave < 32));
 
                 int prio;
-                if (missingType && immediate) prio = 0;
+                if (missingType && (immediate || inLookahead)) prio = 0;
                 else if (missingType && onActiveLayer) prio = 1;
                 else if (missingType || (takeForFood && !hasAnyFoodInInv)) prio = 2;
-                else if (immediate || onActiveLayer) prio = 3;
+                else if (immediate || onActiveLayer || inLookahead) prio = 3;
                 else prio = 4;
 
                 if (canFitItem(inv, stack, freeSlots)) {
@@ -1964,9 +1966,9 @@ public final class SurvivalSupplyManager {
             return;
         }
 
-        Map<Item, Integer> stillNeeded = buildShoppingList(player, false);
-        boolean stillWantsFood = needsFoodRestock(player);
         Inventory inv = player.getInventory();
+        Map<Item, Integer> stillNeeded = buildShoppingList(player, countEmptyBagSlots(inv) >= 2);
+        boolean stillWantsFood = needsFoodRestock(player);
         if ((!stillNeeded.isEmpty() || stillWantsFood)
                 && (countEmptyBagSlots(inv) >= 1
                 || canTopUpAnyItem(inv, stillNeeded, stillWantsFood)
@@ -2397,13 +2399,23 @@ public final class SurvivalSupplyManager {
         boolean creative = player.hasInfiniteMaterials();
         List<MaterialTracker.MaterialEntry> liveMaterials = MaterialTracker.computeLiveMaterials();
 
+        int freeSlots = countEmptyBagSlots(inv);
+        Set<Item> activeLayerItems = level != null ? BlueprintManager.getActiveLayerItems(player, level) : Set.of();
+        Set<Item> lookaheadItems = level != null ? BlueprintManager.getUpcomingLookaheadItems(player, level, 8) : Set.of();
+
         int missingDistinctTypes = 0;
+        int missingUrgentTypes = 0;
         for (MaterialTracker.MaterialEntry entry : liveMaterials) {
             if (entry.remainingToPlace() <= 0) continue;
             if (depositedItemsThisTrip.contains(entry.item())) continue;
             int rawHave = owned.getOrDefault(entry.item(), 0);
             int have = (entry.item() == Items.WATER_BUCKET) ? Math.max(0, rawHave - clutchBuffer) : rawHave;
-            if (have == 0) missingDistinctTypes++;
+            if (have == 0) {
+                missingDistinctTypes++;
+                if (activeLayerItems.contains(entry.item()) || lookaheadItems.contains(entry.item())) {
+                    missingUrgentTypes++;
+                }
+            }
         }
 
         boolean canRefillWaterLocally = !creative
@@ -2425,12 +2437,26 @@ public final class SurvivalSupplyManager {
             int maxStack = Math.max(1, entry.iconStack().getMaxStackSize());
             int minComfortable = Math.max(1, Math.round(maxStack * SleekConfig.get().restockThreshold));
 
-            // Preserve empty slots for missing block types before bulk-pulling extra stacks or unstackable buckets
+            // Slot-aware batch targeting: grab multiple unstackables (e.g., Shulker Boxes) per trip
+            // while reserving empty slots for urgent active-layer / lookahead materials.
             int desiredTarget;
             if (creative) {
                 desiredTarget = 1;
-            } else if (bulkWhileOpen && maxStack == 1) {
-                desiredTarget = Math.min(entry.remainingToPlace(), missingDistinctTypes > 1 ? 1 : 3);
+            } else if (maxStack == 1) {
+                if (entry.item() == Items.WATER_BUCKET) {
+                    desiredTarget = Math.min(entry.remainingToPlace(), bulkWhileOpen ? 3 : 2);
+                } else {
+                    int otherUrgent = Math.max(0, missingUrgentTypes - (have == 0 ? 1 : 0));
+                    int otherMissing = Math.max(0, missingDistinctTypes - (have == 0 ? 1 : 0));
+                    int reservedSlots = otherUrgent + (freeSlots > 4 ? Math.min(2, Math.max(0, otherMissing - otherUrgent)) : 0);
+                    int usableSlots = Math.max(1, have + Math.max(0, freeSlots - reservedSlots));
+                    if (entry.item() == Items.LAVA_BUCKET) {
+                        desiredTarget = Math.min(entry.remainingToPlace(), Math.min(bulkWhileOpen ? 6 : 4, usableSlots));
+                    } else {
+                        int batchCap = bulkWhileOpen ? 10 : 6;
+                        desiredTarget = Math.min(entry.remainingToPlace(), Math.min(batchCap, usableSlots));
+                    }
+                }
             } else if (bulkWhileOpen) {
                 desiredTarget = Math.min(entry.remainingToPlace(), maxStack * 3);
             } else {

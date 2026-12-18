@@ -524,7 +524,7 @@ public final class HumanNavigator {
                 } else if (yChange || exposedHere) {
                     advRadius = 0.34;
                 } else if (isCorner) {
-                    advRadius = 0.44;
+                    advRadius = 0.62;
                 }
             }
 
@@ -547,7 +547,7 @@ public final class HumanNavigator {
                     && !isExposedOrTightTile(level, wp) && !isExposedOrTightTile(level, nxt)
                     && !isNearLedgeOrLava(level, wp) && !isNearLedgeOrLava(level, nxt)
                     && Math.abs(getSurfaceY(level, nxt) - wpSurfaceY) <= 0.30
-                    && dHoriz < 1.65) {
+                    && dHoriz < 1.85) {
                 double nxtOx = (pathIndex + 1) < wpOffsetX.length ? wpOffsetX[pathIndex + 1] : 0.0;
                 double nxtOz = (pathIndex + 1) < wpOffsetZ.length ? wpOffsetZ[pathIndex + 1] : 0.0;
                 double sx = (nxt.getX() + 0.5 + nxtOx) - targetX;
@@ -560,7 +560,7 @@ public final class HumanNavigator {
                     double pz = player.getZ() - targetZ;
                     double along = px * ux + pz * uz;
                     double lateral = Math.abs(px * uz - pz * ux);
-                    if (along > 0.12 && lateral < 0.68) {
+                    if (along > 0.06 && lateral < 0.78) {
                         passedSegment = true;
                     }
                 }
@@ -671,34 +671,65 @@ public final class HumanNavigator {
                 || isNearLedgeOrLava(level, currentWp)
                 || (nextWpOrNull != null && isNearLedgeOrLava(level, nextWpOrNull))));
 
-        if (!isGapJump && !nearLedgeOrLavaNow && nextWpOrNull != null && horizToWp < 1.85 && horizToWp > 0.05) {
-            boolean nextIsGap = (pathIndex + 1) < wpGapLanding.length && wpGapLanding[pathIndex + 1];
-            boolean nextSameLevel = nextWpOrNull.getY() == currentWp.getY()
-                    && !isClimbableSpot(level, currentWp)
-                    && !isWaterFluid(level, currentWp)
-                    && !isClosedDoorOrGate(level, currentWp)
-                    && !isExposedOrTightTile(level, currentWp)
-                    && !isExposedOrTightTile(level, nextWpOrNull);
-            if (!nextIsGap && nextSameLevel) {
-                double nxtOffX = (pathIndex + 1) < wpOffsetX.length ? wpOffsetX[pathIndex + 1] : 0.0;
-                double nxtOffZ = (pathIndex + 1) < wpOffsetZ.length ? wpOffsetZ[pathIndex + 1] : 0.0;
-                double nx = nextWpOrNull.getX() + 0.5 + nxtOffX;
-                double nz = nextWpOrNull.getZ() + 0.5 + nxtOffZ;
-                float a1 = (float) Math.toDegrees(Math.atan2(rawMoveDz, rawMoveDx));
-                float a2 = (float) Math.toDegrees(Math.atan2(nz - curTargetZ, nx - curTargetX));
-                float bendAngle = Math.abs(Mth.wrapDegrees(a2 - a1));
-                if (bendAngle < 78.0f) {
-                    // Authentic human "look-before-turn": head anticipates upcoming corner up to ~1.85b early
-                    double lookBlend = Mth.clamp((1.85 - horizToWp) / 1.35, 0.0, 0.62);
-                    lookTargetX = Mth.lerp(lookBlend, curTargetX, nx);
-                    lookTargetZ = Mth.lerp(lookBlend, curTargetZ, nz);
-                    // Feet begin smooth gentle arc only inside 0.95b on moderate bends
-                    if (horizToWp < 0.95 && bendAngle < 58.0f) {
-                        double moveBlend = Mth.clamp((0.95 - horizToWp) / 0.55, 0.0, 0.55) * 0.55;
-                        moveTargetX = Mth.lerp(moveBlend, curTargetX, nx);
-                        moveTargetZ = Mth.lerp(moveBlend, curTargetZ, nz);
-                    }
+        if (!isGapJump && !nearLedgeOrLavaNow && nextWpOrNull != null && horizToWp > 0.05) {
+            // Multi-waypoint corridor lookahead (up to ~3.8b ahead): gaze glides naturally down paths & arcs
+            double prevWpX = curTargetX;
+            double prevWpZ = curTargetZ;
+            BlockPos prevWpPos = currentWp;
+            double horizonX = curTargetX;
+            double horizonZ = curTargetZ;
+            float baseDir = (float) Math.toDegrees(Math.atan2(rawMoveDz, rawMoveDx));
+            double cumDist = horizToWp;
+            int maxAhead = Math.min(path.size() - 1, pathIndex + 4);
+            boolean firstAheadValid = false;
+            double firstAheadX = curTargetX;
+            double firstAheadZ = curTargetZ;
+            float firstBendAngle = 999.0f;
+
+            for (int idx = pathIndex + 1; idx <= maxAhead; idx++) {
+                BlockPos aheadWp = path.get(idx);
+                boolean aheadGap = idx < wpGapLanding.length && wpGapLanding[idx];
+                if (aheadGap || aheadWp.getY() != prevWpPos.getY()
+                        || isClimbableSpot(level, prevWpPos) || isClimbableSpot(level, aheadWp)
+                        || isWaterFluid(level, prevWpPos) || isWaterFluid(level, aheadWp)
+                        || isClosedDoorOrGate(level, prevWpPos) || isClosedDoorOrGate(level, aheadWp)
+                        || isExposedOrTightTile(level, prevWpPos) || isExposedOrTightTile(level, aheadWp)
+                        || isNearLedgeOrLava(level, aheadWp)) {
+                    break;
                 }
+                double aOffX = idx < wpOffsetX.length ? wpOffsetX[idx] : 0.0;
+                double aOffZ = idx < wpOffsetZ.length ? wpOffsetZ[idx] : 0.0;
+                double ax = aheadWp.getX() + 0.5 + aOffX;
+                double az = aheadWp.getZ() + 0.5 + aOffZ;
+                double seg = Math.hypot(ax - prevWpX, az - prevWpZ);
+                cumDist += seg;
+                if (cumDist > 4.2 && idx > pathIndex + 1) break;
+
+                float segDir = (float) Math.toDegrees(Math.atan2(az - prevWpZ, ax - prevWpX));
+                float bend = Math.abs(Mth.wrapDegrees(segDir - baseDir));
+                if (idx == pathIndex + 1) {
+                    firstAheadX = ax;
+                    firstAheadZ = az;
+                    firstBendAngle = bend;
+                    firstAheadValid = bend < 78.0f;
+                }
+                if (bend >= 78.0f) break;
+                horizonX = ax;
+                horizonZ = az;
+                prevWpX = ax;
+                prevWpZ = az;
+                prevWpPos = aheadWp;
+            }
+
+            if (horizonX != curTargetX || horizonZ != curTargetZ) {
+                double lookBlend = Mth.clamp((3.4 - horizToWp) / 2.6, 0.22, 0.72);
+                lookTargetX = Mth.lerp(lookBlend, curTargetX, horizonX);
+                lookTargetZ = Mth.lerp(lookBlend, curTargetZ, horizonZ);
+            }
+            if (firstAheadValid && horizToWp < 1.15 && firstBendAngle < 62.0f) {
+                double moveBlend = Mth.clamp((1.15 - horizToWp) / 0.65, 0.0, 0.58) * 0.58;
+                moveTargetX = Mth.lerp(moveBlend, curTargetX, firstAheadX);
+                moveTargetZ = Mth.lerp(moveBlend, curTargetZ, firstAheadZ);
             }
         }
 
@@ -772,19 +803,19 @@ public final class HumanNavigator {
                     || Math.abs(desiredPitch - player.getXRot()) > 9.0f
                     || --walkSteerCoastTicks <= 0);
             if (needsSteer) {
-                if (Math.abs(yawDiff) <= walkSteerDeadband * 0.55f) {
-                    walkSteerDeadband = 2.4f + RNG.nextFloat() * 3.2f;
-                    // Longer Pos-only coast windows on flat straightaways match vanilla mouse stillness
+                if (Math.abs(yawDiff) <= walkSteerDeadband * 0.60f) {
+                    walkSteerDeadband = 1.3f + RNG.nextFloat() * 1.6f;
+                    // Smooth fluid tracking with brief natural micro-coasts on straightaways
                     walkSteerCoastTicks = nearLedgeOrLavaNow
-                            ? HumanRhythmEngine.exGaussianTicks(3.0, 0.9, 1.2, 2, 7)
-                            : HumanRhythmEngine.exGaussianTicks(9.5, 2.8, 4.2, 5, 24);
+                            ? HumanRhythmEngine.exGaussianTicks(2.2, 0.6, 0.8, 2, 5)
+                            : HumanRhythmEngine.exGaussianTicks(3.8, 1.0, 1.4, 2, 7);
                 }
                 float smooth = SleekConfig.get().aimSmoothness;
-                boolean sharpTurn = Math.abs(yawDiff) > 34.0f;
                 float paceInv = (float) (1.0 / Mth.clamp(HumanRhythmEngine.getPaceMultiplier(), 0.82, 1.25));
-                float maxTurn = (sharpTurn ? (12.0f + (1.0f - smooth) * 6.5f) : (7.2f + (1.0f - smooth) * 5.2f))
-                        * (0.85f + RNG.nextFloat() * 0.30f) * paceInv;
-                HumanLookController.steerSmooth(player, lookYaw, desiredPitch, maxTurn, 3.8f);
+                float angleFactor = Mth.clamp(3.2f + Math.abs(yawDiff) * 0.28f, 3.6f, 18.5f);
+                float maxTurn = angleFactor * (1.12f - smooth * 0.34f)
+                        * (0.88f + RNG.nextFloat() * 0.24f) * paceInv;
+                HumanLookController.steerSmooth(player, lookYaw, desiredPitch, maxTurn, 3.6f);
                 yawDiff = Mth.wrapDegrees(lookYaw - player.getYRot());
             }
         }
@@ -804,25 +835,24 @@ public final class HumanNavigator {
                 pressA = prevPressA ? (strafeComp > 0.26) : (strafeComp > 0.44);
                 pressD = prevPressD ? (strafeComp < -0.26) : (strafeComp < -0.44);
             } else if ((nearLedgeOrLavaNow && horizToWp > 0.45 && Math.abs(relAngle) > 42.0f)
-                    || (isGapJump && Math.abs(relAngle) > 22.0f)
-                    || (horizToWp > 1.30 && Math.abs(relAngle) > 82.0f)) {
-                // Pause briefly to face the waypoint squarely on narrow ledges, sharp turns, and gap takeoffs
+                    || (isGapJump && Math.abs(relAngle) > 22.0f)) {
+                // Pause briefly ONLY on exposed narrow ledges, lava edges, or gap takeoffs
                 pressW = false;
                 pressS = false;
                 pressA = false;
                 pressD = false;
-            } else if (!nearLedgeOrLavaNow && horizToWp <= 1.30 && Math.abs(relAngle) > 128.0f) {
+            } else if (!nearLedgeOrLavaNow && horizToWp <= 1.30 && Math.abs(relAngle) > 132.0f) {
                 pressS = true;
             } else {
-                // Hold clean W while mouse-steering on walks/diagonals; only engage A/D strafe for close alignment or tight turns
-                pressW = prevPressW ? (Math.abs(relAngle) < 62.0f) : (Math.abs(relAngle) < 52.0f);
-                boolean allowStrafe = horizToWp <= 1.25 || !pressW;
+                // Continuous corner flow: blend W + A/D strafe instead of halting dead on safe turns
+                pressW = prevPressW ? (Math.abs(relAngle) < 84.0f) : (Math.abs(relAngle) < 72.0f);
+                boolean allowStrafe = horizToWp <= 1.35 || Math.abs(relAngle) > 34.0f || !pressW;
                 pressA = allowStrafe && (prevPressA
-                        ? (relAngle < -20.0f && relAngle > -130.0f)
-                        : (relAngle < -36.0f && relAngle > -128.0f));
+                        ? (relAngle < -18.0f && relAngle > -135.0f)
+                        : (relAngle < -32.0f && relAngle > -132.0f));
                 pressD = allowStrafe && (prevPressD
-                        ? (relAngle > 20.0f && relAngle < 130.0f)
-                        : (relAngle > 36.0f && relAngle < 128.0f));
+                        ? (relAngle > 18.0f && relAngle < 135.0f)
+                        : (relAngle > 32.0f && relAngle < 132.0f));
                 // Clean natural stop-coasting on final ~0.55b of a dry walk so we don't overshoot & backstep
                 if (nextWpOrNull == null && player.onGround() && horizToWp < 0.58) {
                     double speedSq = player.getDeltaMovement().x * player.getDeltaMovement().x
@@ -1704,7 +1734,7 @@ public final class HumanNavigator {
             double sz = az + dz * t;
             for (int ox = -1; ox <= 1; ox += 2) {
                 for (int oz = -1; oz <= 1; oz += 2) {
-                    BlockPos cell = new BlockPos(Mth.floor(sx + ox * 0.48), baseY, Mth.floor(sz + oz * 0.48));
+                    BlockPos cell = new BlockPos(Mth.floor(sx + ox * 0.34), baseY, Mth.floor(sz + oz * 0.34));
                     if (!isSmoothableFlatTile(level, cell)
                             || Math.abs(getSurfaceY(level, cell) - y0) > 0.08) {
                         return false;

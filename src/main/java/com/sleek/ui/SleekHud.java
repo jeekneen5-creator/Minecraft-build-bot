@@ -13,12 +13,11 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.core.BlockPos;
-import net.minecraft.util.Mth;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.phys.Vec3;
 
 import java.util.Comparator;
 import java.util.List;
@@ -34,20 +33,18 @@ public final class SleekHud {
     private static int displayAccentColor = SleekTheme.ACCENT_CYAN;
     private static int displayChameleonColor = SleekTheme.ACCENT_INDIGO;
 
-    // Visor inertia parallax state
-    private static float prevPlayerYaw = Float.NaN;
-    private static float prevPlayerPitch = Float.NaN;
-    private static float visorOffsetX = 0f;
-    private static float visorOffsetY = 0f;
-
     // Mechanical rolling odometer readouts
     private static final SleekTheme.OdometerText mainLayerOdometer = new SleekTheme.OdometerText();
     private static final SleekTheme.OdometerText mainPctOdometer = new SleekTheme.OdometerText();
     private static final SleekTheme.OdometerText reqChipOdometer = new SleekTheme.OdometerText();
     private static final SleekTheme.OdometerText reqCountOdometer = new SleekTheme.OdometerText();
 
-    // 3D hologram crystal card fade
-    private static float holoFadeAlpha = 0f;
+    // Next Block Target pill state
+    private static float nextBlockFadeAlpha = 0f;
+    private static float nextBlockDisplayW = 0f;
+    private static int nextBlockDisplayAccent = SleekTheme.ACCENT_CYAN;
+    private static HumanPlacer.NextBlockDisplay lastNextBlock = null;
+    private static float nextBlockHoldTimer = 0f;
 
     // On-screen Block List Requirements tracker state
     private static Blueprint reqLastBlueprint = null;
@@ -68,20 +65,19 @@ public final class SleekHud {
 
     public static void resetAnimation() {
         fadeAlpha = 0f;
-        holoFadeAlpha = 0f;
+        nextBlockFadeAlpha = 0f;
+        nextBlockDisplayW = 0f;
+        nextBlockDisplayAccent = SleekTheme.ACCENT_CYAN;
+        lastNextBlock = null;
+        nextBlockHoldTimer = 0f;
         displayBoxW = 0f;
         displayBoxH = 0f;
         displayProgress = 0f;
         barReveal = 0f;
-        prevPlayerYaw = Float.NaN;
-        prevPlayerPitch = Float.NaN;
-        visorOffsetX = 0f;
-        visorOffsetY = 0f;
         displayAccentColor = SleekTheme.ACCENT_CYAN;
         displayChameleonColor = SleekTheme.ACCENT_INDIGO;
         mainLayerOdometer.reset();
         mainPctOdometer.reset();
-        SleekHologramCard.reset();
         resetRequirementTracker();
         lastFrameNanos = System.nanoTime();
     }
@@ -109,24 +105,20 @@ public final class SleekHud {
         SleekConfig cfg = SleekConfig.get();
         boolean showMain = cfg.showHud;
         boolean hasBp = BlueprintManager.hasPlacement();
-        boolean showHolo = cfg.showHud && cfg.showHologramHud && hasBp;
+        boolean showNext = cfg.showHud && cfg.showNextBlockHud && (hasBp || AutoDigController.isSessionActive());
         boolean showReq = cfg.showBlockRequirementsHud && hasBp;
 
-        if (mc.player == null || mc.gui.hud.isHidden() || (!showMain && !showReq && !showHolo)) {
+        if (mc.player == null || mc.gui.hud.isHidden() || (!showMain && !showReq && !showNext)) {
             fadeAlpha = 0f;
-            holoFadeAlpha = 0f;
+            nextBlockFadeAlpha = 0f;
             reqFadeAlpha = 0f;
-            prevPlayerYaw = Float.NaN;
-            prevPlayerPitch = Float.NaN;
             lastFrameNanos = System.nanoTime();
             return;
         }
         if (mc.gui.screen() instanceof SleekDashboardScreen || mc.gui.screen() instanceof SleekIntroScreen) {
             fadeAlpha = 0f;
-            holoFadeAlpha = 0f;
+            nextBlockFadeAlpha = 0f;
             reqFadeAlpha = 0f;
-            prevPlayerYaw = Float.NaN;
-            prevPlayerPitch = Float.NaN;
             lastFrameNanos = System.nanoTime();
             return;
         }
@@ -136,10 +128,9 @@ public final class SleekHud {
         lastFrameNanos = now;
         animTime += dt;
 
-        // Visor Inertia: subtle spring-damped HUD parallax responding to turn rate & vertical motion
-        updateVisorInertia(mc, dt);
-        int baseX = 10 + Math.round(visorOffsetX);
-        int baseY = 10 + Math.round(visorOffsetY);
+        // Rock-solid fixed origin (no head-shake parallax / rattle)
+        int baseX = 10;
+        int baseY = 10;
 
         Font font = mc.font;
         int nextTopY = baseY;
@@ -149,27 +140,36 @@ public final class SleekHud {
             float easedAlpha = SleekTheme.easeOutCubic(fadeAlpha);
             if (easedAlpha > 0.01f) {
                 int mainH = renderMainStatusPill(graphics, mc, font, hasBp, baseX, baseY, dt, easedAlpha);
-                nextTopY = baseY + mainH + 7;
+                nextTopY = baseY + mainH + 6;
             }
         } else {
             fadeAlpha = 0f;
         }
 
-        if (showHolo) {
-            holoFadeAlpha = SleekTheme.approach(holoFadeAlpha, 1f, 8.5f, dt);
-            float holoAlpha = SleekTheme.easeOutCubic(holoFadeAlpha);
-            if (holoAlpha > 0.01f && graphics.guiHeight() >= nextTopY + 120) {
-                int slideHoloX = baseX + Math.round((1f - SleekTheme.easeOutQuint(holoFadeAlpha)) * -8f);
-                int holoH = SleekHologramCard.render(graphics, mc, font, slideHoloX, nextTopY,
-                        displayAccentColor, displayChameleonColor,
-                        visorOffsetX * 0.35f, visorOffsetY * 0.35f,
-                        animTime, dt, holoAlpha);
-                if (holoH > 0) {
-                    nextTopY += holoH + 7;
+        if (showNext) {
+            HumanPlacer.NextBlockDisplay liveNext = HumanPlacer.getNextBlockTargetDisplay();
+            if (liveNext != null) {
+                lastNextBlock = liveNext;
+                nextBlockHoldTimer = 0.55f;
+            } else if (nextBlockHoldTimer > 0f) {
+                nextBlockHoldTimer = Math.max(0f, nextBlockHoldTimer - dt);
+                if (nextBlockHoldTimer <= 0f) {
+                    lastNextBlock = null;
+                }
+            }
+            boolean visibleTarget = lastNextBlock != null;
+            nextBlockFadeAlpha = SleekTheme.approach(nextBlockFadeAlpha, visibleTarget ? 1f : 0f, 10f, dt);
+            float nextAlpha = SleekTheme.easeOutCubic(nextBlockFadeAlpha);
+            if (nextAlpha > 0.01f && lastNextBlock != null) {
+                int nextH = renderNextBlockPill(graphics, mc, font, lastNextBlock, baseX, nextTopY, dt, nextAlpha);
+                if (nextH > 0) {
+                    nextTopY += nextH + 6;
                 }
             }
         } else {
-            holoFadeAlpha = 0f;
+            nextBlockFadeAlpha = 0f;
+            lastNextBlock = null;
+            nextBlockHoldTimer = 0f;
         }
 
         if (showReq) {
@@ -183,30 +183,84 @@ public final class SleekHud {
         }
     }
 
-    private static void updateVisorInertia(Minecraft mc, float dt) {
-        if (mc.player == null) return;
-        float yaw = mc.player.getYRot();
-        float pitch = mc.player.getXRot();
-        float targetX = 0f;
-        float targetY = 0f;
+    private static int renderNextBlockPill(GuiGraphicsExtractor graphics, Minecraft mc, Font font,
+                                           HumanPlacer.NextBlockDisplay target, int baseX, int topY,
+                                           float dt, float alpha) {
+        BlockState state = target.state();
+        if (state == null || state.isAir()) return 0;
 
-        if (!Float.isNaN(prevPlayerYaw)) {
-            float dyaw = Mth.wrapDegrees(yaw - prevPlayerYaw);
-            float dpitch = pitch - prevPlayerPitch;
-            float invDt = Math.min(80f, 1f / Math.max(0.004f, dt));
-            float yawRate = dyaw * invDt;
-            float pitchRate = dpitch * invDt;
-            targetX = Mth.clamp(-yawRate * 0.018f, -4.0f, 4.0f);
-            targetY = Mth.clamp(-pitchRate * 0.016f, -3.0f, 3.0f);
+        ItemStack iconStack;
+        String blockName;
+        if (state.is(Blocks.WATER)) {
+            iconStack = new ItemStack(Items.WATER_BUCKET);
+            blockName = "Water Source";
+        } else if (state.is(Blocks.LAVA)) {
+            iconStack = new ItemStack(Items.LAVA_BUCKET);
+            blockName = "Lava Source";
+        } else {
+            Item asItem = state.getBlock().asItem();
+            iconStack = asItem != Items.AIR ? new ItemStack(asItem) : ItemStack.EMPTY;
+            blockName = state.getBlock().getName().getString();
         }
-        prevPlayerYaw = yaw;
-        prevPlayerPitch = pitch;
 
-        Vec3 vel = mc.player.getDeltaMovement();
-        targetY = Mth.clamp(targetY + (float) Mth.clamp(-vel.y * 4.5, -2.2, 2.2), -4.0f, 4.0f);
+        int blockTint = mc.level != null
+                ? SleekTheme.deriveChameleonAccent(state, mc.level, target.pos(), displayAccentColor)
+                : displayAccentColor;
+        int targetAccent = "MINING".equals(target.mode())
+                ? SleekTheme.STATUS_AMBER
+                : (SleekConfig.get().chameleonHud ? blockTint : SleekTheme.ACCENT_CYAN);
+        float colorFactor = 1f - (float) Math.exp(-10f * dt);
+        nextBlockDisplayAccent = SleekTheme.lerpColor(nextBlockDisplayAccent, targetAccent, colorFactor);
 
-        visorOffsetX = SleekTheme.approach(visorOffsetX, targetX, 11f, dt);
-        visorOffsetY = SleekTheme.approach(visorOffsetY, targetY, 11f, dt);
+        String tagLabel = "NEXT";
+        String trimmedName = SleekTheme.trimText(font, blockName, 128);
+        String coordText = target.pos() != null
+                ? (target.pos().getX() + "," + target.pos().getY() + "," + target.pos().getZ())
+                : "";
+        int tagW = font.width(tagLabel);
+        int nameW = font.width(trimmedName);
+        int coordW = coordText.isEmpty() ? 0 : font.width(coordText) + 8;
+
+        int iconSpace = iconStack.isEmpty() ? 0 : 18;
+        float targetW = Math.max(152f, Math.min(278f, 18 + tagW + 8 + iconSpace + nameW + 10 + coordW + 10));
+        int boxH = 24;
+        if (nextBlockDisplayW <= 1f) {
+            nextBlockDisplayW = targetW;
+        } else {
+            nextBlockDisplayW = SleekTheme.approach(nextBlockDisplayW, targetW, 14f, dt);
+        }
+        int boxW = Math.round(nextBlockDisplayW);
+        int x = baseX + Math.round((1f - SleekTheme.easeOutQuint(nextBlockFadeAlpha)) * -8f);
+        int y = topY;
+
+        drawRequirementShell(graphics, x, y, boxW, boxH, nextBlockDisplayAccent, alpha);
+        graphics.enableScissor(x + 4, y + 1, x + boxW - 3, y + boxH - 1);
+
+        SleekTheme.drawGlowDot(graphics, x + 10, y + 9, 5, nextBlockDisplayAccent, animTime, alpha);
+        int drawX = x + 19;
+        graphics.text(font, tagLabel, drawX, y + 8, SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
+        drawX += tagW + 5;
+        graphics.fill(drawX, y + 6, drawX + 1, y + 18, SleekTheme.withAlpha(SleekTheme.BORDER_HIGHLIGHT, alpha));
+        drawX += 5;
+
+        if (!iconStack.isEmpty()) {
+            graphics.item(iconStack, drawX, y + 4);
+            drawX += 19;
+        }
+
+        int maxNameAvail = Math.max(40, (x + boxW - coordW - 10) - drawX);
+        String fitName = SleekTheme.trimText(font, trimmedName, maxNameAvail);
+        graphics.text(font, fitName, drawX, y + 8, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
+
+        if (!coordText.isEmpty() && boxW - (drawX - x + font.width(fitName)) >= coordW + 8) {
+            SleekTheme.fillRounded(graphics, x + boxW - coordW - 6, y + 6, coordW, 12, 3,
+                    SleekTheme.withAlpha(SleekTheme.setAlpha(nextBlockDisplayAccent, 36), alpha));
+            graphics.text(font, coordText, x + boxW - coordW - 2, y + 8,
+                    SleekTheme.withAlpha(SleekTheme.TEXT_SECONDARY, alpha * 0.92f), false);
+        }
+
+        graphics.disableScissor();
+        return boxH;
     }
 
     private static int resolveChameleonTarget(Minecraft mc, int fallback) {

@@ -174,6 +174,17 @@ public final class StaffSafetyGuard {
             // Ignore if it's an expected blueprint block (already part of the schematic)
             if (com.sleek.blueprint.BlueprintManager.isOccupiedByBlueprint(pos)) return;
 
+            // Ignore same-block state updates (e.g., chest lid opening/closing, double-chest updates, redstone ticks)
+            // as well as tagged supply chests or containers currently open/accessed during restocking
+            BlockState existing = mc.level.getBlockState(pos);
+            if (existing.getBlock() == newState.getBlock()) return;
+            if (com.sleek.survival.SurvivalSupplyManager.isTaggedChestBlock(mc.level, pos)) return;
+            if (com.sleek.survival.SurvivalSupplyManager.isSupplyContainer(newState)
+                    && (com.sleek.survival.SurvivalSupplyManager.isBusy()
+                    || player.containerMenu != player.inventoryMenu)) {
+                return;
+            }
+
             // Only trigger if the block was placed in front of where the player is looking
             Vec3 look = player.getViewVector(1.0f);
             Vec3 toBlock = center.subtract(eye).normalize();
