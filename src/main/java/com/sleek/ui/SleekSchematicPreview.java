@@ -151,7 +151,7 @@ public final class SleekSchematicPreview {
     }
 
     public static void dragOrbit(float dx, float dy) {
-        targetYawDeg = Mth.wrapDegrees(targetYawDeg + dx * 0.85f);
+        targetYawDeg = Mth.wrapDegrees(targetYawDeg - dx * 0.85f);
         targetPitchDeg = Mth.clamp(targetPitchDeg + dy * 0.72f, -68.0f, 75.0f);
     }
 

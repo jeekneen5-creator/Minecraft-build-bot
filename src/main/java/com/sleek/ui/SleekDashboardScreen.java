@@ -664,15 +664,16 @@ public class SleekDashboardScreen extends Screen {
                     SleekTheme.drawBorder(g, rowX, itemY, rowW, rowH, SleekTheme.withAlpha(border, alpha));
 
                     boolean showFormatBadge = rowW >= 145;
+                    int badgeW = showFormatBadge ? (this.font.width(entry.format()) + 10) : 0;
                     String displayName = SleekTheme.trimText(this.font, entry.name(),
-                            Math.max(40, rowW - (showFormatBadge ? 72 : 18)));
+                            Math.max(40, rowW - (showFormatBadge ? (badgeW + 22) : 18)));
                     g.text(this.font, displayName, rowX + 9, itemY + 6,
                             SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
                     g.text(this.font, entry.formattedSize(), rowX + 9, itemY + 17,
                             SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
 
                     if (showFormatBadge) {
-                        SleekTheme.drawBadge(g, this.font, entry.format(), rowX + rowW - 60, itemY + 8,
+                        SleekTheme.drawBadge(g, this.font, entry.format(), rowX + rowW - badgeW - 7, itemY + 8,
                                 SleekTheme.withAlpha(isSelected ? 0x3838BDF8 : SleekTheme.CONTROL_BG, alpha),
                                 SleekTheme.withAlpha(isSelected ? SleekTheme.ACCENT_CYAN : SleekTheme.TEXT_SECONDARY, alpha));
                     }
