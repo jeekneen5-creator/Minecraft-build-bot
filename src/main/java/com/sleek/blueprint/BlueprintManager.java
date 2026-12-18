@@ -706,7 +706,7 @@ public final class BlueprintManager {
             }
         }
         if (candidates.isEmpty()) {
-            candidates.addAll(placedBlocks);
+            candidates.addAll(cachedWorldBlocks);
         }
 
         final BlockPos anchor = refPos;

@@ -10,7 +10,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
-import net.minecraft.world.level.block.GlassBlock;
 import net.minecraft.world.level.block.IceBlock;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.ShulkerBoxBlock;
@@ -465,7 +464,8 @@ public final class SleekSchematicPreview {
 
     private static boolean isTransparentVisual(BlockState state) {
         var blk = state.getBlock();
-        return blk instanceof GlassBlock
+        return state.is(Blocks.GLASS)
+                || state.is(Blocks.GLASS_PANE)
                 || blk instanceof StainedGlassBlock
                 || blk instanceof StainedGlassPaneBlock
                 || blk instanceof IceBlock
