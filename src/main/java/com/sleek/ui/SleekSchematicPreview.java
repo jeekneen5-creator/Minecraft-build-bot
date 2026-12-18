@@ -8,22 +8,38 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.BarrelBlock;
+import net.minecraft.world.level.block.BasePressurePlateBlock;
+import net.minecraft.world.level.block.BaseTorchBlock;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ButtonBlock;
+import net.minecraft.world.level.block.CarpetBlock;
 import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.ComparatorBlock;
 import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.HopperBlock;
 import net.minecraft.world.level.block.IceBlock;
 import net.minecraft.world.level.block.LeavesBlock;
+import net.minecraft.world.level.block.LeverBlock;
 import net.minecraft.world.level.block.RedstoneWireBlock;
+import net.minecraft.world.level.block.RepeaterBlock;
 import net.minecraft.world.level.block.ShulkerBoxBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.StainedGlassBlock;
 import net.minecraft.world.level.block.StainedGlassPaneBlock;
+import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.piston.PistonBaseBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.AttachFace;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.level.block.state.properties.Half;
+import net.minecraft.world.level.block.state.properties.RedstoneSide;
+import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.level.material.MapColor;
 
 import java.nio.file.Path;
@@ -37,10 +53,11 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * High-FPS 3D schematic previewer using an orthographic software Z-buffer,
- * authentic 16x16 Minecraft block & item textures from the active ResourceManager,
- * 3D schematic entity rendering (item frames, paintings, armor stands, minecarts, boats, mobs),
- * spatial mega-build LOD, translucent glass/water pass, and 2D greedy rectangle coalescing.
+ * High-FPS 3D Minecraft schematic previewer using an orthographic software Z-buffer,
+ * authentic 16x16 ResourceManager block & item textures, accurate sub-block geometry
+ * (slabs, stairs, redstone dust, repeaters, comparators, torches, hoppers, chests,
+ * piston heads, trapdoors, doors, fences, buttons, levers), per-face Minecraft corner
+ * ambient occlusion, 3D schematic entity rendering, and 2D greedy rectangle coalescing.
  */
 public final class SleekSchematicPreview {
 
@@ -50,16 +67,31 @@ public final class SleekSchematicPreview {
     private static final int FACE_Y_NEG = 1 << 3;
     private static final int FACE_Z_POS = 1 << 4;
     private static final int FACE_Z_NEG = 1 << 5;
+    private static final int FACE_ALL   = 0x3F;
 
-    private static final class EntityBox {
+    // 4-bit AO edge masks per face packed into 24 bits:
+    // Bit layout per face (4 bits): bit0 = negU edge, bit1 = posU edge, bit2 = negV edge, bit3 = posV edge
+    private static final int AO_SHIFT_Y_POS = 0;
+    private static final int AO_SHIFT_Y_NEG = 4;
+    private static final int AO_SHIFT_X_POS = 8;
+    private static final int AO_SHIFT_X_NEG = 12;
+    private static final int AO_SHIFT_Z_POS = 16;
+    private static final int AO_SHIFT_Z_NEG = 20;
+
+    private static final class SubBox {
         final float cx, cy, cz;
         final float hx, hy, hz;
         final int colTop, colSide, colFront;
-        final int[] frontTex; // optional 16x16 ARGB texture (e.g., item frame item)
-        final byte facing;    // 0=N,1=S,2=W,3=E,4=U,5=D,-1=any
+        final SleekTextureSampler.BlockTexPack texPack; // optional block texture pack
+        final int[] frontTex;                           // optional single face texture (e.g., item frame item)
+        final byte facing;                              // 0=N,1=S,2=W,3=E,4=U,5=D,-1=default
+        final byte faceMask;
+        final boolean skipOutline;                      // true for thin redstone/torches so outlines never blacken them
 
-        EntityBox(float cx, float cy, float cz, float hx, float hy, float hz,
-                  int colTop, int colSide, int colFront, int[] frontTex, byte facing) {
+        SubBox(float cx, float cy, float cz, float hx, float hy, float hz,
+               int colTop, int colSide, int colFront,
+               SleekTextureSampler.BlockTexPack texPack, int[] frontTex,
+               byte facing, int faceMask, boolean skipOutline) {
             this.cx = cx;
             this.cy = cy;
             this.cz = cz;
@@ -69,8 +101,11 @@ public final class SleekSchematicPreview {
             this.colTop = colTop;
             this.colSide = colSide;
             this.colFront = colFront;
+            this.texPack = texPack;
             this.frontTex = frontTex;
             this.facing = facing;
+            this.faceMask = (byte) faceMask;
+            this.skipOutline = skipOutline;
         }
     }
 
@@ -87,6 +122,7 @@ public final class SleekSchematicPreview {
         final int[] opColYPos, opColYNeg, opColX, opColZ;
         final byte[] opFaceMask;
         final byte[] opFacing;
+        final int[] opAoBits;
         final SleekTextureSampler.BlockTexPack[] opTex;
 
         final int glassCount;
@@ -94,14 +130,14 @@ public final class SleekSchematicPreview {
         final int[] glCol;
         final SleekTextureSampler.BlockTexPack[] glTex;
 
-        final List<EntityBox> entityBoxes;
+        final List<SubBox> subBoxes;
 
         CachedMesh(String name, int width, int height, int length, int totalBlocks, int entityCount, float voxelSize,
                    int opaqueCount, float[] opX, float[] opY, float[] opZ,
                    int[] opColYPos, int[] opColYNeg, int[] opColX, int[] opColZ,
-                   byte[] opFaceMask, byte[] opFacing, SleekTextureSampler.BlockTexPack[] opTex,
+                   byte[] opFaceMask, byte[] opFacing, int[] opAoBits, SleekTextureSampler.BlockTexPack[] opTex,
                    int glassCount, float[] glX, float[] glY, float[] glZ, int[] glCol,
-                   SleekTextureSampler.BlockTexPack[] glTex, List<EntityBox> entityBoxes) {
+                   SleekTextureSampler.BlockTexPack[] glTex, List<SubBox> subBoxes) {
             this.name = name;
             this.width = width;
             this.height = height;
@@ -120,6 +156,7 @@ public final class SleekSchematicPreview {
             this.opColZ = opColZ;
             this.opFaceMask = opFaceMask;
             this.opFacing = opFacing;
+            this.opAoBits = opAoBits;
             this.opTex = opTex;
             this.glassCount = glassCount;
             this.glX = glX;
@@ -127,7 +164,7 @@ public final class SleekSchematicPreview {
             this.glZ = glZ;
             this.glCol = glCol;
             this.glTex = glTex;
-            this.entityBoxes = entityBoxes;
+            this.subBoxes = subBoxes;
         }
     }
 
@@ -315,10 +352,14 @@ public final class SleekSchematicPreview {
                 SleekTheme.withAlpha(0x2238BDF8, alpha));
         g.text(font, dimBadge, x + w - badgeW - 2, y + 8, SleekTheme.withAlpha(SleekTheme.ACCENT_CYAN, alpha), false);
 
-        int vpX = x + 4;
-        int vpY = y + 20;
-        int vpW = Math.max(24, w - 8);
-        int vpH = Math.max(24, h - 44);
+        int vpX = x + 6;
+        int vpY = y + 21;
+        int vpW = Math.max(24, w - 12);
+        int vpH = Math.max(24, h - 49);
+
+        // Soft studio backdrop panel so dark blocks & shadows read cleanly
+        SleekTheme.fillRounded(g, vpX, vpY, vpW, vpH, 4, SleekTheme.withAlpha(0x52111827, alpha));
+        g.fill(vpX + 1, vpY + vpH - 1, vpX + vpW - 1, vpY + vpH, SleekTheme.withAlpha(0x1838BDF8, alpha));
 
         boolean dirty = mesh != lastRenderedMesh
                 || vpW != lastVpW || vpH != lastVpH
@@ -346,14 +387,14 @@ public final class SleekSchematicPreview {
                 : (mesh.totalBlocks + " blk");
         int countW = font.width(countLabel);
         String nameLabel = SleekTheme.trimText(font, mesh.name, Math.max(36, w - countW - 22));
-        g.text(font, nameLabel, x + 8, y + h - 20, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
-        g.text(font, countLabel, x + w - countW - 8, y + h - 20,
+        g.text(font, nameLabel, x + 8, y + h - 22, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
+        g.text(font, countLabel, x + w - countW - 8, y + h - 22,
                 SleekTheme.withAlpha(SleekTheme.TEXT_SECONDARY, alpha), false);
 
         String hintText = SleekTheme.isHovered(mouseX, mouseY, x, y, w, h)
                 ? "Drag to orbit  |  Scroll to zoom"
                 : "Click schematic to preview  |  Drag to orbit";
-        g.text(font, SleekTheme.trimText(font, hintText, w - 16), x + 8, y + h - 10,
+        g.text(font, SleekTheme.trimText(font, hintText, w - 16), x + 8, y + h - 11,
                 SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha * 0.9f), false);
     }
 
@@ -388,7 +429,7 @@ public final class SleekSchematicPreview {
         float vx = 0f,           vy = (float) cosP,           vz = (float) sinP;
         float wx = (float) (-sinY), wy = (float) (-cosY * sinP), wz = (float) (cosY * cosP);
 
-        float scale = (Math.min(vpW - 14, vpH - 12) / Math.max(2.0f, mesh.maxDim * 0.92f)) * zoom;
+        float scale = (Math.min(vpW - 16, vpH - 14) / Math.max(2.2f, mesh.maxDim * 1.06f)) * zoom;
         float halfW = vpW * 0.5f;
         float halfH = vpH * 0.5f;
         float hPx = 0.50f * mesh.voxelSize * scale;
@@ -416,12 +457,11 @@ public final class SleekSchematicPreview {
         float zDzDy = drawZ ?  (szSign * wy) / (szSign * wz) : 0f;
 
         // Precompute unit face corners ordered so UV (0,0)=corner0, (1,0)=corner1, (1,1)=corner2, (0,1)=corner3
-        // with v=0 at TOP (+Y) and v=1 at BOTTOM (-Y) for all vertical faces!
         float[] fxDx = new float[4], fxDy = new float[4];
         float[] fyDx = new float[4], fyDy = new float[4];
         float[] fzDx = new float[4], fzDy = new float[4];
 
-        // X face: c0=(top,-Z), c1=(top,+Z), c2=(bot,+Z), c3=(bot,-Z)
+        // X face: c0=(top,-Z), c1=(top,+Z), c2=(bot,+Z), c3=(bot,-Z)  [U: -Z -> +Z, V: +Y -> -Y]
         int[] xY = {1, 1, -1, -1};
         int[] xZ = {-1, 1, 1, -1};
         for (int c = 0; c < 4; c++) {
@@ -429,7 +469,7 @@ public final class SleekSchematicPreview {
             fxDx[c] = dx * ux + dy * vx + dz * wx;
             fxDy[c] = -(dx * uy + dy * vy + dz * wy);
         }
-        // Y face: c0=(-X,-Z), c1=(+X,-Z), c2=(+X,+Z), c3=(-X,+Z)
+        // Y face: c0=(-X,-Z), c1=(+X,-Z), c2=(+X,+Z), c3=(-X,+Z)      [U: -X -> +X, V: -Z -> +Z]
         int[] yX = {-1, 1, 1, -1};
         int[] yZ = {-1, -1, 1, 1};
         for (int c = 0; c < 4; c++) {
@@ -437,7 +477,7 @@ public final class SleekSchematicPreview {
             fyDx[c] = dx * ux + dy * vx + dz * wx;
             fyDy[c] = -(dx * uy + dy * vy + dz * wy);
         }
-        // Z face: c0=(-X,top), c1=(+X,top), c2=(+X,bot), c3=(-X,bot)
+        // Z face: c0=(-X,top), c1=(+X,top), c2=(+X,bot), c3=(-X,bot)  [U: -X -> +X, V: +Y -> -Y]
         int[] zX = {-1, 1, 1, -1};
         int[] zY = {1, 1, -1, -1};
         for (int c = 0; c < 4; c++) {
@@ -446,7 +486,7 @@ public final class SleekSchematicPreview {
             fzDy[c] = -(dx * uy + dy * vy + dz * wy);
         }
 
-        // Precompute exact 2x2 inverse affine UV partial derivatives per face axis (once per frame!)
+        // Exact 2x2 inverse affine UV partial derivatives per face axis (computed once per frame!)
         float xAx = (fxDx[1] - fxDx[0]) * hPx, xAy = (fxDy[1] - fxDy[0]) * hPx;
         float xBx = (fxDx[3] - fxDx[0]) * hPx, xBy = (fxDy[3] - fxDy[0]) * hPx;
         float xDet = xAx * xBy - xAy * xBx;
@@ -480,17 +520,21 @@ public final class SleekSchematicPreview {
         float yCenterXOff = (sySign * vx) * hPx, yCenterYOff = -(sySign * vy) * hPx;
         float zCenterXOff = (szSign * wx) * hPx, zCenterYOff = -(szSign * wy) * hPx;
 
-        // 1. Opaque voxel pass (textured when voxels are >= 3.8px wide, flat-shaded dots when tiny)
+        // 1. Opaque full-block voxel pass (real 16x16 textures + soft Minecraft corner AO!)
         int nOp = mesh.opaqueCount;
         float[] opX = mesh.opX, opY = mesh.opY, opZ = mesh.opZ;
         int[] opColYPos = mesh.opColYPos, opColYNeg = mesh.opColYNeg, opColX = mesh.opColX, opColZ = mesh.opColZ;
         byte[] opMask = mesh.opFaceMask;
         byte[] opFacing = mesh.opFacing;
+        int[] opAoBits = mesh.opAoBits;
         SleekTextureSampler.BlockTexPack[] opTex = mesh.opTex;
 
         boolean fastDotMode = hPx < 1.35f;
-        boolean useTextures = hPx >= 1.90f && mesh.voxelSize <= 1.01f;
-        float yShade = syPos ? 1.06f : 0.62f;
+        boolean useTextures = hPx >= 1.85f && mesh.voxelSize <= 1.01f;
+        float yShade = syPos ? 1.05f : 0.62f;
+        int aoShiftX = sxPos ? AO_SHIFT_X_POS : AO_SHIFT_X_NEG;
+        int aoShiftY = syPos ? AO_SHIFT_Y_POS : AO_SHIFT_Y_NEG;
+        int aoShiftZ = szPos ? AO_SHIFT_Z_POS : AO_SHIFT_Z_NEG;
 
         for (int i = 0; i < nOp; i++) {
             float cx = opX[i], cy = opY[i], cz = opZ[i];
@@ -528,6 +572,7 @@ public final class SleekSchematicPreview {
 
             SleekTextureSampler.BlockTexPack pack = useTextures ? opTex[i] : null;
             byte facing = opFacing[i];
+            int aoPack = opAoBits[i];
 
             if (drawX && (mask & reqXBit) != 0) {
                 for (int c = 0; c < 4; c++) {
@@ -536,7 +581,8 @@ public final class SleekSchematicPreview {
                 }
                 int[] tex = pack != null ? selectTexForFace(pack, facing, reqXBit) : null;
                 if (tex != null && Math.abs(xDet) > 1e-4f) {
-                    rasterizeTexturedQuad(vpW, vpH, pxQuad, pyQuad, tex, 0.90f, blockId, (byte) 1,
+                    rasterizeTexturedQuad(vpW, vpH, pxQuad, pyQuad, tex, 0.89f, blockId, (byte) 1,
+                            (aoPack >>> aoShiftX) & 0xF,
                             sx + xCenterXOff, sy + xCenterYOff, sz + xCenterZOff, xDzDx, xDzDy,
                             xDuDx, xDuDy, xDvDx, xDvDy);
                 } else {
@@ -551,7 +597,8 @@ public final class SleekSchematicPreview {
                 }
                 int[] tex = pack != null ? selectTexForFace(pack, facing, reqZBit) : null;
                 if (tex != null && Math.abs(zDet) > 1e-4f) {
-                    rasterizeTexturedQuad(vpW, vpH, pxQuad, pyQuad, tex, 0.78f, blockId, (byte) 2,
+                    rasterizeTexturedQuad(vpW, vpH, pxQuad, pyQuad, tex, 0.77f, blockId, (byte) 2,
+                            (aoPack >>> aoShiftZ) & 0xF,
                             sx + zCenterXOff, sy + zCenterYOff, sz + zCenterZOff, zDzDx, zDzDy,
                             zDuDx, zDuDy, zDvDx, zDvDy);
                 } else {
@@ -567,6 +614,7 @@ public final class SleekSchematicPreview {
                 int[] tex = pack != null ? selectTexForFace(pack, facing, reqYBit) : null;
                 if (tex != null && Math.abs(yDet) > 1e-4f) {
                     rasterizeTexturedQuad(vpW, vpH, pxQuad, pyQuad, tex, yShade, blockId, (byte) 3,
+                            (aoPack >>> aoShiftY) & 0xF,
                             sx + yCenterXOff, sy + yCenterYOff, sz + yCenterZOff, yDzDx, yDzDy,
                             yDuDx, yDuDy, yDvDx, yDvDy);
                 } else {
@@ -576,21 +624,23 @@ public final class SleekSchematicPreview {
             }
         }
 
-        // 1b. Schematic entities pass (item frames, paintings, armor stands, minecarts, boats, mobs)
-        if (!mesh.entityBoxes.isEmpty() && !fastDotMode) {
-            int entityBaseId = nOp + 1000;
-            for (int eIdx = 0; eIdx < mesh.entityBoxes.size(); eIdx++) {
-                EntityBox eb = mesh.entityBoxes.get(eIdx);
-                rasterizeEntityBox(vpW, vpH, eb, entityBaseId + eIdx,
+        // 1b. Non-full Minecraft blocks (slabs, stairs, chests, hoppers, repeaters, comparators,
+        // redstone dust ribbons, torches, piston heads, doors, trapdoors, fences) + schematic entities
+        if (!mesh.subBoxes.isEmpty() && !fastDotMode) {
+            int subBaseId = nOp + 1000;
+            for (int sIdx = 0; sIdx < mesh.subBoxes.size(); sIdx++) {
+                SubBox sb = mesh.subBoxes.get(sIdx);
+                int idTag = sb.skipOutline ? -(subBaseId + sIdx) : (subBaseId + sIdx);
+                rasterizeSubBox(vpW, vpH, sb, idTag, useTextures,
                         halfW, halfH, scale, ux, uy, uz, vx, vy, vz, wx, wy, wz,
-                        sxPos, syPos, szPos, sxSign, sySign, szSign,
+                        syPos, sxSign, sySign, szSign,
                         drawX, drawY, drawZ, reqXBit, reqYBit, reqZBit,
                         xDzDx, xDzDy, yDzDx, yDzDy, zDzDx, zDzDy, pxQuad, pyQuad);
             }
         }
 
-        // 2. Crisp 3D silhouette + crease pass inside the pixel buffer
-        float edgeDepthThresh = Math.max(0.75f, hPx * 0.85f);
+        // 2. Crisp 3D silhouette + subtle face crease pass (skips thin redstone/torches so they stay vivid!)
+        float edgeDepthThresh = Math.max(0.85f, hPx * 0.90f);
         boolean drawBlockSeams = !useTextures && hPx >= 3.6f;
         for (int py = 1; py < vpH; py++) {
             int rowOff = py * vpW;
@@ -598,7 +648,7 @@ public final class SleekSchematicPreview {
             for (int px = 1; px < vpW; px++) {
                 int idx = rowOff + px;
                 int id = blockIdBuf[idx];
-                if (id == 0) continue;
+                if (id <= 0) continue; // 0 = empty, negative = thin redstone/torch detail (no dark outline)
 
                 int leftIdx = idx - 1;
                 int upIdx = upRowOff + px;
@@ -609,11 +659,11 @@ public final class SleekSchematicPreview {
                 if (leftId == 0 || upId == 0
                         || Math.abs(d - depthBuf[leftIdx]) > edgeDepthThresh
                         || Math.abs(d - depthBuf[upIdx]) > edgeDepthThresh) {
-                    colorBuf[idx] = darkenRgb(colorBuf[idx], useTextures ? 0.78f : 0.72f);
+                    colorBuf[idx] = darkenRgb(colorBuf[idx], useTextures ? 0.82f : 0.74f);
                 } else if (faceBuf[idx] != faceBuf[leftIdx] || faceBuf[idx] != faceBuf[upIdx]) {
-                    colorBuf[idx] = darkenRgb(colorBuf[idx], useTextures ? 0.92f : 0.88f);
+                    colorBuf[idx] = darkenRgb(colorBuf[idx], useTextures ? 0.93f : 0.88f);
                 } else if (drawBlockSeams && (leftId != id || upId != id)) {
-                    colorBuf[idx] = darkenRgb(colorBuf[idx], 0.91f);
+                    colorBuf[idx] = darkenRgb(colorBuf[idx], 0.92f);
                 }
             }
         }
@@ -749,26 +799,26 @@ public final class SleekSchematicPreview {
         }
     }
 
-    private static void rasterizeEntityBox(int vpW, int vpH, EntityBox eb, int blockId,
-                                           float halfW, float halfH, float scale,
-                                           float ux, float uy, float uz,
-                                           float vx, float vy, float vz,
-                                           float wx, float wy, float wz,
-                                           boolean sxPos, boolean syPos, boolean szPos,
-                                           float sxSign, float sySign, float szSign,
-                                           boolean drawX, boolean drawY, boolean drawZ,
-                                           int reqXBit, int reqYBit, int reqZBit,
-                                           float xDzDx, float xDzDy, float yDzDx, float yDzDy,
-                                           float zDzDx, float zDzDy, float[] pxQuad, float[] pyQuad) {
-        float sx = halfW + (eb.cx * ux + eb.cy * vx + eb.cz * wx) * scale;
-        float sy = halfH - (eb.cx * uy + eb.cy * vy + eb.cz * wy) * scale;
-        float maxExt = Math.max(eb.hx, Math.max(eb.hy, eb.hz)) * scale * 2.0f;
+    private static void rasterizeSubBox(int vpW, int vpH, SubBox sb, int blockId, boolean useTextures,
+                                        float halfW, float halfH, float scale,
+                                        float ux, float uy, float uz,
+                                        float vx, float vy, float vz,
+                                        float wx, float wy, float wz,
+                                        boolean syPos, float sxSign, float sySign, float szSign,
+                                        boolean drawX, boolean drawY, boolean drawZ,
+                                        int reqXBit, int reqYBit, int reqZBit,
+                                        float xDzDx, float xDzDy, float yDzDx, float yDzDy,
+                                        float zDzDx, float zDzDy, float[] pxQuad, float[] pyQuad) {
+        float sx = halfW + (sb.cx * ux + sb.cy * vx + sb.cz * wx) * scale;
+        float sy = halfH - (sb.cx * uy + sb.cy * vy + sb.cz * wy) * scale;
+        float maxExt = Math.max(sb.hx, Math.max(sb.hy, sb.hz)) * scale * 2.1f;
         if (sx + maxExt < 0 || sx - maxExt > vpW || sy + maxExt < 0 || sy - maxExt > vpH) return;
 
-        float sz = (eb.cx * uz + eb.cy * vz + eb.cz * wz) * scale;
-        float hxS = eb.hx * scale, hyS = eb.hy * scale, hzS = eb.hz * scale;
+        float sz = (sb.cx * uz + sb.cy * vz + sb.cz * wz) * scale;
+        float hxS = sb.hx * scale, hyS = sb.hy * scale, hzS = sb.hz * scale;
+        int mask = sb.faceMask & 0xFF;
 
-        if (drawX) {
+        if (drawX && (mask & reqXBit) != 0) {
             int[] xY = {1, 1, -1, -1};
             int[] xZ = {-1, 1, 1, -1};
             for (int c = 0; c < 4; c++) {
@@ -777,16 +827,17 @@ public final class SleekSchematicPreview {
                 pyQuad[c] = sy - (dx * uy + dy * vy + dz * wy);
             }
             float cxOff = sxSign * hxS * ux, cyOff = -(sxSign * hxS * uy), czOff = sxSign * hxS * uz;
-            boolean isFront = isEntityFrontFace(eb.facing, reqXBit);
-            if (isFront && eb.frontTex != null) {
-                rasterizeDynamicTexturedQuad(vpW, vpH, pxQuad, pyQuad, eb.frontTex, 0.96f, blockId, (byte) 4,
+            boolean isFront = isFaceMatchingDir(sb.facing, reqXBit);
+            int[] tex = resolveSubBoxFaceTex(sb, useTextures, isFront, reqXBit);
+            if (tex != null) {
+                rasterizeDynamicTexturedQuad(vpW, vpH, pxQuad, pyQuad, tex, 0.90f, blockId, (byte) 4,
                         sx + cxOff, sy + cyOff, sz + czOff, xDzDx, xDzDy);
             } else {
-                rasterizeQuad(vpW, vpH, pxQuad, pyQuad, isFront ? eb.colFront : eb.colSide, blockId, (byte) 4,
+                rasterizeQuad(vpW, vpH, pxQuad, pyQuad, isFront ? sb.colFront : sb.colSide, blockId, (byte) 4,
                         sx + cxOff, sy + cyOff, sz + czOff, xDzDx, xDzDy);
             }
         }
-        if (drawZ) {
+        if (drawZ && (mask & reqZBit) != 0) {
             int[] zX = {-1, 1, 1, -1};
             int[] zY = {1, 1, -1, -1};
             for (int c = 0; c < 4; c++) {
@@ -795,17 +846,18 @@ public final class SleekSchematicPreview {
                 pyQuad[c] = sy - (dx * uy + dy * vy + dz * wy);
             }
             float cxOff = szSign * hzS * wx, cyOff = -(szSign * hzS * wy), czOff = szSign * hzS * wz;
-            boolean isFront = isEntityFrontFace(eb.facing, reqZBit);
-            if (isFront && eb.frontTex != null) {
-                rasterizeDynamicTexturedQuad(vpW, vpH, pxQuad, pyQuad, eb.frontTex, 0.92f, blockId, (byte) 5,
+            boolean isFront = isFaceMatchingDir(sb.facing, reqZBit);
+            int[] tex = resolveSubBoxFaceTex(sb, useTextures, isFront, reqZBit);
+            if (tex != null) {
+                rasterizeDynamicTexturedQuad(vpW, vpH, pxQuad, pyQuad, tex, 0.78f, blockId, (byte) 5,
                         sx + cxOff, sy + cyOff, sz + czOff, zDzDx, zDzDy);
             } else {
-                int col = isFront ? eb.colFront : darkenRgb(eb.colSide, 0.88f);
+                int col = isFront ? sb.colFront : darkenRgb(sb.colSide, 0.86f);
                 rasterizeQuad(vpW, vpH, pxQuad, pyQuad, col, blockId, (byte) 5,
                         sx + cxOff, sy + cyOff, sz + czOff, zDzDx, zDzDy);
             }
         }
-        if (drawY) {
+        if (drawY && (mask & reqYBit) != 0) {
             int[] yX = {-1, 1, 1, -1};
             int[] yZ = {-1, -1, 1, 1};
             for (int c = 0; c < 4; c++) {
@@ -814,19 +866,27 @@ public final class SleekSchematicPreview {
                 pyQuad[c] = sy - (dx * uy + dy * vy + dz * wy);
             }
             float cxOff = sySign * hyS * vx, cyOff = -(sySign * hyS * vy), czOff = sySign * hyS * vz;
-            boolean isFront = isEntityFrontFace(eb.facing, reqYBit);
-            if (isFront && eb.frontTex != null) {
-                rasterizeDynamicTexturedQuad(vpW, vpH, pxQuad, pyQuad, eb.frontTex, 1.04f, blockId, (byte) 6,
+            boolean isFront = isFaceMatchingDir(sb.facing, reqYBit);
+            int[] tex = resolveSubBoxFaceTex(sb, useTextures, isFront, reqYBit);
+            if (tex != null) {
+                rasterizeDynamicTexturedQuad(vpW, vpH, pxQuad, pyQuad, tex, syPos ? 1.05f : 0.62f, blockId, (byte) 6,
                         sx + cxOff, sy + cyOff, sz + czOff, yDzDx, yDzDy);
             } else {
-                int col = syPos ? eb.colTop : darkenRgb(eb.colSide, 0.68f);
+                int col = syPos ? sb.colTop : darkenRgb(sb.colSide, 0.64f);
                 rasterizeQuad(vpW, vpH, pxQuad, pyQuad, col, blockId, (byte) 6,
                         sx + cxOff, sy + cyOff, sz + czOff, yDzDx, yDzDy);
             }
         }
     }
 
-    private static boolean isEntityFrontFace(byte facing, int faceBit) {
+    private static int[] resolveSubBoxFaceTex(SubBox sb, boolean useTextures, boolean isFront, int faceBit) {
+        if (!useTextures) return null;
+        if (isFront && sb.frontTex != null) return sb.frontTex;
+        if (sb.texPack != null) return selectTexForFace(sb.texPack, sb.facing, faceBit);
+        return null;
+    }
+
+    private static boolean isFaceMatchingDir(byte facing, int faceBit) {
         return switch (facing) {
             case 0 -> faceBit == FACE_Z_NEG;
             case 1 -> faceBit == FACE_Z_POS;
@@ -845,7 +905,7 @@ public final class SleekSchematicPreview {
         float bx = px[3] - px[0], by = py[3] - py[0];
         float det = ax * by - ay * bx;
         if (Math.abs(det) < 1e-4f) return;
-        rasterizeTexturedQuad(vpW, vpH, px, py, tex16, shade, blockId, faceTag,
+        rasterizeTexturedQuad(vpW, vpH, px, py, tex16, shade, blockId, faceTag, 0,
                 refX, refY, refZ, dzDx, dzDy, by / det, -bx / det, -ay / det, ax / det);
     }
 
@@ -927,7 +987,7 @@ public final class SleekSchematicPreview {
     }
 
     private static void rasterizeTexturedQuad(int vpW, int vpH, float[] px, float[] py, int[] tex16,
-                                              float shade, int blockId, byte faceTag,
+                                              float shade, int blockId, byte faceTag, int aoEdgeMask,
                                               float refX, float refY, float refZ, float dzDx, float dzDy,
                                               float duDx, float duDy, float dvDx, float dvDy) {
         float minY = Math.min(Math.min(py[0], py[1]), Math.min(py[2], py[3]));
@@ -937,7 +997,12 @@ public final class SleekSchematicPreview {
         if (yEnd <= yStart) return;
 
         float p0x = px[0], p0y = py[0];
-        int shadeFixed = Math.round(shade * 256.0f);
+        int baseShadeFixed = Math.round(shade * 256.0f);
+        boolean hasAo = aoEdgeMask != 0;
+        boolean aoNegU = (aoEdgeMask & 1) != 0;
+        boolean aoPosU = (aoEdgeMask & 2) != 0;
+        boolean aoNegV = (aoEdgeMask & 4) != 0;
+        boolean aoPosV = (aoEdgeMask & 8) != 0;
 
         for (int row = yStart; row < yEnd; row++) {
             float sampleY = row + 0.5f;
@@ -973,6 +1038,15 @@ public final class SleekSchematicPreview {
                     int texel = tex16[(ty << 4) | tx];
                     int ta = (texel >>> 24) & 0xFF;
                     if (ta >= 28) {
+                        int shadeFixed = baseShadeFixed;
+                        if (hasAo) {
+                            float ao = 1.0f;
+                            if (aoNegU && u < 0.30f) ao *= 0.78f + (Math.max(0f, u) / 0.30f) * 0.22f;
+                            if (aoPosU && u > 0.70f) ao *= 0.78f + (Math.max(0f, 1.0f - u) / 0.30f) * 0.22f;
+                            if (aoNegV && v < 0.30f) ao *= 0.78f + (Math.max(0f, v) / 0.30f) * 0.22f;
+                            if (aoPosV && v > 0.70f) ao *= 0.78f + (Math.max(0f, 1.0f - v) / 0.30f) * 0.22f;
+                            shadeFixed = Math.round(baseShadeFixed * ao);
+                        }
                         int tr = Math.min(255, (((texel >> 16) & 0xFF) * shadeFixed) >> 8);
                         int tg = Math.min(255, (((texel >> 8) & 0xFF) * shadeFixed) >> 8);
                         int tb = Math.min(255, ((texel & 0xFF) * shadeFixed) >> 8);
@@ -1135,6 +1209,7 @@ public final class SleekSchematicPreview {
         List<BlockPos> opaquePos = new ArrayList<>(Math.min(blocks.size(), 16000));
         List<Byte> opaqueMasks = new ArrayList<>(Math.min(blocks.size(), 16000));
         List<BlockPos> glassPos = new ArrayList<>();
+        List<BlockPos> subBlockPos = new ArrayList<>();
 
         for (Map.Entry<BlockPos, BlockState> e : blocks.entrySet()) {
             BlockPos pos = e.getKey();
@@ -1142,6 +1217,10 @@ public final class SleekSchematicPreview {
             if (state == null || state.isAir()) continue;
             if (isTransparentVisual(state)) {
                 glassPos.add(pos);
+                continue;
+            }
+            if (!isFullOpaqueCube(state)) {
+                subBlockPos.add(pos);
                 continue;
             }
             int mask = 0;
@@ -1157,18 +1236,25 @@ public final class SleekSchematicPreview {
             opaqueMasks.add((byte) mask);
         }
 
-        List<EntityBox> entityBoxes = buildEntityBoxes(bp, halfW, halfH, halfL);
-
-        // Spatial solid-cell LOD only when ultra-giant (> 24,000 surface blocks) so walls stay 100% solid
-        if (opaquePos.size() + glassPos.size() > 24000) {
-            return buildLodMesh(bp, blocks, opaquePos.size() + glassPos.size() > 75000 ? 3 : 2, entityBoxes);
+        List<SubBox> subBoxes = new ArrayList<>(subBlockPos.size() * 2 + bp.entities().size() * 2);
+        // Only emit detailed sub-block geometry for reasonable-sized builds (LOD handles mega-builds)
+        int totalSurface = opaquePos.size() + glassPos.size() + subBlockPos.size();
+        if (totalSurface > 24000) {
+            appendEntityBoxes(bp, halfW, halfH, halfL, subBoxes);
+            return buildLodMesh(bp, blocks, totalSurface > 75000 ? 3 : 2, subBoxes);
         }
+
+        for (BlockPos pos : subBlockPos) {
+            appendSubBlockBoxes(blocks, pos, blocks.get(pos), halfW, halfH, halfL, subBoxes);
+        }
+        appendEntityBoxes(bp, halfW, halfH, halfL, subBoxes);
 
         int nOp = opaquePos.size();
         float[] opX = new float[nOp], opY = new float[nOp], opZ = new float[nOp];
         int[] opColYPos = new int[nOp], opColYNeg = new int[nOp], opColX = new int[nOp], opColZ = new int[nOp];
         byte[] opMaskArr = new byte[nOp];
         byte[] opFacingArr = new byte[nOp];
+        int[] opAoArr = new int[nOp];
         SleekTextureSampler.BlockTexPack[] opTexArr = new SleekTextureSampler.BlockTexPack[nOp];
 
         for (int i = 0; i < nOp; i++) {
@@ -1180,14 +1266,15 @@ public final class SleekSchematicPreview {
             int sideRgb = applyVisibilityFloor(averageTileRgb(pack.side, topRgb));
 
             opX[i] = (pos.getX() + 0.5f) - halfW;
-            opY[i] = (pos.getY() + 0.5f) - halfH - (state.getBlock() instanceof SlabBlock ? 0.12f : 0f);
+            opY[i] = (pos.getY() + 0.5f) - halfH;
             opZ[i] = (pos.getZ() + 0.5f) - halfL;
-            opColYPos[i] = 0xFF000000 | shadeRgb(topRgb, 1.08f);
+            opColYPos[i] = 0xFF000000 | shadeRgb(topRgb, 1.06f);
             opColYNeg[i] = 0xFF000000 | shadeRgb(botRgb, 0.60f);
-            opColX[i]    = 0xFF000000 | shadeRgb(sideRgb, 0.90f);
+            opColX[i]    = 0xFF000000 | shadeRgb(sideRgb, 0.89f);
             opColZ[i]    = 0xFF000000 | shadeRgb(sideRgb, 0.76f);
             opMaskArr[i] = opaqueMasks.get(i);
             opFacingArr[i] = extractFacingCode(state);
+            opAoArr[i] = computeFaceAoMask(blocks, pos, opMaskArr[i] & 0xFF);
             opTexArr[i] = pack;
         }
 
@@ -1208,12 +1295,468 @@ public final class SleekSchematicPreview {
 
         return new CachedMesh(bp.name(), bp.width(), bp.height(), bp.length(), bp.totalBlocks(),
                 bp.entities().size(), 1.0f,
-                nOp, opX, opY, opZ, opColYPos, opColYNeg, opColX, opColZ, opMaskArr, opFacingArr, opTexArr,
-                nGl, glX, glY, glZ, glCol, glTex, entityBoxes);
+                nOp, opX, opY, opZ, opColYPos, opColYNeg, opColX, opColZ, opMaskArr, opFacingArr, opAoArr, opTexArr,
+                nGl, glX, glY, glZ, glCol, glTex, subBoxes);
+    }
+
+    private static int computeFaceAoMask(Map<BlockPos, BlockState> blocks, BlockPos pos, int faceMask) {
+        int packed = 0;
+        // Y+ top face: U is -X..+X, V is -Z..+Z
+        if ((faceMask & FACE_Y_POS) != 0) {
+            BlockPos up = pos.above();
+            int m = 0;
+            if (isAoOccluder(blocks, up.west()))  m |= 1;
+            if (isAoOccluder(blocks, up.east()))  m |= 2;
+            if (isAoOccluder(blocks, up.north())) m |= 4;
+            if (isAoOccluder(blocks, up.south())) m |= 8;
+            packed |= (m << AO_SHIFT_Y_POS);
+        }
+        // Y- bottom face: U is -X..+X, V is -Z..+Z
+        if ((faceMask & FACE_Y_NEG) != 0) {
+            BlockPos dn = pos.below();
+            int m = 0;
+            if (isAoOccluder(blocks, dn.west()))  m |= 1;
+            if (isAoOccluder(blocks, dn.east()))  m |= 2;
+            if (isAoOccluder(blocks, dn.north())) m |= 4;
+            if (isAoOccluder(blocks, dn.south())) m |= 8;
+            packed |= (m << AO_SHIFT_Y_NEG);
+        }
+        // X+ face: U is -Z..+Z, V is +Y..-Y
+        if ((faceMask & FACE_X_POS) != 0) {
+            BlockPos ea = pos.east();
+            int m = 0;
+            if (isAoOccluder(blocks, ea.north())) m |= 1;
+            if (isAoOccluder(blocks, ea.south())) m |= 2;
+            if (isAoOccluder(blocks, ea.above())) m |= 4;
+            if (isAoOccluder(blocks, ea.below())) m |= 8;
+            packed |= (m << AO_SHIFT_X_POS);
+        }
+        // X- face: U is -Z..+Z, V is +Y..-Y
+        if ((faceMask & FACE_X_NEG) != 0) {
+            BlockPos we = pos.west();
+            int m = 0;
+            if (isAoOccluder(blocks, we.north())) m |= 1;
+            if (isAoOccluder(blocks, we.south())) m |= 2;
+            if (isAoOccluder(blocks, we.above())) m |= 4;
+            if (isAoOccluder(blocks, we.below())) m |= 8;
+            packed |= (m << AO_SHIFT_X_NEG);
+        }
+        // Z+ face: U is -X..+X, V is +Y..-Y
+        if ((faceMask & FACE_Z_POS) != 0) {
+            BlockPos so = pos.south();
+            int m = 0;
+            if (isAoOccluder(blocks, so.west()))  m |= 1;
+            if (isAoOccluder(blocks, so.east()))  m |= 2;
+            if (isAoOccluder(blocks, so.above())) m |= 4;
+            if (isAoOccluder(blocks, so.below())) m |= 8;
+            packed |= (m << AO_SHIFT_Z_POS);
+        }
+        // Z- face: U is -X..+X, V is +Y..-Y
+        if ((faceMask & FACE_Z_NEG) != 0) {
+            BlockPos no = pos.north();
+            int m = 0;
+            if (isAoOccluder(blocks, no.west()))  m |= 1;
+            if (isAoOccluder(blocks, no.east()))  m |= 2;
+            if (isAoOccluder(blocks, no.above())) m |= 4;
+            if (isAoOccluder(blocks, no.below())) m |= 8;
+            packed |= (m << AO_SHIFT_Z_NEG);
+        }
+        return packed;
+    }
+
+    private static boolean isAoOccluder(Map<BlockPos, BlockState> blocks, BlockPos pos) {
+        BlockState nb = blocks.get(pos);
+        return nb != null && !nb.isAir() && isFullOpaqueCube(nb);
+    }
+
+    private static void addBox01(List<SubBox> out, BlockPos pos, float halfW, float halfH, float halfL,
+                                 float minX, float minY, float minZ, float maxX, float maxY, float maxZ,
+                                 int colTop, int colSide, int colFront,
+                                 SleekTextureSampler.BlockTexPack pack, int[] frontTex,
+                                 byte facing, int faceMask, boolean skipOutline) {
+        float cx = pos.getX() + (minX + maxX) * 0.5f - halfW;
+        float cy = pos.getY() + (minY + maxY) * 0.5f - halfH;
+        float cz = pos.getZ() + (minZ + maxZ) * 0.5f - halfL;
+        float hx = Math.max(0.015f, (maxX - minX) * 0.5f);
+        float hy = Math.max(0.012f, (maxY - minY) * 0.5f);
+        float hz = Math.max(0.015f, (maxZ - minZ) * 0.5f);
+        out.add(new SubBox(cx, cy, cz, hx, hy, hz, colTop, colSide, colFront, pack, frontTex, facing, faceMask, skipOutline));
+    }
+
+    private static void appendSubBlockBoxes(Map<BlockPos, BlockState> blocks, BlockPos pos, BlockState state,
+                                            float halfW, float halfH, float halfL, List<SubBox> out) {
+        var blk = state.getBlock();
+        String path = BuiltInRegistries.BLOCK.getKey(blk).getPath();
+        byte facing = extractFacingCode(state);
+
+        // 1. Redstone Wire: crisp glowing dust dot + directional arms (ZERO vertical black cubes!)
+        if (blk instanceof RedstoneWireBlock) {
+            int power = propInt(state, "power", 0);
+            int topCol = power > 0 ? 0xFFFF2E1F : 0xFF9E1414;
+            int sideCol = power > 0 ? 0xFFC71D12 : 0xFF6B0C0C;
+            RedstoneSide n = state.hasProperty(RedstoneWireBlock.NORTH) ? state.getValue(RedstoneWireBlock.NORTH) : RedstoneSide.NONE;
+            RedstoneSide s = state.hasProperty(RedstoneWireBlock.SOUTH) ? state.getValue(RedstoneWireBlock.SOUTH) : RedstoneSide.NONE;
+            RedstoneSide w = state.hasProperty(RedstoneWireBlock.WEST)  ? state.getValue(RedstoneWireBlock.WEST)  : RedstoneSide.NONE;
+            RedstoneSide e = state.hasProperty(RedstoneWireBlock.EAST)  ? state.getValue(RedstoneWireBlock.EAST)  : RedstoneSide.NONE;
+            int flatMask = FACE_Y_POS | FACE_Y_NEG;
+
+            // Center dust junction
+            addBox01(out, pos, halfW, halfH, halfL, 0.34f, 0.0f, 0.34f, 0.66f, 0.04f, 0.66f,
+                    topCol, sideCol, topCol, null, null, (byte) -1, flatMask, true);
+            if (n != RedstoneSide.NONE) {
+                addBox01(out, pos, halfW, halfH, halfL, 0.40f, 0.0f, 0.0f, 0.60f, 0.04f, 0.36f,
+                        topCol, sideCol, topCol, null, null, (byte) -1, flatMask, true);
+                if (n == RedstoneSide.UP) {
+                    addBox01(out, pos, halfW, halfH, halfL, 0.40f, 0.0f, 0.0f, 0.60f, 1.0f, 0.04f,
+                            topCol, topCol, topCol, null, null, (byte) -1, FACE_ALL, true);
+                }
+            }
+            if (s != RedstoneSide.NONE) {
+                addBox01(out, pos, halfW, halfH, halfL, 0.40f, 0.0f, 0.64f, 0.60f, 0.04f, 1.0f,
+                        topCol, sideCol, topCol, null, null, (byte) -1, flatMask, true);
+                if (s == RedstoneSide.UP) {
+                    addBox01(out, pos, halfW, halfH, halfL, 0.40f, 0.0f, 0.96f, 0.60f, 1.0f, 1.0f,
+                            topCol, topCol, topCol, null, null, (byte) -1, FACE_ALL, true);
+                }
+            }
+            if (w != RedstoneSide.NONE) {
+                addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.0f, 0.40f, 0.36f, 0.04f, 0.60f,
+                        topCol, sideCol, topCol, null, null, (byte) -1, flatMask, true);
+                if (w == RedstoneSide.UP) {
+                    addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.0f, 0.40f, 0.04f, 1.0f, 0.60f,
+                            topCol, topCol, topCol, null, null, (byte) -1, FACE_ALL, true);
+                }
+            }
+            if (e != RedstoneSide.NONE) {
+                addBox01(out, pos, halfW, halfH, halfL, 0.64f, 0.0f, 0.40f, 1.0f, 0.04f, 0.60f,
+                        topCol, sideCol, topCol, null, null, (byte) -1, flatMask, true);
+                if (e == RedstoneSide.UP) {
+                    addBox01(out, pos, halfW, halfH, halfL, 0.96f, 0.0f, 0.40f, 1.0f, 1.0f, 0.60f,
+                            topCol, topCol, topCol, null, null, (byte) -1, FACE_ALL, true);
+                }
+            }
+            return;
+        }
+
+        SleekTextureSampler.BlockTexPack pack = SleekTextureSampler.getBlockTextures(state);
+        int baseRgb = applyVisibilityFloor(averageTileRgb(pack.top, resolveBlockRgb(state)));
+        int colTop = 0xFF000000 | shadeRgb(baseRgb, 1.06f);
+        int colSide = 0xFF000000 | shadeRgb(baseRgb, 0.86f);
+        int colFront = 0xFF000000 | shadeRgb(baseRgb, 0.94f);
+
+        // 2. Repeaters & Comparators: 2/16-thick smooth-stone plate + facing-oriented redstone torch pegs
+        if (blk instanceof RepeaterBlock || blk instanceof ComparatorBlock) {
+            boolean powered = propEquals(state, "powered", "true");
+            addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.0f, 0.0f, 1.0f, 0.14f, 1.0f,
+                    0xFFB4B4B4, 0xFF8C8C8C, 0xFF9C9C9C, pack, null, facing, FACE_ALL, false);
+            int tipCol = powered ? 0xFFFF3824 : 0xFF7A1414;
+            int stickCol = 0xFF785738;
+            if (blk instanceof ComparatorBlock) {
+                addOrientedDiodePeg(out, pos, halfW, halfH, halfL, facing, 0.50f, 0.22f, 0.36f, tipCol, stickCol);
+                addOrientedDiodePeg(out, pos, halfW, halfH, halfL, facing, 0.28f, 0.74f, 0.36f, tipCol, stickCol);
+                addOrientedDiodePeg(out, pos, halfW, halfH, halfL, facing, 0.72f, 0.74f, 0.36f, tipCol, stickCol);
+            } else {
+                addOrientedDiodePeg(out, pos, halfW, halfH, halfL, facing, 0.50f, 0.26f, 0.40f, tipCol, stickCol);
+                addOrientedDiodePeg(out, pos, halfW, halfH, halfL, facing, 0.50f, 0.72f, 0.40f, tipCol, stickCol);
+            }
+            return;
+        }
+
+        // 3. Torches & Redstone Torches: slim wooden stick + glowing ember tip
+        if (blk instanceof BaseTorchBlock || path.contains("torch")) {
+            boolean redstone = path.contains("redstone");
+            boolean soul = path.contains("soul");
+            boolean lit = !propEquals(state, "lit", "false");
+            int tipCol = redstone ? (lit ? 0xFFFF2D1F : 0xFF631111) : (soul ? 0xFF38E8F5 : 0xFFFFC940);
+            int stickCol = 0xFF7D5A36;
+            float ox = 0.5f, oz = 0.5f, y0 = 0.0f, y1 = 0.625f;
+            if (path.contains("wall_torch") && facing >= 0 && facing <= 3) {
+                y0 = 0.20f;
+                y1 = 0.78f;
+                if (facing == 0) oz = 0.74f;      // facing north -> mounted on south wall (+Z)
+                else if (facing == 1) oz = 0.26f; // facing south -> mounted on north wall (-Z)
+                else if (facing == 2) ox = 0.74f; // facing west -> mounted on east wall (+X)
+                else ox = 0.26f;                  // facing east -> mounted on west wall (-X)
+            }
+            addBox01(out, pos, halfW, halfH, halfL, ox - 0.07f, y0, oz - 0.07f, ox + 0.07f, y1 - 0.12f, oz + 0.07f,
+                    stickCol, stickCol, stickCol, null, null, (byte) -1, FACE_ALL, true);
+            addBox01(out, pos, halfW, halfH, halfL, ox - 0.085f, y1 - 0.12f, oz - 0.085f, ox + 0.085f, y1, oz + 0.085f,
+                    tipCol, tipCol, tipCol, null, null, (byte) -1, FACE_ALL, true);
+            return;
+        }
+
+        // 4a. Extended Piston Base: authentic 12/16 body (front recessed so head shaft attaches cleanly!)
+        if (blk instanceof PistonBaseBlock && propEquals(state, "extended", "true")) {
+            float x0 = 0f, y0 = 0f, z0 = 0f, x1 = 1f, y1 = 1f, z1 = 1f;
+            switch (facing) {
+                case 0 -> z0 = 0.25f; // NORTH (-Z)
+                case 1 -> z1 = 0.75f; // SOUTH (+Z)
+                case 2 -> x0 = 0.25f; // WEST (-X)
+                case 3 -> x1 = 0.75f; // EAST (+X)
+                case 4 -> y1 = 0.75f; // UP (+Y)
+                case 5 -> y0 = 0.25f; // DOWN (-Y)
+                default -> {}
+            }
+            addBox01(out, pos, halfW, halfH, halfL, x0, y0, z0, x1, y1, z1,
+                    colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+            return;
+        }
+
+        // 4b. Piston Head: proper 4/16-thick head plate + 4/16 wooden shaft arm
+        if (path.equals("piston_head") || path.equals("moving_piston")) {
+            int woodTop = 0xFFC29B61, woodSide = 0xFF9C7B49;
+            switch (facing) {
+                case 4 -> { // UP
+                    addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.75f, 0.0f, 1.0f, 1.0f, 1.0f, colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+                    addBox01(out, pos, halfW, halfH, halfL, 0.375f, 0.0f, 0.375f, 0.625f, 0.75f, 0.625f, woodTop, woodSide, woodSide, null, null, (byte) -1, FACE_ALL, true);
+                }
+                case 5 -> { // DOWN
+                    addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.0f, 0.0f, 1.0f, 0.25f, 1.0f, colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+                    addBox01(out, pos, halfW, halfH, halfL, 0.375f, 0.25f, 0.375f, 0.625f, 1.0f, 0.625f, woodTop, woodSide, woodSide, null, null, (byte) -1, FACE_ALL, true);
+                }
+                case 0 -> { // NORTH (-Z)
+                    addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.25f, colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+                    addBox01(out, pos, halfW, halfH, halfL, 0.375f, 0.375f, 0.25f, 0.625f, 0.625f, 1.0f, woodTop, woodSide, woodSide, null, null, (byte) -1, FACE_ALL, true);
+                }
+                case 1 -> { // SOUTH (+Z)
+                    addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.0f, 0.75f, 1.0f, 1.0f, 1.0f, colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+                    addBox01(out, pos, halfW, halfH, halfL, 0.375f, 0.375f, 0.0f, 0.625f, 0.625f, 0.75f, woodTop, woodSide, woodSide, null, null, (byte) -1, FACE_ALL, true);
+                }
+                case 2 -> { // WEST (-X)
+                    addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.0f, 0.0f, 0.25f, 1.0f, 1.0f, colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+                    addBox01(out, pos, halfW, halfH, halfL, 0.25f, 0.375f, 0.375f, 1.0f, 0.625f, 0.625f, woodTop, woodSide, woodSide, null, null, (byte) -1, FACE_ALL, true);
+                }
+                default -> { // EAST (+X)
+                    addBox01(out, pos, halfW, halfH, halfL, 0.75f, 0.0f, 0.0f, 1.0f, 1.0f, 1.0f, colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+                    addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.375f, 0.375f, 0.75f, 0.625f, 0.625f, woodTop, woodSide, woodSide, null, null, (byte) -1, FACE_ALL, true);
+                }
+            }
+            return;
+        }
+
+        // 5. Hopper: upper rim + tapered funnel + directional spout
+        if (blk instanceof HopperBlock) {
+            addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.625f, 0.0f, 1.0f, 1.0f, 1.0f, colTop, colSide, colFront, pack, null, (byte) -1, FACE_ALL, false);
+            addBox01(out, pos, halfW, halfH, halfL, 0.25f, 0.25f, 0.25f, 0.75f, 0.625f, 0.75f, colSide, colSide, colSide, pack, null, (byte) -1, FACE_ALL, false);
+            float sx0 = 0.375f, sy0 = 0.0f, sz0 = 0.375f, sx1 = 0.625f, sy1 = 0.25f, sz1 = 0.625f;
+            if (facing == 0) { sy0 = 0.25f; sy1 = 0.50f; sz0 = 0.0f; sz1 = 0.25f; }
+            else if (facing == 1) { sy0 = 0.25f; sy1 = 0.50f; sz0 = 0.75f; sz1 = 1.0f; }
+            else if (facing == 2) { sy0 = 0.25f; sy1 = 0.50f; sx0 = 0.0f; sx1 = 0.25f; }
+            else if (facing == 3) { sy0 = 0.25f; sy1 = 0.50f; sx0 = 0.75f; sx1 = 1.0f; }
+            addBox01(out, pos, halfW, halfH, halfL, sx0, sy0, sz0, sx1, sy1, sz1, colSide, colSide, colSide, pack, null, (byte) -1, FACE_ALL, true);
+            return;
+        }
+
+        // 6. Chests / Ender Chests: true 14/16 width & height (joining seamlessly when double)
+        if (blk instanceof ChestBlock || state.is(Blocks.ENDER_CHEST)) {
+            float minX = 0.0625f, maxX = 0.9375f, minZ = 0.0625f, maxZ = 0.9375f;
+            if (blk instanceof ChestBlock && state.hasProperty(ChestBlock.TYPE) && state.getValue(ChestBlock.TYPE) != ChestType.SINGLE) {
+                Direction conn = ChestBlock.getConnectedDirection(state);
+                if (conn == Direction.WEST) minX = 0.0f;
+                else if (conn == Direction.EAST) maxX = 1.0f;
+                else if (conn == Direction.NORTH) minZ = 0.0f;
+                else if (conn == Direction.SOUTH) maxZ = 1.0f;
+            }
+            addBox01(out, pos, halfW, halfH, halfL, minX, 0.0f, minZ, maxX, 0.875f, maxZ,
+                    colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+            return;
+        }
+
+        // 7. Slabs: true bottom [0..0.5] or top [0.5..1.0]
+        if (blk instanceof SlabBlock) {
+            SlabType st = state.hasProperty(SlabBlock.TYPE) ? state.getValue(SlabBlock.TYPE) : SlabType.BOTTOM;
+            float y0 = (st == SlabType.TOP) ? 0.5f : 0.0f;
+            float y1 = (st == SlabType.TOP) ? 1.0f : 0.5f;
+            addBox01(out, pos, halfW, halfH, halfL, 0.0f, y0, 0.0f, 1.0f, y1, 1.0f,
+                    colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+            return;
+        }
+
+        // 8. Stairs: 2-box authentic L-step shape
+        if (blk instanceof StairBlock) {
+            boolean top = state.hasProperty(StairBlock.HALF) && state.getValue(StairBlock.HALF) == Half.TOP;
+            float baseY0 = top ? 0.5f : 0.0f, baseY1 = top ? 1.0f : 0.5f;
+            float stepY0 = top ? 0.0f : 0.5f, stepY1 = top ? 0.5f : 1.0f;
+            addBox01(out, pos, halfW, halfH, halfL, 0.0f, baseY0, 0.0f, 1.0f, baseY1, 1.0f,
+                    colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+            float sx0 = 0f, sx1 = 1f, sz0 = 0f, sz1 = 1f;
+            if (facing == 0) sz1 = 0.5f;      // facing north -> step on north half
+            else if (facing == 1) sz0 = 0.5f; // facing south -> step on south half
+            else if (facing == 2) sx1 = 0.5f; // facing west -> step on west half
+            else sx0 = 0.5f;                  // facing east -> step on east half
+            addBox01(out, pos, halfW, halfH, halfL, sx0, stepY0, sz0, sx1, stepY1, sz1,
+                    colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+            return;
+        }
+
+        // 9. Trapdoors: thin 3/16 panel (flat bottom/top or vertical open against wall)
+        if (blk instanceof TrapDoorBlock) {
+            boolean open = state.hasProperty(BlockStateProperties.OPEN) && state.getValue(BlockStateProperties.OPEN);
+            boolean top = state.hasProperty(BlockStateProperties.HALF) && state.getValue(BlockStateProperties.HALF) == Half.TOP;
+            if (!open) {
+                float y0 = top ? 0.8125f : 0.0f;
+                float y1 = top ? 1.0f : 0.1875f;
+                addBox01(out, pos, halfW, halfH, halfL, 0.0f, y0, 0.0f, 1.0f, y1, 1.0f,
+                        colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+            } else {
+                float x0 = 0f, x1 = 1f, z0 = 0f, z1 = 1f;
+                if (facing == 0) z0 = 0.8125f;
+                else if (facing == 1) z1 = 0.1875f;
+                else if (facing == 2) x0 = 0.8125f;
+                else x1 = 0.1875f;
+                addBox01(out, pos, halfW, halfH, halfL, x0, 0.0f, z0, x1, 1.0f, z1,
+                        colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+            }
+            return;
+        }
+
+        // 10. Doors: thin 3/16 vertical panel
+        if (blk instanceof DoorBlock) {
+            float x0 = 0f, x1 = 1f, z0 = 0f, z1 = 1f;
+            if (facing == 0) z0 = 0.8125f;
+            else if (facing == 1) z1 = 0.1875f;
+            else if (facing == 2) x0 = 0.8125f;
+            else x1 = 0.1875f;
+            addBox01(out, pos, halfW, halfH, halfL, x0, 0.0f, z0, x1, 1.0f, z1,
+                    colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+            return;
+        }
+
+        // 11. Carpets / Pressure Plates / Rails / Snow layers: flat 1/16 plate
+        if (blk instanceof CarpetBlock || blk instanceof BasePressurePlateBlock
+                || path.endsWith("_rail") || path.equals("rail") || path.equals("snow")) {
+            addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.0f, 0.0f, 1.0f, 0.0625f, 1.0f,
+                    colTop, colSide, colFront, pack, null, facing, FACE_ALL, true);
+            return;
+        }
+
+        // 12. Buttons & Levers: compact tactile switch shapes
+        if (blk instanceof ButtonBlock || blk instanceof LeverBlock) {
+            AttachFace af = state.hasProperty(BlockStateProperties.ATTACH_FACE)
+                    ? state.getValue(BlockStateProperties.ATTACH_FACE) : AttachFace.FLOOR;
+            if (af == AttachFace.FLOOR) {
+                addBox01(out, pos, halfW, halfH, halfL, 0.31f, 0.0f, 0.37f, 0.69f, 0.14f, 0.63f,
+                        colTop, colSide, colFront, pack, null, facing, FACE_ALL, true);
+                if (blk instanceof LeverBlock) {
+                    addBox01(out, pos, halfW, halfH, halfL, 0.44f, 0.14f, 0.44f, 0.56f, 0.56f, 0.56f,
+                            0xFF9C7A4C, 0xFF7D5F39, 0xFF8C6C42, null, null, (byte) -1, FACE_ALL, true);
+                }
+            } else if (af == AttachFace.CEILING) {
+                addBox01(out, pos, halfW, halfH, halfL, 0.31f, 0.86f, 0.37f, 0.69f, 1.0f, 0.63f,
+                        colTop, colSide, colFront, pack, null, facing, FACE_ALL, true);
+            } else {
+                float x0 = 0.31f, x1 = 0.69f, z0 = 0.31f, z1 = 0.69f;
+                if (facing == 0) { z0 = 0.86f; z1 = 1.0f; }
+                else if (facing == 1) { z0 = 0.0f; z1 = 0.14f; }
+                else if (facing == 2) { x0 = 0.86f; x1 = 1.0f; }
+                else { x0 = 0.0f; x1 = 0.14f; }
+                addBox01(out, pos, halfW, halfH, halfL, x0, 0.37f, z0, x1, 0.63f, z1,
+                        colTop, colSide, colFront, pack, null, facing, FACE_ALL, true);
+            }
+            return;
+        }
+
+        // 13. Fences / Walls / Fence Gates / Iron Bars / Chains / Rods
+        boolean isWall = path.endsWith("_wall");
+        boolean isFence = path.endsWith("_fence");
+        if (isFence || isWall || blk instanceof FenceGateBlock
+                || path.equals("iron_bars") || path.contains("chain") || path.endsWith("_rod")) {
+            float r = isWall ? 0.25f : (isFence ? 0.13f : 0.10f);
+            addBox01(out, pos, halfW, halfH, halfL, 0.5f - r, 0.0f, 0.5f - r, 0.5f + r, 1.0f, 0.5f + r,
+                    colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+            if (isFence || isWall) {
+                float armR = isWall ? 0.19f : 0.07f;
+                float armH = isWall ? 0.82f : 0.88f;
+                if (blocks.containsKey(pos.north())) {
+                    addBox01(out, pos, halfW, halfH, halfL, 0.5f - armR, 0.20f, 0.0f, 0.5f + armR, armH, 0.5f, colTop, colSide, colFront, pack, null, facing, FACE_ALL, true);
+                }
+                if (blocks.containsKey(pos.south())) {
+                    addBox01(out, pos, halfW, halfH, halfL, 0.5f - armR, 0.20f, 0.5f, 0.5f + armR, armH, 1.0f, colTop, colSide, colFront, pack, null, facing, FACE_ALL, true);
+                }
+                if (blocks.containsKey(pos.west())) {
+                    addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.20f, 0.5f - armR, 0.5f, armH, 0.5f + armR, colTop, colSide, colFront, pack, null, facing, FACE_ALL, true);
+                }
+                if (blocks.containsKey(pos.east())) {
+                    addBox01(out, pos, halfW, halfH, halfL, 0.5f, 0.20f, 0.5f - armR, 1.0f, armH, 0.5f + armR, colTop, colSide, colFront, pack, null, facing, FACE_ALL, true);
+                }
+            }
+            return;
+        }
+
+        // 14. Beds / Enchanting Table / Daylight Detector / Lantern / Skull / Campfire / Cake
+        if (path.endsWith("_bed")) {
+            addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.1875f, 0.0f, 1.0f, 0.5625f, 1.0f,
+                    colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+            return;
+        }
+        if (path.equals("enchanting_table")) {
+            addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.0f, 0.0f, 1.0f, 0.75f, 1.0f,
+                    colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+            return;
+        }
+        if (path.equals("daylight_detector") || path.equals("campfire") || path.equals("soul_campfire")) {
+            addBox01(out, pos, halfW, halfH, halfL, 0.0f, 0.0f, 0.0f, 1.0f, 0.375f, 1.0f,
+                    colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+            return;
+        }
+        if (path.endsWith("lantern")) {
+            addBox01(out, pos, halfW, halfH, halfL, 0.3125f, 0.0f, 0.3125f, 0.6875f, 0.5625f, 0.6875f,
+                    colTop, colSide, colFront, pack, null, facing, FACE_ALL, true);
+            return;
+        }
+        if (path.endsWith("_head") || path.endsWith("_skull")) {
+            addBox01(out, pos, halfW, halfH, halfL, 0.25f, 0.0f, 0.25f, 0.75f, 0.50f, 0.75f,
+                    colTop, colSide, colFront, pack, null, facing, FACE_ALL, false);
+            return;
+        }
+        if (path.contains("sign") || path.contains("banner")) {
+            addBox01(out, pos, halfW, halfH, halfL, 0.15f, 0.25f, 0.44f, 0.85f, 0.85f, 0.56f,
+                    colTop, colSide, colFront, pack, null, facing, FACE_ALL, true);
+            return;
+        }
+
+        // 15. Generic non-full decor (tripwire hook, flowers, saplings, brewing stand, etc.): tidy compact box
+        addBox01(out, pos, halfW, halfH, halfL, 0.22f, 0.0f, 0.22f, 0.78f, 0.58f, 0.78f,
+                colTop, colSide, colFront, pack, null, facing, FACE_ALL, true);
+    }
+
+    private static void addOrientedDiodePeg(List<SubBox> out, BlockPos pos, float halfW, float halfH, float halfL,
+                                            byte facing, float lx, float lz, float height, int tipCol, int stickCol) {
+        // Local (lx, lz) is defined for facing SOUTH (+Z = output); rotate onto actual facing
+        float rx = lx, rz = lz;
+        if (facing == 0) { rx = 1.0f - lx; rz = 1.0f - lz; } // NORTH
+        else if (facing == 2) { rx = 1.0f - lz; rz = lx; }   // WEST
+        else if (facing == 3) { rx = lz; rz = 1.0f - lx; }   // EAST
+        addBox01(out, pos, halfW, halfH, halfL, rx - 0.06f, 0.14f, rz - 0.06f, rx + 0.06f, height, rz + 0.06f,
+                tipCol, stickCol, tipCol, null, null, (byte) -1, FACE_ALL, true);
+    }
+
+    private static boolean propEquals(BlockState state, String propName, String expectedLower) {
+        for (var prop : state.getProperties()) {
+            if (prop.getName().equals(propName)) {
+                return String.valueOf(state.getValue(prop)).equalsIgnoreCase(expectedLower);
+            }
+        }
+        return false;
+    }
+
+    private static int propInt(BlockState state, String propName, int fallback) {
+        for (var prop : state.getProperties()) {
+            if (prop.getName().equals(propName)) {
+                Object v = state.getValue(prop);
+                if (v instanceof Integer iv) return iv;
+                try {
+                    return Integer.parseInt(String.valueOf(v));
+                } catch (NumberFormatException ignored) {
+                    return fallback;
+                }
+            }
+        }
+        return fallback;
     }
 
     private static CachedMesh buildLodMesh(Blueprint bp, Map<BlockPos, BlockState> blocks, int cell,
-                                           List<EntityBox> entityBoxes) {
+                                           List<SubBox> entityBoxes) {
         Map<BlockPos, BlockState> lodCells = new HashMap<>(blocks.size() / (cell * cell));
         for (Map.Entry<BlockPos, BlockState> e : blocks.entrySet()) {
             BlockState st = e.getValue();
@@ -1258,6 +1801,7 @@ public final class SleekSchematicPreview {
         int[] opColYPos = new int[nOp], opColYNeg = new int[nOp], opColX = new int[nOp], opColZ = new int[nOp];
         byte[] opMaskArr = new byte[nOp];
         byte[] opFacingArr = new byte[nOp];
+        int[] opAoArr = new int[nOp];
         SleekTextureSampler.BlockTexPack[] opTexArr = new SleekTextureSampler.BlockTexPack[nOp];
 
         for (int i = 0; i < nOp; i++) {
@@ -1269,12 +1813,13 @@ public final class SleekSchematicPreview {
             opX[i] = (cp.getX() + 0.5f) * cell - halfW;
             opY[i] = (cp.getY() + 0.5f) * cell - halfH;
             opZ[i] = (cp.getZ() + 0.5f) * cell - halfL;
-            opColYPos[i] = 0xFF000000 | shadeRgb(topRgb, 1.08f);
+            opColYPos[i] = 0xFF000000 | shadeRgb(topRgb, 1.06f);
             opColYNeg[i] = 0xFF000000 | shadeRgb(sideRgb, 0.58f);
             opColX[i]    = 0xFF000000 | shadeRgb(sideRgb, 0.88f);
             opColZ[i]    = 0xFF000000 | shadeRgb(sideRgb, 0.72f);
             opMaskArr[i] = opaqueMasks.get(i);
             opFacingArr[i] = -1;
+            opAoArr[i] = 0;
             opTexArr[i] = pack;
         }
 
@@ -1294,14 +1839,13 @@ public final class SleekSchematicPreview {
 
         return new CachedMesh(bp.name(), bp.width(), bp.height(), bp.length(), bp.totalBlocks(),
                 bp.entities().size(), (float) cell,
-                nOp, opX, opY, opZ, opColYPos, opColYNeg, opColX, opColZ, opMaskArr, opFacingArr, opTexArr,
+                nOp, opX, opY, opZ, opColYPos, opColYNeg, opColX, opColZ, opMaskArr, opFacingArr, opAoArr, opTexArr,
                 nGl, glX, glY, glZ, glCol, glTex, entityBoxes);
     }
 
-    private static List<EntityBox> buildEntityBoxes(Blueprint bp, float halfW, float halfH, float halfL) {
+    private static void appendEntityBoxes(Blueprint bp, float halfW, float halfH, float halfL, List<SubBox> boxes) {
         List<Blueprint.BlueprintEntity> raw = bp.entities();
-        if (raw == null || raw.isEmpty()) return List.of();
-        List<EntityBox> boxes = new ArrayList<>(Math.min(raw.size() * 2, 512));
+        if (raw == null || raw.isEmpty()) return;
         int cap = Math.min(raw.size(), 256);
 
         for (int i = 0; i < cap; i++) {
@@ -1317,47 +1861,101 @@ public final class SleekSchematicPreview {
                 int frameCol = glow ? 0xFF47D1BF : 0xFFA47543;
                 int backCol = glow ? 0xFF1F6E65 : 0xFF6B4826;
                 int[] itemTex = SleekTextureSampler.getItemTexture(e.itemId());
-                float hx = (facing == 2 || facing == 3) ? 0.06f : 0.38f;
-                float hy = (facing == 4 || facing == 5) ? 0.06f : 0.38f;
-                float hz = (facing == 0 || facing == 1) ? 0.06f : 0.38f;
-                boxes.add(new EntityBox(ex, ey, ez, hx, hy, hz, frameCol, backCol, frameCol, itemTex, facing));
+                float hx = (facing == 2 || facing == 3) ? 0.05f : 0.36f;
+                float hy = (facing == 4 || facing == 5) ? 0.05f : 0.36f;
+                float hz = (facing == 0 || facing == 1) ? 0.05f : 0.36f;
+                boxes.add(new SubBox(ex, ey, ez, hx, hy, hz, frameCol, backCol, frameCol, null, itemTex, facing, FACE_ALL, true));
             } else if (id.contains("painting")) {
-                float hx = (facing == 2 || facing == 3) ? 0.06f : 0.48f;
-                float hy = 0.48f;
-                float hz = (facing == 0 || facing == 1) ? 0.06f : 0.48f;
-                boxes.add(new EntityBox(ex, ey, ez, hx, hy, hz, 0xFF8C6239, 0xFF6E4B2A, 0xFFD4AF6A, null, facing));
+                float hx = (facing == 2 || facing == 3) ? 0.05f : 0.46f;
+                float hy = 0.46f;
+                float hz = (facing == 0 || facing == 1) ? 0.05f : 0.46f;
+                boxes.add(new SubBox(ex, ey, ez, hx, hy, hz, 0xFF8C6239, 0xFF6E4B2A, 0xFFD4AF6A, null, null, facing, FACE_ALL, false));
             } else if (id.contains("armor_stand")) {
-                // Stone base + wooden torso + head
-                boxes.add(new EntityBox(ex, ey + 0.05f, ez, 0.35f, 0.05f, 0.35f, 0xFF9E9E9E, 0xFF7D7D7D, 0xFF8C8C8C, null, (byte) -1));
-                boxes.add(new EntityBox(ex, ey + 0.85f, ez, 0.24f, 0.52f, 0.14f, 0xFFC8A165, 0xFFA47D47, 0xFFB89056, null, (byte) -1));
-                boxes.add(new EntityBox(ex, ey + 1.56f, ez, 0.16f, 0.16f, 0.16f, 0xFFD2AE74, 0xFFB38D54, 0xFFC59F64, null, (byte) -1));
+                boxes.add(new SubBox(ex, ey + 0.05f, ez, 0.35f, 0.05f, 0.35f, 0xFF9E9E9E, 0xFF7D7D7D, 0xFF8C8C8C, null, null, (byte) -1, FACE_ALL, true));
+                boxes.add(new SubBox(ex, ey + 0.85f, ez, 0.24f, 0.52f, 0.14f, 0xFFC8A165, 0xFFA47D47, 0xFFB89056, null, null, (byte) -1, FACE_ALL, false));
+                boxes.add(new SubBox(ex, ey + 1.56f, ez, 0.16f, 0.16f, 0.16f, 0xFFD2AE74, 0xFFB38D54, 0xFFC59F64, null, null, (byte) -1, FACE_ALL, false));
             } else if (id.contains("minecart")) {
-                boxes.add(new EntityBox(ex, ey + 0.32f, ez, 0.46f, 0.28f, 0.38f, 0xFF8B939C, 0xFF616870, 0xFF747C85, null, (byte) -1));
+                boxes.add(new SubBox(ex, ey + 0.32f, ez, 0.46f, 0.28f, 0.38f, 0xFF8B939C, 0xFF616870, 0xFF747C85, null, null, (byte) -1, FACE_ALL, false));
                 if (id.contains("chest")) {
-                    boxes.add(new EntityBox(ex, ey + 0.56f, ez, 0.32f, 0.28f, 0.32f, 0xFFB88746, 0xFF966B33, 0xFFA97B3E, null, (byte) -1));
+                    boxes.add(new SubBox(ex, ey + 0.56f, ez, 0.32f, 0.28f, 0.32f, 0xFFB88746, 0xFF966B33, 0xFFA97B3E, null, null, (byte) -1, FACE_ALL, false));
                 } else if (id.contains("hopper")) {
-                    boxes.add(new EntityBox(ex, ey + 0.54f, ez, 0.32f, 0.24f, 0.32f, 0xFF6B727A, 0xFF4F555C, 0xFF5D646C, null, (byte) -1));
+                    boxes.add(new SubBox(ex, ey + 0.54f, ez, 0.32f, 0.24f, 0.32f, 0xFF6B727A, 0xFF4F555C, 0xFF5D646C, null, null, (byte) -1, FACE_ALL, false));
                 } else if (id.contains("tnt")) {
-                    boxes.add(new EntityBox(ex, ey + 0.56f, ez, 0.32f, 0.28f, 0.32f, 0xFFD93B3B, 0xFFC02A2A, 0xFFE8E8E8, null, (byte) -1));
+                    boxes.add(new SubBox(ex, ey + 0.56f, ez, 0.32f, 0.28f, 0.32f, 0xFFD93B3B, 0xFFC02A2A, 0xFFE8E8E8, null, null, (byte) -1, FACE_ALL, false));
                 }
             } else if (id.contains("boat") || id.contains("raft")) {
-                boxes.add(new EntityBox(ex, ey + 0.22f, ez, 0.58f, 0.20f, 0.42f, 0xFFB48752, 0xFF8C653A, 0xFF9E7444, null, (byte) -1));
+                boxes.add(new SubBox(ex, ey + 0.22f, ez, 0.58f, 0.20f, 0.42f, 0xFFB48752, 0xFF8C653A, 0xFF9E7444, null, null, (byte) -1, FACE_ALL, false));
             } else if (id.contains("end_crystal")) {
-                boxes.add(new EntityBox(ex, ey + 0.85f, ez, 0.34f, 0.34f, 0.34f, 0xFFE879F9, 0xFFC026D3, 0xFFF0ABFC, null, (byte) -1));
+                boxes.add(new SubBox(ex, ey + 0.85f, ez, 0.34f, 0.34f, 0.34f, 0xFFE879F9, 0xFFC026D3, 0xFFF0ABFC, null, null, (byte) -1, FACE_ALL, false));
             } else {
-                // Clean proportioned mob/villager/animal silhouette
                 int bodyCol = resolveEntityRgb(id, e.tintRgb());
-                boxes.add(new EntityBox(ex, ey + 0.55f, ez, 0.28f, 0.48f, 0.24f,
+                boxes.add(new SubBox(ex, ey + 0.55f, ez, 0.28f, 0.48f, 0.24f,
                         0xFF000000 | shadeRgb(bodyCol, 1.08f),
                         0xFF000000 | shadeRgb(bodyCol, 0.86f),
-                        0xFF000000 | bodyCol, null, (byte) -1));
-                boxes.add(new EntityBox(ex, ey + 1.26f, ez, 0.22f, 0.22f, 0.22f,
+                        0xFF000000 | bodyCol, null, null, (byte) -1, FACE_ALL, false));
+                boxes.add(new SubBox(ex, ey + 1.26f, ez, 0.22f, 0.22f, 0.22f,
                         0xFF000000 | shadeRgb(bodyCol, 1.16f),
                         0xFF000000 | shadeRgb(bodyCol, 0.94f),
-                        0xFF000000 | shadeRgb(bodyCol, 1.05f), null, (byte) -1));
+                        0xFF000000 | shadeRgb(bodyCol, 1.05f), null, null, (byte) -1, FACE_ALL, false));
             }
         }
-        return boxes;
+    }
+
+    private static boolean isFullOpaqueCube(BlockState state) {
+        if (state == null || state.isAir() || isTransparentVisual(state)) return false;
+        var blk = state.getBlock();
+        if (blk instanceof SlabBlock) {
+            return state.hasProperty(SlabBlock.TYPE) && state.getValue(SlabBlock.TYPE) == SlabType.DOUBLE;
+        }
+        if (blk instanceof PistonBaseBlock && propEquals(state, "extended", "true")) {
+            return false;
+        }
+        if (blk instanceof StairBlock
+                || blk instanceof RedstoneWireBlock
+                || blk instanceof RepeaterBlock
+                || blk instanceof ComparatorBlock
+                || blk instanceof BaseTorchBlock
+                || blk instanceof HopperBlock
+                || blk instanceof ChestBlock
+                || state.is(Blocks.ENDER_CHEST)
+                || blk instanceof TrapDoorBlock
+                || blk instanceof DoorBlock
+                || blk instanceof CarpetBlock
+                || blk instanceof BasePressurePlateBlock
+                || blk instanceof ButtonBlock
+                || blk instanceof LeverBlock
+                || blk instanceof FenceGateBlock) {
+            return false;
+        }
+        String path = BuiltInRegistries.BLOCK.getKey(blk).getPath();
+        return !path.equals("piston_head")
+                && !path.equals("moving_piston")
+                && !path.endsWith("_fence")
+                && !path.endsWith("_wall")
+                && !path.equals("iron_bars")
+                && !path.endsWith("_rail")
+                && !path.equals("rail")
+                && !path.equals("snow")
+                && !path.endsWith("_bed")
+                && !path.equals("enchanting_table")
+                && !path.equals("daylight_detector")
+                && !path.contains("campfire")
+                && !path.endsWith("lantern")
+                && !path.endsWith("_head")
+                && !path.endsWith("_skull")
+                && !path.contains("sign")
+                && !path.contains("banner")
+                && !path.contains("chain")
+                && !path.endsWith("_rod")
+                && !path.contains("torch")
+                && !path.contains("tripwire")
+                && !path.equals("ladder")
+                && !path.equals("vine")
+                && !path.equals("flower_pot")
+                && !path.equals("brewing_stand")
+                && !path.equals("cake")
+                && !path.equals("anvil")
+                && !path.endsWith("_anvil");
     }
 
     private static int resolveEntityRgb(String id, int tintRgb) {
@@ -1394,6 +1992,8 @@ public final class SleekSchematicPreview {
             dir = state.getValue(BlockStateProperties.HORIZONTAL_FACING);
         } else if (state.hasProperty(BlockStateProperties.FACING)) {
             dir = state.getValue(BlockStateProperties.FACING);
+        } else if (state.hasProperty(BlockStateProperties.FACING_HOPPER)) {
+            dir = state.getValue(BlockStateProperties.FACING_HOPPER);
         }
         if (dir == null) return -1;
         return switch (dir) {
@@ -1424,7 +2024,7 @@ public final class SleekSchematicPreview {
 
     private static boolean isOpaqueNeighbor(Map<BlockPos, BlockState> map, BlockPos pos) {
         BlockState nb = map.get(pos);
-        return nb != null && !nb.isAir() && !isTransparentVisual(nb) && !(nb.getBlock() instanceof SlabBlock);
+        return nb != null && isFullOpaqueCube(nb);
     }
 
     private static boolean isTransparentVisual(BlockState state) {

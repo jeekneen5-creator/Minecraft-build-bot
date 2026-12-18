@@ -503,6 +503,9 @@ public final class BlueprintManager {
                     || isInFrontOfBlueprintPiston(nb);
             if (!isPistonOrFront) continue;
             if (isBlockSatisfied(level, nb, level.getBlockState(nb), nbExp)) continue;
+            BlockState nbActual = level.getBlockState(nb);
+            if (!nbActual.canBeReplaced()) continue;
+            if (!RedstonePlacementRules.canBlockSurviveAt(level, nb, nbExp)) continue;
 
             // Never deadlock if powerPos is nb's only possible neighbor support
             boolean hasOtherNeighbor = false;
@@ -515,7 +518,8 @@ public final class BlueprintManager {
             }
             if (!hasOtherNeighbor) continue;
             Item item = RedstonePlacementRules.getRequiredItem(nbExp);
-            if (!strictLayerMode && inv != null && item != Items.AIR && !SurvivalSupplyManager.hasItemInInventory(inv, item)) {
+            if (item == Items.AIR) continue;
+            if (!strictLayerMode && inv != null && !SurvivalSupplyManager.hasItemInInventory(inv, item)) {
                 continue;
             }
             return true;
@@ -642,12 +646,16 @@ public final class BlueprintManager {
                 if (actual.is(Blocks.SCAFFOLDING) && !isBlueprintScaffolding(pos)) {
                     if (wouldSealUnfilledWater(level, pos)) continue;
                 } else if (SurvivalSupplyManager.isTaggedChestBlock(level, pos)
+                        || actual.is(Blocks.PISTON_HEAD)
+                        || actual.is(Blocks.MOVING_PISTON)
+                        || isDisplacedBlockRestingAt(level, pos)
                         || actual.getDestroySpeed(level, pos) < 0.0f) {
                     continue;
                 } else {
                     return true;
                 }
             } else if (actual.canBeReplaced()) {
+                if (wouldSealUnfilledWater(level, pos)) continue;
                 if (RedstonePlacementRules.isCeilingDependent(expected)) {
                     BlockState aboveExpected = expectedByPos.get(pos.above());
                     if (aboveExpected != null && !RedstonePlacementRules.isDryBlockCorrect(level.getBlockState(pos.above()), aboveExpected)) {

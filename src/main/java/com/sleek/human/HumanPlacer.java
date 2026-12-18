@@ -216,6 +216,7 @@ public final class HumanPlacer {
     private static int cachedLowestAnyItemLayerY = Integer.MAX_VALUE;
     private static int cachedLowestWithItemLayerY = Integer.MAX_VALUE;
     private static long cachedActiveLayerTick = -100;
+    private static long relaxOrderingGuardsUntilTick = -100;
 
     private static final Map<BlockPos, Long> skippedUntilTick = new HashMap<>();
     private static final Map<BlockPos, Long> badVantageUntilTick = new HashMap<>();
@@ -255,6 +256,7 @@ public final class HumanPlacer {
         cachedActiveLayerY = Integer.MAX_VALUE;
         cachedLowestAnyItemLayerY = Integer.MAX_VALUE;
         cachedLowestWithItemLayerY = Integer.MAX_VALUE;
+        relaxOrderingGuardsUntilTick = -100;
         accidentalMisplacePos = null;
         lastObservedPlayerPos = null;
         lastObservedPlayerId = -1;
@@ -427,6 +429,14 @@ public final class HumanPlacer {
         BlueprintManager.markStatsDirty();
     }
 
+    private static boolean isOrderingGuardRelaxed() {
+        return localTick < relaxOrderingGuardsUntilTick;
+    }
+
+    private static boolean isBlockedByOrderingGuard(ClientLevel level, BlockPos pos, Inventory inv) {
+        return !isOrderingGuardRelaxed() && BlueprintManager.wouldEncloseUnplacedDryBlock(level, pos, inv);
+    }
+
     private static int computeActiveLayerY(LocalPlayer player, ClientLevel level) {
         if (!SleekConfig.get().layerByLayer || !BlueprintManager.hasPlacement()) {
             cachedActiveLayerY = Integer.MAX_VALUE;
@@ -461,11 +471,9 @@ public final class HumanPlacer {
                 continue;
             }
             if (RedstonePlacementRules.needsWaterlogging(level, worldPos, actual, expected)) {
-                if (!level.dimension().equals(Level.NETHER)) {
+                if (!level.dimension().equals(Level.NETHER) && BlueprintManager.isWaterReadyToPlace(level, worldPos)) {
                     if (y < lowestAnyItemY) lowestAnyItemY = y;
-                    if (BlueprintManager.isWaterReadyToPlace(level, worldPos)
-                            && SurvivalSupplyManager.hasSpendableWaterBucket(player, level)
-                            && y < lowestWithItemY) {
+                    if (SurvivalSupplyManager.hasSpendableWaterBucket(player, level) && y < lowestWithItemY) {
                         lowestWithItemY = y;
                     }
                 }
@@ -477,21 +485,18 @@ public final class HumanPlacer {
                         if (y < lowestWithItemY) lowestWithItemY = y;
                         if (y < lowestAnyItemY) lowestAnyItemY = y;
                     } else if (actual.is(Blocks.SCAFFOLDING) && !BlueprintManager.isBlueprintScaffolding(worldPos)
-                            && !level.dimension().equals(Level.NETHER)) {
+                            && !level.dimension().equals(Level.NETHER)
+                            && BlueprintManager.isWaterReadyToPlace(level, worldPos)) {
                         if (y < lowestAnyItemY) lowestAnyItemY = y;
-                        if (BlueprintManager.isWaterReadyToPlace(level, worldPos)
-                                && SurvivalSupplyManager.hasSpendableWaterBucket(player, level)
-                                && y < lowestWithItemY) {
+                        if (SurvivalSupplyManager.hasSpendableWaterBucket(player, level) && y < lowestWithItemY) {
                             lowestWithItemY = y;
                         }
                     }
                     continue;
                 }
-                if (!level.dimension().equals(Level.NETHER)) {
+                if (!level.dimension().equals(Level.NETHER) && BlueprintManager.isWaterReadyToPlace(level, worldPos)) {
                     if (y < lowestAnyItemY) lowestAnyItemY = y;
-                    if (BlueprintManager.isWaterReadyToPlace(level, worldPos)
-                            && SurvivalSupplyManager.hasSpendableWaterBucket(player, level)
-                            && y < lowestWithItemY) {
+                    if (SurvivalSupplyManager.hasSpendableWaterBucket(player, level) && y < lowestWithItemY) {
                         lowestWithItemY = y;
                     }
                 }
@@ -502,21 +507,20 @@ public final class HumanPlacer {
                     if (canSafelyBreakWrongBlock(level, worldPos, actual)) {
                         if (y < lowestWithItemY) lowestWithItemY = y;
                         if (y < lowestAnyItemY) lowestAnyItemY = y;
-                    } else if (actual.is(Blocks.SCAFFOLDING) && !BlueprintManager.isBlueprintScaffolding(worldPos)) {
+                    } else if (actual.is(Blocks.SCAFFOLDING) && !BlueprintManager.isBlueprintScaffolding(worldPos)
+                            && BlueprintManager.isLavaReadyToPlace(level, worldPos)) {
                         if (y < lowestAnyItemY) lowestAnyItemY = y;
-                        if (BlueprintManager.isLavaReadyToPlace(level, worldPos)
-                                && SurvivalSupplyManager.hasItemInInventory(inv, Items.LAVA_BUCKET)
-                                && y < lowestWithItemY) {
+                        if (SurvivalSupplyManager.hasItemInInventory(inv, Items.LAVA_BUCKET) && y < lowestWithItemY) {
                             lowestWithItemY = y;
                         }
                     }
                     continue;
                 }
-                if (y < lowestAnyItemY) lowestAnyItemY = y;
-                if (BlueprintManager.isLavaReadyToPlace(level, worldPos)
-                        && SurvivalSupplyManager.hasItemInInventory(inv, Items.LAVA_BUCKET)
-                        && y < lowestWithItemY) {
-                    lowestWithItemY = y;
+                if (BlueprintManager.isLavaReadyToPlace(level, worldPos)) {
+                    if (y < lowestAnyItemY) lowestAnyItemY = y;
+                    if (SurvivalSupplyManager.hasItemInInventory(inv, Items.LAVA_BUCKET) && y < lowestWithItemY) {
+                        lowestWithItemY = y;
+                    }
                 }
                 continue;
             }
@@ -530,6 +534,7 @@ public final class HumanPlacer {
                     if (y < lowestAnyItemY) lowestAnyItemY = y;
                 } else if (actual.is(Blocks.SCAFFOLDING) && !BlueprintManager.isBlueprintScaffolding(worldPos)
                         && !BlueprintManager.wouldSealUnfilledWater(level, worldPos)
+                        && !isBlockedByOrderingGuard(level, worldPos, inv)
                         && (!RedstonePlacementRules.isCeilingDependent(expected) || RedstonePlacementRules.canBlockSurviveAt(level, worldPos, expected))) {
                     Item neededItem = RedstonePlacementRules.getRequiredItem(expected);
                     if (neededItem != Items.AIR) {
@@ -543,6 +548,7 @@ public final class HumanPlacer {
             }
 
             if (!secondSlab && (BlueprintManager.wouldSealUnfilledWater(level, worldPos)
+                    || isBlockedByOrderingGuard(level, worldPos, inv)
                     || (RedstonePlacementRules.isCeilingDependent(expected) && !RedstonePlacementRules.canBlockSurviveAt(level, worldPos, expected))
                     || !RedstonePlacementRules.canBlockSurviveAt(level, worldPos, expected))) {
                 continue;
@@ -2306,8 +2312,18 @@ public final class HumanPlacer {
         } else if (localTick - lastProgressTick >= 120 && localTick - lastSoftRestartTick >= 200) {
             softRestartBuilder(mc, "planner/pathfinding stall");
         } else {
-            statusText = computeExactStallDiagnostic(player, level);
-            cooldownTicks = HumanLookController.logNormalTicks(28.0, 0.25, 18, 48);
+            String diag = computeExactStallDiagnostic(player, level);
+            if ("WAITING".equals(diag) && !isOrderingGuardRelaxed()) {
+                relaxOrderingGuardsUntilTick = localTick + 200;
+                cachedActiveLayerTick = -100;
+                invalidateReachableCache();
+                SleekClient.debugLog("[Sleek] Ordering/layer deadlock detected — temporarily relaxing enclosure guards to resume building");
+                statusText = "RECALCULATING...";
+                cooldownTicks = 4;
+            } else {
+                statusText = diag;
+                cooldownTicks = HumanLookController.logNormalTicks(28.0, 0.25, 18, 48);
+            }
         }
     }
 
@@ -2363,7 +2379,7 @@ public final class HumanPlacer {
                         || !SurvivalSupplyManager.hasItemInInventory(inv, Items.LAVA_BUCKET)) continue;
             } else {
                 if (BlueprintManager.wouldSealUnfilledWater(level, worldPos)
-                        || BlueprintManager.wouldEncloseUnplacedDryBlock(level, worldPos, inv)) continue;
+                        || isBlockedByOrderingGuard(level, worldPos, inv)) continue;
                 Item needed = RedstonePlacementRules.getRequiredItem(expected);
                 if (needed == Items.AIR || !SurvivalSupplyManager.hasItemInInventory(inv, needed)) continue;
             }
@@ -2538,7 +2554,7 @@ public final class HumanPlacer {
 
             if (actual.canBeReplaced()) {
                 if (BlueprintManager.wouldSealUnfilledWater(level, worldPos)
-                        || BlueprintManager.wouldEncloseUnplacedDryBlock(level, worldPos, inv)) continue;
+                        || isBlockedByOrderingGuard(level, worldPos, inv)) continue;
                 if (!RedstonePlacementRules.canBlockSurviveAt(level, worldPos, expected)) continue;
             }
 
@@ -2607,6 +2623,43 @@ public final class HumanPlacer {
             return (first.supported() ? "CANT REACH: " : "FLOATING: ") + firstName;
         }
 
+        if (missingItem != null) {
+            String itemName = new ItemStack(missingItem).getHoverName().getString();
+            return SurvivalSupplyManager.wasRestockBlockedByFullBag()
+                    ? ("BAG FULL — NEED: " + itemName)
+                    : ("NEED: " + itemName);
+        }
+
+        // Fallback scan across ALL layers & deferred blocks so we never hide a real missing item behind "WAITING"
+        for (int i = 0, n = placedBlocks.size(); i < n; i++) {
+            BlueprintManager.PlacedBlock pb = placedBlocks.get(i);
+            BlockPos worldPos = pb.worldPos();
+            if (!level.isLoaded(worldPos)) continue;
+            BlockState expected = pb.expectedState();
+            BlockState actual = level.getBlockState(worldPos);
+            if (BlueprintManager.isBlockSatisfied(level, worldPos, actual, expected)) continue;
+
+            if (RedstonePlacementRules.needsWaterlogging(level, worldPos, actual, expected)
+                    || RedstonePlacementRules.isWaterSource(expected)) {
+                if (!level.dimension().equals(Level.NETHER) && !SurvivalSupplyManager.hasSpendableWaterBucket(player, level)) {
+                    missingItem = Items.WATER_BUCKET;
+                    break;
+                }
+                continue;
+            }
+            if (RedstonePlacementRules.isLavaSource(expected)) {
+                if (!SurvivalSupplyManager.hasItemInInventory(inv, Items.LAVA_BUCKET)) {
+                    missingItem = Items.LAVA_BUCKET;
+                    break;
+                }
+                continue;
+            }
+            Item needed = RedstonePlacementRules.getRequiredItem(expected);
+            if (needed != Items.AIR && actual.canBeReplaced() && !SurvivalSupplyManager.hasItemInInventory(inv, needed)) {
+                missingItem = needed;
+                break;
+            }
+        }
         if (missingItem != null) {
             String itemName = new ItemStack(missingItem).getHoverName().getString();
             return SurvivalSupplyManager.wasRestockBlockedByFullBag()
@@ -2792,7 +2845,7 @@ public final class HumanPlacer {
                 continue;
             }
             if (BlueprintManager.wouldSealUnfilledWater(level, worldPos)
-                    || BlueprintManager.wouldEncloseUnplacedDryBlock(level, worldPos, inv)) continue;
+                    || isBlockedByOrderingGuard(level, worldPos, inv)) continue;
 
             boolean hasNb = RedstonePlacementRules.hasValidPlacementSupport(level, worldPos, expected);
             if (requireNeighbor && !hasNb) continue;
@@ -3190,7 +3243,7 @@ public final class HumanPlacer {
             }
 
             if (!secondSlab && (BlueprintManager.wouldSealUnfilledWater(level, worldPos)
-                    || BlueprintManager.wouldEncloseUnplacedDryBlock(level, worldPos, inv))) return;
+                    || isBlockedByOrderingGuard(level, worldPos, inv))) return;
             if (!secondSlab && !RedstonePlacementRules.canBlockSurviveAt(level, worldPos, expected)) return;
             if (!secondSlab && !stackAdd && !expected.getCollisionShape(level, worldPos).isEmpty()) {
                 AABB blockBox = new AABB(worldPos);
@@ -3420,7 +3473,7 @@ public final class HumanPlacer {
             }
 
             if (!secondSlab && (BlueprintManager.wouldSealUnfilledWater(level, worldPos)
-                    || BlueprintManager.wouldEncloseUnplacedDryBlock(level, worldPos, inv))) continue;
+                    || isBlockedByOrderingGuard(level, worldPos, inv))) continue;
             Item neededItem = RedstonePlacementRules.getRequiredItem(expected);
             if (neededItem == Items.AIR || !SurvivalSupplyManager.hasItemInInventory(inv, neededItem)) continue;
             if (!secondSlab && !RedstonePlacementRules.hasValidPlacementSupport(level, worldPos, expected)) continue;

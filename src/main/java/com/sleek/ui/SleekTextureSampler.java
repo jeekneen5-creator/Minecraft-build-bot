@@ -158,26 +158,88 @@ public final class SleekTextureSampler {
             }
         }
 
-        // 6. Skulls & Heads
-        if (path.contains("head") || path.contains("skull")) {
+        // 6. Piston Head (MUST come before mob/player head check so piston_head never loads Steve's face!)
+        if (path.equals("piston_head") || path.equals("moving_piston")) {
+            boolean sticky = propEquals(state, "type", "sticky");
+            int[] face = loadTile16(Identifier.withDefaultNamespace(sticky
+                    ? "textures/block/piston_top_sticky.png"
+                    : "textures/block/piston_top.png"));
+            int[] back = loadTile16(Identifier.withDefaultNamespace("textures/block/piston_top.png"));
+            int[] side = loadTile16(Identifier.withDefaultNamespace("textures/block/oak_planks.png"));
+            if (face != null) {
+                return new BlockTexPack(face, back != null ? back : face, face,
+                        side != null ? side : face, back != null ? back : face);
+            }
+        }
+
+        // 7. Mob & Player Skulls / Heads
+        if ((path.endsWith("_head") || path.endsWith("_skull")) && !path.equals("piston_head")) {
             BlockTexPack headPack = loadHeadPack(path);
             if (headPack != null) return headPack;
         }
 
-        // 7. Pistons (head vs base)
+        // 8. Pistons (base block: sticky/normal front, or piston_inner when extended)
         if (state.getBlock() instanceof PistonBaseBlock) {
             boolean sticky = path.contains("sticky");
-            int[] top = loadTile16(Identifier.withDefaultNamespace(sticky
-                    ? "textures/block/piston_top_sticky.png"
-                    : "textures/block/piston_top.png"));
-            int[] bottom = loadTile16(Identifier.withDefaultNamespace("textures/block/piston_bottom.png"));
+            boolean extended = propEquals(state, "extended", "true");
+            int[] front = loadTile16(Identifier.withDefaultNamespace(extended
+                    ? "textures/block/piston_inner.png"
+                    : (sticky ? "textures/block/piston_top_sticky.png" : "textures/block/piston_top.png")));
+            int[] back = loadTile16(Identifier.withDefaultNamespace("textures/block/piston_bottom.png"));
             int[] side = loadTile16(Identifier.withDefaultNamespace("textures/block/piston_side.png"));
-            if (top != null && side != null) {
-                return new BlockTexPack(top, bottom != null ? bottom : side, top, side, bottom != null ? bottom : side);
+            if (front != null && side != null) {
+                int[] b = back != null ? back : side;
+                return new BlockTexPack(side, side, front, side, b);
             }
         }
 
-        // 8. Barrels (top/bottom/open/side)
+        // 9. Observers, Dispensers, Droppers, Crafters, Hoppers, Repeaters, Comparators
+        if (path.equals("observer")) {
+            boolean powered = propEquals(state, "powered", "true");
+            int[] front = loadTile16(Identifier.withDefaultNamespace("textures/block/observer_front.png"));
+            int[] back = loadTile16(Identifier.withDefaultNamespace(powered
+                    ? "textures/block/observer_back_on.png" : "textures/block/observer_back.png"));
+            int[] top = loadTile16(Identifier.withDefaultNamespace("textures/block/observer_top.png"));
+            int[] side = loadTile16(Identifier.withDefaultNamespace("textures/block/observer_side.png"));
+            if (front != null && side != null) {
+                return new BlockTexPack(top != null ? top : side, top != null ? top : side,
+                        front, side, back != null ? back : side);
+            }
+        }
+        if (path.equals("dispenser") || path.equals("dropper")) {
+            int[] front = loadTile16(Identifier.withDefaultNamespace("textures/block/" + path + "_front.png"));
+            int[] top = loadTile16(Identifier.withDefaultNamespace("textures/block/furnace_top.png"));
+            int[] side = loadTile16(Identifier.withDefaultNamespace("textures/block/furnace_side.png"));
+            if (front != null && side != null) {
+                return new BlockTexPack(top != null ? top : side, top != null ? top : side,
+                        front, side, side);
+            }
+        }
+        if (path.equals("hopper")) {
+            int[] top = loadTile16(Identifier.withDefaultNamespace("textures/block/hopper_top.png"));
+            int[] out = loadTile16(Identifier.withDefaultNamespace("textures/block/hopper_outside.png"));
+            if (out != null) {
+                return new BlockTexPack(top != null ? top : out, out, out, out, out);
+            }
+        }
+        if (path.equals("repeater") || path.equals("comparator")) {
+            boolean on = propEquals(state, "powered", "true");
+            int[] top = loadTile16(Identifier.withDefaultNamespace("textures/block/" + path + (on ? "_on.png" : ".png")));
+            int[] stone = loadTile16(Identifier.withDefaultNamespace("textures/block/smooth_stone.png"));
+            if (top != null) {
+                int[] s = stone != null ? stone : solidTile(0xFF9E9E9E);
+                return new BlockTexPack(top, s, s, s, s);
+            }
+        }
+        if (path.equals("target")) {
+            int[] top = loadTile16(Identifier.withDefaultNamespace("textures/block/target_top.png"));
+            int[] side = loadTile16(Identifier.withDefaultNamespace("textures/block/target_side.png"));
+            if (side != null) {
+                return new BlockTexPack(top != null ? top : side, top != null ? top : side, side, side, side);
+            }
+        }
+
+        // 10. Barrels (top/bottom/open/side)
         if (state.getBlock() instanceof BarrelBlock) {
             boolean open = state.hasProperty(BlockStateProperties.OPEN) && state.getValue(BlockStateProperties.OPEN);
             int[] front = loadTile16(Identifier.withDefaultNamespace(open
@@ -185,12 +247,12 @@ public final class SleekTextureSampler {
             int[] bottom = loadTile16(Identifier.withDefaultNamespace("textures/block/barrel_bottom.png"));
             int[] side = loadTile16(Identifier.withDefaultNamespace("textures/block/barrel_side.png"));
             if (front != null && side != null) {
-                return new BlockTexPack(front, bottom != null ? bottom : front, front, side, bottom != null ? bottom : front);
+                return new BlockTexPack(side, side, front, side, bottom != null ? bottom : front);
             }
         }
 
-        // 9. Lit variants for furnace / smoker / blast_furnace / redstone_lamp / campfire
-        boolean lit = state.hasProperty(BlockStateProperties.LIT) && state.getValue(BlockStateProperties.LIT);
+        // 11. Lit variants for furnace / smoker / blast_furnace / redstone_lamp / campfire
+        boolean lit = propEquals(state, "lit", "true");
 
         // 10. Resolve textures from Minecraft block model JSON (covers 95% of all blocks + stairs + slabs + fences + walls!)
         Map<String, String> modelTextures = new HashMap<>();
@@ -265,11 +327,18 @@ public final class SleekTextureSampler {
                 texBack = tintTile(texBack, tint);
             }
         } else if (path.equals("redstone_wire")) {
-            int power = state.hasProperty(BlockStateProperties.POWER) ? state.getValue(BlockStateProperties.POWER) : 15;
-            int tint = power > 0 ? 0xE62E2D : 0x5A0A0A;
-            int[] wire = loadTile16(Identifier.withDefaultNamespace("textures/block/redstone_dust_line0.png"));
+            int power = propInt(state, "power", 0);
+            int tint = power > 0 ? 0xFF2B1F : 0x8F1111;
+            int[] dot = loadTile16(Identifier.withDefaultNamespace("textures/block/redstone_dust_dot.png"));
+            int[] line = loadTile16(Identifier.withDefaultNamespace("textures/block/redstone_dust_line0.png"));
+            int[] combined = new int[256];
+            for (int i = 0; i < 256; i++) {
+                int c = (dot != null && ((dot[i] >>> 24) & 0xFF) > 20) ? dot[i]
+                        : (line != null ? line[i] : 0);
+                combined[i] = c;
+            }
+            int[] wire = tintTile(combined, tint);
             if (wire == null) wire = solidTile(0xFF000000 | tint);
-            else wire = tintTile(wire, tint);
             return uniformPack(wire);
         }
 
@@ -505,21 +574,31 @@ public final class SleekTextureSampler {
         }
     }
 
+    private static int[] flipVertical(int[] src) {
+        if (src == null) return null;
+        int[] out = new int[256];
+        for (int y = 0; y < 16; y++) {
+            System.arraycopy(src, (15 - y) * 16, out, y * 16, 16);
+        }
+        return out;
+    }
+
     private static BlockTexPack loadChestPack(String sheetPath) {
-        int[] top = cropSheetTile(sheetPath, 14, 0, 14, 14);
+        // MC 1.15+ chest entity atlas stores lid & base sections vertically inverted on the 64x64 sheet
+        int[] top = flipVertical(cropSheetTile(sheetPath, 28, 0, 14, 14));
         if (top == null) return null;
-        int[] bottom = cropSheetTile(sheetPath, 28, 19, 14, 14);
-        int[] sideLid = cropSheetTile(sheetPath, 0, 14, 14, 5);
-        int[] sideBody = cropSheetTile(sheetPath, 0, 33, 14, 9);
+        int[] bottom = cropSheetTile(sheetPath, 14, 19, 14, 14);
+        int[] sideLid = flipVertical(cropSheetTile(sheetPath, 0, 14, 14, 5));
+        int[] sideBody = flipVertical(cropSheetTile(sheetPath, 0, 33, 14, 10));
         int[] side = combineVertical(sideLid, 5, sideBody, 11);
 
-        int[] frontLid = cropSheetTile(sheetPath, 14, 14, 14, 5);
-        int[] frontBody = cropSheetTile(sheetPath, 14, 33, 14, 9);
+        int[] frontLid = flipVertical(cropSheetTile(sheetPath, 14, 14, 14, 5));
+        int[] frontBody = flipVertical(cropSheetTile(sheetPath, 14, 33, 14, 10));
         int[] front = combineVertical(frontLid, 5, frontBody, 11);
-        // Add classic silver latch in front upper center
+        // Crisp Minecraft silver latch on front upper center
         for (int ly = 4; ly <= 7; ly++) {
-            front[ly * 16 + 7] = 0xFFD8D8D8;
-            front[ly * 16 + 8] = 0xFFB8B8B8;
+            front[ly * 16 + 7] = (ly == 4 || ly == 7) ? 0xFF7A7A7A : 0xFFDCDCDC;
+            front[ly * 16 + 8] = (ly == 4 || ly == 7) ? 0xFF6B6B6B : 0xFFC2C2C2;
         }
         return new BlockTexPack(top, bottom != null ? bottom : top, front, side, side);
     }
@@ -606,6 +685,30 @@ public final class SleekTextureSampler {
             out[i] = (a << 24) | (r << 16) | (g << 8) | b;
         }
         return out;
+    }
+
+    private static boolean propEquals(BlockState state, String propName, String expectedLower) {
+        for (var prop : state.getProperties()) {
+            if (prop.getName().equals(propName)) {
+                return String.valueOf(state.getValue(prop)).equalsIgnoreCase(expectedLower);
+            }
+        }
+        return false;
+    }
+
+    private static int propInt(BlockState state, String propName, int fallback) {
+        for (var prop : state.getProperties()) {
+            if (prop.getName().equals(propName)) {
+                Object v = state.getValue(prop);
+                if (v instanceof Integer iv) return iv;
+                try {
+                    return Integer.parseInt(String.valueOf(v));
+                } catch (NumberFormatException ignored) {
+                    return fallback;
+                }
+            }
+        }
+        return fallback;
     }
 
     private static int[] solidTile(int argb) {
