@@ -3,6 +3,7 @@ package com.sleek.blueprint;
 import com.sleek.SleekClient;
 import com.sleek.config.SleekConfig;
 import com.sleek.config.SleekSessionStore;
+import com.sleek.human.AutoDigController;
 import com.sleek.human.HumanPlacer;
 import com.sleek.human.RedstonePlacementRules;
 import com.sleek.human.ScaffoldController;
@@ -191,6 +192,7 @@ public final class BlueprintManager {
 
     public static void clearPlacement(boolean persistClear) {
         HumanPlacer.stop();
+        AutoDigController.stop();
         ScaffoldController.clearPlacedHistory();
         activeBlueprint = null;
         activeBlueprintPath = null;

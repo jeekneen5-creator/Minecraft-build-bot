@@ -5,11 +5,14 @@ import net.minecraft.util.Mth;
 import java.util.Random;
 
 /**
- * Shared biomechanical timing, 1/f pink-noise flow, ex-Gaussian latency, and session-personality
- * engine used across camera, placement, hotbar, chest, navigation, scaffolding, and clutch controllers.
+ * Shared biomechanical timing, 1/f pink-noise flow, ex-Gaussian latency, stochastic volatility
+ * clustering, post-error slowing, and session-personality engine used across camera, placement,
+ * digging, XP repair, hotbar, chest, navigation, scaffolding, and clutch controllers.
  *
  * Models real human motor control signatures:
  * - Voss-McCartney 6-octave 1/f pink noise for correlated multi-timescale "flow waves"
+ * - Ornstein-Uhlenbeck heteroscedastic volatility clustering (tight vs loose timing stretches)
+ * - Rabbitt's post-error slowing after overshoots, misclicks, or wrong-block fixes
  * - Ex-Gaussian (Gaussian core + exponential attention tail) timing distributions
  * - Gradual session fatigue that recovers naturally during inspect / AFK breaks
  * - Consistent per-launch player personality traits (handedness, wrist arc, hotbar & sprint habits)
@@ -32,9 +35,11 @@ public final class HumanRhythmEngine {
     private static float pinkSum = 0f;
     private static float currentPink = 0f;
 
-    // Session motor warmth & gradual fatigue state
-    private static float flowWarmth = 0f;     // 0.0 -> 0.09 (brief rhythmic speed-up during bursts)
-    private static float fatigueLevel = 0f;   // 0.0 -> 0.26 (gradual slowdown over long sessions)
+    // Session motor warmth, gradual fatigue, heteroscedastic volatility & post-error slowing
+    private static float flowWarmth = 0f;        // 0.0 -> 0.09 (brief rhythmic speed-up during bursts)
+    private static float fatigueLevel = 0f;      // 0.0 -> 0.26 (gradual slowdown over long sessions)
+    private static float volatilityScale = 1.0f; // 0.78 -> 1.32 (clustered variance regimes)
+    private static float postErrorSlowdown = 0f; // 0.0 -> 0.28 (Rabbitt's post-error slowing)
     private static double posturalPhase = RNG.nextDouble() * Math.PI * 2.0;
 
     static {
@@ -69,8 +74,8 @@ public final class HumanRhythmEngine {
     }
 
     /**
-     * Records a completed human motor action (block place, chest click, scaffold step, etc.),
-     * gently evolving the 1/f flow wave, motor warmth, and subtle long-session fatigue.
+     * Records a completed human motor action (block place, dig, chest click, scaffold step, etc.),
+     * gently evolving the 1/f flow wave, volatility regime, motor warmth, post-error decay, and fatigue.
      */
     public static void recordAction(boolean inBurst) {
         nextPinkNoise();
@@ -79,7 +84,26 @@ public final class HumanRhythmEngine {
         } else {
             flowWarmth *= 0.65f;
         }
+        // Smooth mean-reverting Ornstein-Uhlenbeck volatility clustering
+        float volShock = (float) (RNG.nextGaussian() * 0.065);
+        volatilityScale = Mth.clamp(volatilityScale + (1.0f - volatilityScale) * 0.14f + volShock, 0.78f, 1.32f);
+        // Rabbitt's post-error slowing decays across the next 2-3 normal actions
+        if (postErrorSlowdown > 0.005f) {
+            postErrorSlowdown *= 0.56f;
+        } else {
+            postErrorSlowdown = 0f;
+        }
         fatigueLevel = Math.min(0.26f, fatigueLevel + 0.00055f);
+    }
+
+    /**
+     * Records a small motor slip (hotbar overshoot, misclick, accidental misplace, config overshoot).
+     * Triggers authentic Rabbitt's post-error slowing on the next 1-3 actions.
+     */
+    public static void recordMicroError() {
+        flowWarmth *= 0.35f;
+        postErrorSlowdown = Math.min(0.28f, postErrorSlowdown + 0.12f + RNG.nextFloat() * 0.10f);
+        volatilityScale = Mth.clamp(volatilityScale + 0.08f, 0.78f, 1.32f);
     }
 
     /**
@@ -88,6 +112,9 @@ public final class HumanRhythmEngine {
     public static void recordRestTicks(int ticks) {
         if (ticks <= 0) return;
         flowWarmth *= (ticks > 15 ? 0.25f : 0.70f);
+        if (ticks >= 12) {
+            postErrorSlowdown *= 0.45f;
+        }
         float recovery = Math.min(0.26f, ticks / 6000.0f);
         fatigueLevel = Math.max(0.0f, fatigueLevel - recovery);
         if (ticks >= 40) {
@@ -98,36 +125,60 @@ public final class HumanRhythmEngine {
     public static void resetSessionFatigue() {
         fatigueLevel = 0f;
         flowWarmth = 0f;
+        postErrorSlowdown = 0f;
+        volatilityScale = 1.0f;
     }
 
     /**
      * Combined human pace multiplier incorporating session personality, 1/f flow wave,
-     * motor warmth, and gradual fatigue. Centered around 1.0 (~0.78..1.42).
+     * motor warmth, post-error slowing, and gradual fatigue. Centered around 1.0 (~0.78..1.52).
      */
     public static float getPaceMultiplier() {
         float wave = currentPink * 0.13f;
-        return Mth.clamp(1.0f + SESSION_PACE_BIAS + wave + fatigueLevel - flowWarmth, 0.78f, 1.44f);
+        return Mth.clamp(1.0f + SESSION_PACE_BIAS + wave + fatigueLevel + postErrorSlowdown - flowWarmth, 0.78f, 1.52f);
+    }
+
+    /**
+     * Current clustered motor jitter/variance scale (~0.78..1.32) for non-stationary realism.
+     */
+    public static float getJitterScale() {
+        return volatilityScale;
     }
 
     /**
      * Samples an ex-Gaussian timing interval (Gaussian motor core + exponential cognitive tail),
-     * modulated subtly by the live 1/f pink-noise flow wave.
+     * modulated by the live 1/f pink-noise flow wave and stochastic volatility regime.
      */
     public static int exGaussianTicks(double mu, double sigma, double tau, int min, int max) {
         double pace = getPaceMultiplier();
+        double vol = volatilityScale;
         double u = Math.max(1.0e-6, 1.0 - RNG.nextDouble());
-        double expTail = tau > 1.0e-4 ? (-tau * Math.log(u)) : 0.0;
-        double sample = (mu * pace) + (RNG.nextGaussian() * sigma) + (expTail * (0.85 + 0.30 * Math.max(0.0, currentPink)));
+        double expTail = tau > 1.0e-4 ? (-tau * vol * Math.log(u)) : 0.0;
+        double sample = (mu * pace)
+                + (RNG.nextGaussian() * sigma * vol)
+                + (expTail * (0.85 + 0.30 * Math.max(0.0, currentPink)));
         return Mth.clamp((int) Math.round(sample), min, max);
     }
 
     /**
-     * Samples a log-normal interval modulated by the live 1/f pink-noise wave.
+     * Samples a log-normal interval modulated by the live 1/f pink-noise wave and volatility regime.
      */
     public static int pinkLogNormalTicks(double median, double sigma, int min, int max) {
         double modulated = median * getPaceMultiplier();
-        double sample = modulated * Math.exp(RNG.nextGaussian() * sigma);
+        double sample = modulated * Math.exp(RNG.nextGaussian() * sigma * volatilityScale);
         return Mth.clamp((int) Math.round(sample), min, max);
+    }
+
+    /**
+     * Computes a Fitts'-Law approach-biased face hit offset in [-halfSpan, +halfSpan]:
+     * real mice tend to stop slightly early on the entry side of a target block face rather than
+     * sampling a flat uniform square.
+     */
+    public static double approachBiasedOffset(double approachDelta, double halfSpan) {
+        double bias = Mth.clamp(approachDelta * 0.22, -halfSpan * 0.45, halfSpan * 0.45);
+        // Triangular/Gaussian core centered slightly toward entry side
+        double noise = (RNG.nextGaussian() * 0.42 * volatilityScale) * halfSpan;
+        return Mth.clamp(bias + noise, -halfSpan, halfSpan);
     }
 
     /**

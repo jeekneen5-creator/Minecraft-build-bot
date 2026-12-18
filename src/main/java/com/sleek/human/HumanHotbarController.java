@@ -81,6 +81,7 @@ public final class HumanHotbarController {
                     inv.setSelectedSlot(adj);
                     overshootPending = true;
                     overshootHoldTicks = HumanRhythmEngine.exGaussianTicks(2.4, 0.7, 1.1, 2, 6);
+                    HumanRhythmEngine.recordMicroError();
                     return false;
                 }
             }
@@ -141,6 +142,7 @@ public final class HumanHotbarController {
                 inv.setSelectedSlot(overSlot);
                 overshootPending = true;
                 overshootHoldTicks = HumanRhythmEngine.exGaussianTicks(2.0, 0.6, 0.9, 1, 5);
+                HumanRhythmEngine.recordMicroError();
                 return false;
             }
         }

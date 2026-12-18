@@ -14,8 +14,10 @@ import com.sleek.conformance.ProtocolTrace;
 import com.sleek.conformance.RotationFreeze;
 import com.sleek.conformance.StationaryGate;
 import com.sleek.conformance.TranslationProbeGuard;
+import com.sleek.human.AutoDigController;
 import com.sleek.human.HumanLookController;
 import com.sleek.human.HumanPlacer;
+import com.sleek.human.XpBottleRepairController;
 import com.sleek.ui.SleekDashboardScreen;
 import com.sleek.ui.SleekHud;
 import com.sleek.ui.SleekIntroScreen;
@@ -62,12 +64,16 @@ public class SleekClient implements ClientModInitializer {
                 SleekSessionStore.flushSync();
             }
             HumanPlacer.stop();
+            AutoDigController.stop();
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             if (activeWorldKey != null) {
                 SleekSessionStore.saveCurrentWorld();
             }
             HumanPlacer.stop();
+            AutoDigController.stop();
+            XpBottleRepairController.reset(client);
+            XpBottleRepairController.clearHistory();
             HumanLookController.resetAll();
             RotationFreeze.reset();
             StationaryGate.reset();
@@ -129,7 +135,8 @@ public class SleekClient implements ClientModInitializer {
 
             if (client.player != null && !client.isPaused()) {
                 boolean flushed = HumanLookController.flushPendingFrameStep(client.player);
-                if ((flushed || HumanPlacer.isSessionActive()) && client.level != null) {
+                if ((flushed || HumanPlacer.isSessionActive() || AutoDigController.isSessionActive()
+                        || XpBottleRepairController.isActive()) && client.level != null) {
                     refreshCrosshairHitResult(client);
                 }
                 StationaryGate.tick(client.player);
@@ -153,12 +160,15 @@ public class SleekClient implements ClientModInitializer {
                     RotationFreeze.reset();
                     StationaryGate.reset();
                     ScaffoldController.clearPlacedHistory();
-                    if (HumanPlacer.isSessionActive()) {
+                    XpBottleRepairController.reset(client);
+                    boolean wasActive = HumanPlacer.isSessionActive() || AutoDigController.isSessionActive();
+                    if (wasActive) {
                         HumanPlacer.stop();
+                        AutoDigController.stop();
                         paused = false;
                         if (client.player != null) {
                             client.gui.hud.setOverlayMessage(
-                                    Component.literal("§e[Sleek] Builder stopped (dimension changed)"),
+                                    Component.literal("§e[Sleek] Stopped (dimension changed)"),
                                     false
                             );
                         }
@@ -207,7 +217,8 @@ public class SleekClient implements ClientModInitializer {
             }
 
             while (panicStopKey.consumeClick()) {
-                if (!HumanPlacer.isSessionActive() && !paused) {
+                boolean activeSession = HumanPlacer.isSessionActive() || AutoDigController.isSessionActive();
+                if (!activeSession && !paused) {
                     HumanNavigator.stop(client);
                     continue;
                 }
@@ -216,8 +227,9 @@ public class SleekClient implements ClientModInitializer {
                     HumanNavigator.stop(client);
                 }
                 if (client.player != null) {
+                    String role = AutoDigController.isSessionActive() ? "Digger" : "Builder";
                     client.gui.hud.setOverlayMessage(
-                            Component.literal(paused ? "§e[Sleek] Builder Paused" : "§b[Sleek] Builder Resumed"),
+                            Component.literal(paused ? "§e[Sleek] " + role + " Paused" : "§b[Sleek] " + role + " Resumed"),
                             false
                     );
                 }
@@ -225,6 +237,7 @@ public class SleekClient implements ClientModInitializer {
 
             BlueprintManager.tickStats();
             HumanPlacer.tick(client);
+            AutoDigController.tick(client);
         });
 
         debugLog("Initialized client modules (native A* pathfinder ready)");

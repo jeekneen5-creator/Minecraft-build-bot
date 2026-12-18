@@ -5,6 +5,7 @@ import com.sleek.blueprint.Blueprint;
 import com.sleek.blueprint.BlueprintManager;
 import com.sleek.blueprint.MaterialTracker;
 import com.sleek.config.SleekConfig;
+import com.sleek.human.AutoDigController;
 import com.sleek.human.HumanPlacer;
 import com.sleek.survival.SurvivalSupplyManager;
 import net.minecraft.client.DeltaTracker;
@@ -122,13 +123,16 @@ public final class SleekHud {
     }
 
     private static int renderMainStatusPill(GuiGraphicsExtractor graphics, Font font, boolean hasBp, float dt, float easedAlpha) {
-        float rawProgress = hasBp ? BlueprintManager.getProgress() : 0f;
+        boolean diggingSession = AutoDigController.isSessionActive();
+        float rawProgress = diggingSession
+                ? AutoDigController.getDigProgress()
+                : (hasBp ? BlueprintManager.getProgress() : 0f);
         displayProgress = SleekTheme.approach(displayProgress, rawProgress, 10f, dt);
         barReveal = SleekTheme.approach(barReveal, hasBp ? 1f : 0f, 11f, dt);
         int pct = Math.round(rawProgress * 100f);
 
         String layerTag = "";
-        if (hasBp && SleekConfig.get().layerByLayer) {
+        if (hasBp && !diggingSession && SleekConfig.get().layerByLayer) {
             int layerNum = BlueprintManager.getDisplayLayerNumber();
             int totalLayers = BlueprintManager.getActiveBlueprint().height();
             if (layerNum > 0 && totalLayers > 0) {
@@ -141,6 +145,15 @@ public final class SleekHud {
         if (SleekClient.isPaused()) {
             statusText = "PAUSED  [P]";
             targetAccent = SleekTheme.STATUS_AMBER;
+        } else if (AutoDigController.isRunning()) {
+            String live = AutoDigController.getStatusText();
+            statusText = live + "  " + pct + "%";
+            boolean stalled = live.startsWith("LOW ")
+                    || live.startsWith("NO ")
+                    || live.startsWith("CANT ")
+                    || live.startsWith("NEED")
+                    || live.equals("STALLED");
+            targetAccent = stalled ? SleekTheme.STATUS_AMBER : SleekTheme.STATUS_GREEN;
         } else if (HumanPlacer.isRunning()) {
             String live = HumanPlacer.getStatusText();
             statusText = live + layerTag + "  " + pct + "%";

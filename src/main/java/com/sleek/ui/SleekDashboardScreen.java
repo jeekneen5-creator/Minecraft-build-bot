@@ -7,6 +7,7 @@ import com.sleek.blueprint.BlueprintLibrary;
 import com.sleek.blueprint.BlueprintManager;
 import com.sleek.config.SleekConfig;
 import com.sleek.config.SleekSessionStore;
+import com.sleek.human.AutoDigController;
 import com.sleek.human.HumanPlacer;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
@@ -27,7 +28,7 @@ public class SleekDashboardScreen extends Screen {
         BLUEPRINTS("Blueprints", "Load, position & build schematics"),
         MATERIALS("Block List", "Blocks & items needed for this build"),
         HUMANIZER("Humanizer", "Camera curves, rhythm & quirks"),
-        SURVIVAL("Survival", "Scaffolding & chest restocking"),
+        SURVIVAL("Survival", "Digging, XP repair & supply chests"),
         SAFETY("Safety", "Main-account guards & HUD");
 
         final String label;
@@ -90,7 +91,9 @@ public class SleekDashboardScreen extends Screen {
     public SleekDashboardScreen(Screen parent) {
         super(Component.literal("Sleek Client"));
         this.parent = parent;
-        this.displayBuildProgress = BlueprintManager.getProgress();
+        this.displayBuildProgress = AutoDigController.isSessionActive()
+                ? AutoDigController.getDigProgress()
+                : BlueprintManager.getProgress();
         if (!bootSplashPlayedThisLaunch) {
             bootSplashPlayedThisLaunch = true;
             this.playingBootSplash = true;
@@ -151,7 +154,10 @@ public class SleekDashboardScreen extends Screen {
         float easedOpen = SleekTheme.easeOutQuint(openProgress);
         float tabEase = SleekTheme.easeOutQuint(tabTransition);
 
-        displayBuildProgress = SleekTheme.approach(displayBuildProgress, BlueprintManager.getProgress(), 9f, dt);
+        float targetProgress = AutoDigController.isSessionActive()
+                ? AutoDigController.getDigProgress()
+                : BlueprintManager.getProgress();
+        displayBuildProgress = SleekTheme.approach(displayBuildProgress, targetProgress, 9f, dt);
 
         clickZones.clear();
         sliderHitboxes.clear();
@@ -452,43 +458,90 @@ public class SleekDashboardScreen extends Screen {
             SleekTheme.drawGlassCard(g, x, curY, w, cardH, 0.55f, alpha);
 
             boolean building = HumanPlacer.isRunning();
-            boolean pausedSession = SleekClient.isPaused() && HumanPlacer.isSessionActive();
-            int stateDotCol = building ? SleekTheme.STATUS_GREEN : (pausedSession ? SleekTheme.STATUS_AMBER : SleekTheme.ACCENT_CYAN);
+            boolean pausedBuild = SleekClient.isPaused() && HumanPlacer.isSessionActive();
+            boolean digging = AutoDigController.isRunning();
+            boolean pausedDig = SleekClient.isPaused() && AutoDigController.isSessionActive();
+            SleekConfig cfg = SleekConfig.get();
+
+            int stateDotCol = (building || digging)
+                    ? SleekTheme.STATUS_GREEN
+                    : ((pausedBuild || pausedDig) ? SleekTheme.STATUS_AMBER : SleekTheme.ACCENT_CYAN);
             SleekTheme.drawGlowDot(g, x + 11, curY + 10, 5, stateDotCol, animTime, alpha);
 
-            int pct = Math.round(BlueprintManager.getProgress() * 100f);
-            String progressLabel = BlueprintManager.getPlacedCount() + " / " + BlueprintManager.getTotalCount() + " (" + pct + "%)";
+            String progressLabel;
+            if (AutoDigController.isSessionActive()) {
+                int digPct = Math.round(AutoDigController.getDigProgress() * 100f);
+                String modeTag = cfg.dig3x3Mode ? "3x3" : "1x1";
+                progressLabel = "Dig " + modeTag + ": " + AutoDigController.getRemainingDigBlocks() + " left (" + digPct + "%)";
+            } else {
+                int pct = Math.round(BlueprintManager.getProgress() * 100f);
+                progressLabel = BlueprintManager.getPlacedCount() + " / " + BlueprintManager.getTotalCount() + " (" + pct + "%)";
+            }
             String activeName = SleekTheme.trimText(this.font, BlueprintManager.getActiveBlueprint().name(),
                     Math.max(60, w - this.font.width(progressLabel) - 34));
 
             g.text(this.font, activeName, x + 21, curY + 8, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
             g.text(this.font, progressLabel, x + w - this.font.width(progressLabel) - 10, curY + 8,
-                    SleekTheme.withAlpha(SleekTheme.ACCENT_CYAN, alpha), false);
+                    SleekTheme.withAlpha(AutoDigController.isSessionActive() ? SleekTheme.STATUS_GREEN : SleekTheme.ACCENT_CYAN, alpha), false);
 
             // Animated shimmering progress bar
             SleekTheme.drawAnimatedProgressBar(g, x + 10, curY + 22, w - 20, 4, displayBuildProgress, animTime, alpha);
 
-            // Row 1 controls
+            // Row 1 controls (Place, Rotate, Dig Area, Start/Stop Building, Clear)
             int row1Y = curY + 32;
-            String mainBtnLabel = building ? "Stop Building" : (pausedSession ? "Resume Building" : "Start Building");
+            int innerW = w - 20;
+            int btnGap = 4;
+            int hereW = innerW < 330 ? 46 : 60;
+            int rotW = innerW < 330 ? 44 : 56;
+            int digW = innerW < 330 ? 58 : 72;
+            int clearW = 44;
+            int buildW = Math.max(64, innerW - hereW - rotW - digW - clearW - btnGap * 4);
 
-            drawActionButton(g, "bp_here", x + 10, row1Y, 72, 18, "Place Here", false,
+            String digBtnLabel = digging
+                    ? "Stop Dig"
+                    : (pausedDig ? "Resume Dig" : (cfg.dig3x3Mode ? "Dig 3x3" : "Dig Area"));
+            String mainBtnLabel = building
+                    ? "Stop Building"
+                    : (pausedBuild ? "Resume" : (buildW < 88 ? "Start Build" : "Start Building"));
+
+            int bx = x + 10;
+            drawActionButton(g, "bp_here", bx, row1Y, hereW, 18, hereW < 58 ? "Place" : "Place Here", false,
                     mouseX, mouseY, dt, alpha, BlueprintManager::placeInFrontOfPlayer);
-            drawActionButton(g, "bp_rot", x + 86, row1Y, 64, 18, "Rotate 90", false,
+            bx += hereW + btnGap;
+            drawActionButton(g, "bp_rot", bx, row1Y, rotW, 18, "Rot 90", false,
                     mouseX, mouseY, dt, alpha, BlueprintManager::rotateClockwise);
-            drawActionButton(g, "bp_start", x + 154, row1Y, Math.max(68, w - 218), 18,
-                    mainBtnLabel, !building, mouseX, mouseY, dt, alpha, () -> {
+            bx += rotW + btnGap;
+            drawActionButton(g, "bp_dig", bx, row1Y, digW, 18, digBtnLabel, digging,
+                    mouseX, mouseY, dt, alpha, () -> {
+                        if (digging) {
+                            AutoDigController.stop();
+                        } else if (pausedDig) {
+                            SleekClient.setPaused(false);
+                            onClose();
+                        } else {
+                            AutoDigController.start(false);
+                            onClose();
+                        }
+                    });
+            bx += digW + btnGap;
+            drawActionButton(g, "bp_start", bx, row1Y, buildW, 18,
+                    mainBtnLabel, !building && !digging, mouseX, mouseY, dt, alpha, () -> {
                         if (building) {
                             HumanPlacer.stop();
-                        } else if (pausedSession) {
+                        } else if (pausedBuild) {
                             SleekClient.setPaused(false);
+                            onClose();
+                        } else if (cfg.autoDigBeforeBuild
+                                && this.minecraft != null && this.minecraft.level != null
+                                && AutoDigController.hasBlocksToDig(this.minecraft.level)) {
+                            AutoDigController.start(true);
                             onClose();
                         } else {
                             HumanPlacer.start();
                             onClose();
                         }
                     });
-            drawActionButton(g, "bp_clear", x + w - 58, row1Y, 48, 18, "Clear", false,
+            drawActionButton(g, "bp_clear", x + w - clearW - 10, row1Y, clearW, 18, "Clear", false,
                     mouseX, mouseY, dt, alpha, BlueprintManager::clearPlacement);
 
             // Row 2 controls: Fine X / Y / Z Nudge + Save & Hide
@@ -725,6 +778,10 @@ public class SleekDashboardScreen extends Screen {
         curY += cardH + 6;
 
         List<ToggleRow> toggles = List.of(
+                new ToggleRow("dig_before", "Auto-Dig Before Building", "Excavate underground schematic area first, then build",
+                        () -> cfg.autoDigBeforeBuild, v -> cfg.autoDigBeforeBuild = v),
+                new ToggleRow("xp_repair", "Auto XP Bottle Repair", "Mend low-durability tools using inventory XP bottles",
+                        () -> cfg.autoXpRepair, v -> cfg.autoXpRepair = v),
                 new ToggleRow("scaff", "Use Bamboo Scaffolding", "Climb real scaffolding instead of dirt pillars",
                         () -> cfg.useBambooScaffolding, v -> cfg.useBambooScaffolding = v),
                 new ToggleRow("scaff_clean", "Auto-Cleanup Scaffolding", "Break bottom scaffolding & collect drops",
@@ -741,11 +798,15 @@ public class SleekDashboardScreen extends Screen {
                         () -> cfg.autoSortHotbar, v -> cfg.autoSortHotbar = v)
         );
 
+        SliderRow xpThreshold = new SliderRow("xp_repair_pct", "XP Repair Durability", "Throw inventory XP bottles when tool drops below",
+                0.08f, 0.65f, () -> cfg.xpRepairThreshold, v -> cfg.xpRepairThreshold = v,
+                v -> Math.round(v * 100) + "% left");
         SliderRow threshold = new SliderRow("restock_pct", "Restock Trigger Threshold", "Walk to chests when stack drops below",
                 0.05f, 0.50f, () -> cfg.restockThreshold, v -> cfg.restockThreshold = v,
                 v -> Math.round(v * 100) + "% stack");
 
-        int totalContentH = toggles.size() * 32 + 37;
+        int digModeCardH = 44;
+        int totalContentH = (digModeCardH + 6) + toggles.size() * 32 + 37 * 2;
         int listH = Math.max(40, (y + h) - curY);
         int maxScroll = Math.max(0, totalContentH - listH);
         survivalScrollTarget = Math.clamp(survivalScrollTarget, 0.0, maxScroll);
@@ -756,12 +817,45 @@ public class SleekDashboardScreen extends Screen {
         int clipBottom = y + h;
         g.enableScissor(x - 2, clipTop, x + w + 2, clipBottom);
         int drawY = curY - (int) Math.round(survivalScroll);
+
+        // Underground Auto-Digger Pickaxe Mode selector card (Normal 1x1 vs 3x3 Pickaxe)
+        if (drawY + digModeCardH > clipTop && drawY < clipBottom) {
+            SleekTheme.drawGlassCard(g, x, drawY, cardW, digModeCardH, 0.25f, alpha);
+            g.text(this.font, "Auto-Digger Pickaxe Mode", x + 10, drawY + 6,
+                    SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
+            String modeBadge = cfg.dig3x3Mode ? "3x3 AREA" : "1x1 NORMAL";
+            SleekTheme.drawBadge(g, this.font, modeBadge, x + cardW - this.font.width(modeBadge) - 18, drawY + 4,
+                    SleekTheme.withAlpha(cfg.dig3x3Mode ? 0x2A34D399 : 0x2638BDF8, alpha),
+                    SleekTheme.withAlpha(cfg.dig3x3Mode ? SleekTheme.STATUS_GREEN : SleekTheme.ACCENT_CYAN, alpha));
+
+            int modeBtnY = drawY + 21;
+            int modeGap = 6;
+            int modeBtnW = (cardW - 20 - modeGap) / 2;
+            if (modeBtnY + 17 > clipTop && modeBtnY < clipBottom) {
+                drawActionButton(g, "dig_mode_1x1", x + 10, modeBtnY, modeBtnW, 17, "Normal Pickaxe (1x1)",
+                        !cfg.dig3x3Mode, mouseX, mouseY, dt, alpha, () -> {
+                            cfg.dig3x3Mode = false;
+                            SleekConfig.save();
+                        });
+                drawActionButton(g, "dig_mode_3x3", x + 10 + modeBtnW + modeGap, modeBtnY, modeBtnW, 17, "3x3 Pickaxe",
+                        cfg.dig3x3Mode, mouseX, mouseY, dt, alpha, () -> {
+                            cfg.dig3x3Mode = true;
+                            SleekConfig.save();
+                        });
+            }
+        }
+        drawY += digModeCardH + 6;
+
         for (ToggleRow row : toggles) {
             if (drawY + 30 > clipTop && drawY < clipBottom) {
                 drawToggleCard(g, x, drawY, cardW, row, mouseX, mouseY, dt, alpha, clipTop, clipBottom);
             }
             drawY += 32;
         }
+        if (drawY + 34 > clipTop && drawY < clipBottom) {
+            drawSliderCard(g, x, drawY + 1, cardW, xpThreshold, mouseX, mouseY, dt, alpha, clipTop, clipBottom);
+        }
+        drawY += 37;
         if (drawY + 34 > clipTop && drawY < clipBottom) {
             drawSliderCard(g, x, drawY + 1, cardW, threshold, mouseX, mouseY, dt, alpha, clipTop, clipBottom);
         }

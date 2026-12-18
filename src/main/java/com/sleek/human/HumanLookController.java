@@ -233,6 +233,28 @@ public final class HumanLookController {
                 Mth.clamp(player.getXRot() + dy * gcd, -90.0f, 90.0f));
     }
 
+    /**
+     * Gentle physiological 1-2 mouse-count hand drift while continuously holding left-click on a block,
+     * softly pulled back toward {@code anchorPoint} so the crosshair never freezes at 0.000° for 10+ ticks
+     * and never wanders off the block face.
+     */
+    public static void applyMiningMicroDrift(LocalPlayer player, Vec3 anchorPoint) {
+        if (player == null || anchorPoint == null || active || RotationFreeze.isPinned()) return;
+        if (RNG.nextFloat() > 0.30f * HumanRhythmEngine.getJitterScale()) return;
+        float[] ideal = computeAngles(player.getEyePosition(), anchorPoint);
+        float errYaw = Mth.wrapDegrees(ideal[0] - player.getYRot());
+        float errPitch = ideal[1] - player.getXRot();
+        float gcd = getMouseGcd();
+        float wave = HumanRhythmEngine.nextPosturalWave(0.18f);
+        double wantX = (errYaw * 0.18 + (RNG.nextGaussian() * 0.65 + wave * 0.35) * gcd) / Math.max(1.0e-4f, gcd);
+        double wantY = (errPitch * 0.18 + (RNG.nextGaussian() * 0.58 + wave * 0.28) * gcd) / Math.max(1.0e-4f, gcd);
+        long dx = Math.clamp(Math.round(wantX), -2L, 2L);
+        long dy = Math.clamp(Math.round(wantY), -2L, 2L);
+        if (dx == 0L && dy == 0L) return;
+        applyQuantizedRotation(player, player.getYRot() + dx * gcd,
+                Mth.clamp(player.getXRot() + dy * gcd, -90.0f, 90.0f));
+    }
+
     public static void resetAll() {
         clear();
         pendingCountsX = 0L;

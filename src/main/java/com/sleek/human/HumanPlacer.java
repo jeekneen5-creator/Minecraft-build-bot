@@ -225,6 +225,9 @@ public final class HumanPlacer {
 
     public static void start() {
         if (!BlueprintManager.hasPlacement()) return;
+        if (AutoDigController.isSessionActive()) {
+            AutoDigController.stop();
+        }
         running = true;
         SleekClient.setPaused(false);
         activeAction = null;
@@ -377,6 +380,7 @@ public final class HumanPlacer {
         ScaffoldController.reset(mc);
         WaterClutchController.stop(mc);
         SurvivalSupplyManager.stop(mc);
+        XpBottleRepairController.reset(mc);
         statusText = "IDLE";
     }
 
@@ -564,6 +568,7 @@ public final class HumanPlacer {
     public static String getStatusText() {
         if (SleekClient.isPaused()) return "PAUSED";
         if (WaterClutchController.isBusy()) return WaterClutchController.getStatusText();
+        if (XpBottleRepairController.isActive()) return XpBottleRepairController.getStatusText();
         if (SurvivalSupplyManager.isBusy()) return SurvivalSupplyManager.getStatusText();
         if (ScaffoldController.isBusy()) return ScaffoldController.getStatusText();
         return statusText;
@@ -610,6 +615,7 @@ public final class HumanPlacer {
             ScaffoldController.pause(mc);
             WaterClutchController.stop(mc);
             SurvivalSupplyManager.stop(mc);
+            XpBottleRepairController.reset(mc);
             walkingForTarget = null;
             walkingToSpot = null;
             lastObservedPlayerPos = null;
@@ -873,6 +879,13 @@ public final class HumanPlacer {
             return;
         }
 
+        if (XpBottleRepairController.isActive()) {
+            if (activeAction != null) clearActiveAim(mc);
+            XpBottleRepairController.tick(mc);
+            statusText = XpBottleRepairController.getStatusText();
+            return;
+        }
+
         if (mc.gui.screen() != null) {
             HumanNavigator.releaseAllKeys(mc);
             if (player.containerMenu != player.inventoryMenu && !SurvivalSupplyManager.isBusy()) {
@@ -909,6 +922,13 @@ public final class HumanPlacer {
             if (onTower && SurvivalSupplyManager.needsFoodFromChest(mc)) {
                 ScaffoldController.beginDescendAndLeave(mc);
                 statusText = ScaffoldController.getStatusText();
+                return;
+            }
+            if (!onTower && !isBreakingActive && !HumanNavigator.isMoving()
+                    && XpBottleRepairController.tryStartRepairIfNeeded(mc, player, activeHotbarSlot)) {
+                statusText = XpBottleRepairController.isActive()
+                        ? XpBottleRepairController.getStatusText()
+                        : SurvivalSupplyManager.getStatusText();
                 return;
             }
         }
@@ -1123,7 +1143,8 @@ public final class HumanPlacer {
                             configureClicksByPos.merge(activeAction.targetPos(), 1, Integer::sum);
                             pendingConfigOvershoot = false;
                             nextAllowedConfigOvershootTick = localTick + 650 + RNG.nextInt(700);
-                            cooldownTicks = 6 + RNG.nextInt(6);
+                            HumanRhythmEngine.recordMicroError();
+                            cooldownTicks = HumanRhythmEngine.exGaussianTicks(7.5, 1.8, 2.5, 5, 16);
                             return;
                         }
                     }
@@ -1378,6 +1399,7 @@ public final class HumanPlacer {
                         if (cfg.microMistakes && !onScaffold && accidentalMisplacePos == null
                                 && localTick >= nextAllowedMistakeTick && RNG.nextFloat() < 0.018f
                                 && tryQueueSafeMicroMistake(player, level, placedAt, placedState, placedItem)) {
+                            HumanRhythmEngine.recordMicroError();
                             return;
                         }
 
@@ -2269,6 +2291,8 @@ public final class HumanPlacer {
                     }
                 } else {
                     miningTicks++;
+                    // Subtle physiological hand drift while holding left-click prevents frozen 0.000° traces
+                    HumanLookController.applyMiningMicroDrift(player, activeAction.hitPoint());
                     // Route both normal and instantBreak continuation through continueDestroyBlock (respects vanilla destroyDelay)
                     performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(), false);
                 }
@@ -3690,7 +3714,7 @@ public final class HumanPlacer {
         if (span <= 0.26) return Mth.clamp((min + max) * 0.5 + (RNG.nextDouble() * 2.0 - 1.0) * span * 0.12, min + 0.01, max - 0.01);
         double margin = Math.min(0.035, span * 0.16);
         double j = Math.clamp(jitterAmt, 0.15f, 1.0f);
-        double spread = Math.min(0.30 * j + 0.05, span * 0.36);
+        double spread = Math.min((0.30 * j + 0.05) * HumanRhythmEngine.getJitterScale(), span * 0.38);
         double triNoise = ((RNG.nextDouble() + RNG.nextDouble()) - 1.0) * spread;
         return Mth.clamp(Mth.lerp(frac, min, max) + triNoise, min + margin, max - margin);
     }
@@ -3930,7 +3954,7 @@ public final class HumanPlacer {
         if (nearest != null) HumanLookController.aimAt(nearest.getEyePosition());
     }
 
-    private static boolean isPhysicalMovementPressed(Minecraft mc) {
+    public static boolean isPhysicalMovementPressed(Minecraft mc) {
         if (mc != null && mc.options != null) {
             return isPhysicalKeyDown(mc.options.keyUp)
                     || isPhysicalKeyDown(mc.options.keyDown)
