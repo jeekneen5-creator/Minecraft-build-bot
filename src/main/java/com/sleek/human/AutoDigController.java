@@ -113,6 +113,10 @@ public final class AutoDigController {
         return statusText;
     }
 
+    public static BlockPos getCurrentTargetPos() {
+        return activeTarget != null ? activeTarget.pos() : null;
+    }
+
     public static int getTotalDigBlocks() {
         return cachedTotalDigBlocks;
     }

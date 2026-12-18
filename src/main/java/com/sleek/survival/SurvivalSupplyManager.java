@@ -3097,6 +3097,41 @@ public final class SurvivalSupplyManager {
         }
     }
 
+    public record ChestTagInfo(String label, int color, boolean activeTarget) {}
+
+    public static ChestTagInfo getChestTagInfo(ClientLevel level, LocalPlayer player, BlockPos chestPos) {
+        if (level == null || chestPos == null) return null;
+        boolean isActive = targetChest != null && targetChest.equals(chestPos)
+                && (phase == Phase.WALK_TO_CHEST || phase == Phase.OPEN_CHEST || phase == Phase.LOOT_CHEST);
+        Map<Item, Integer> mem = currentChestMemory().get(chestPos);
+        if (mem == null) {
+            return new ChestTagInfo("CHEST · UNSCANNED", isActive ? 0xFF38BDF8 : 0xCC94A3B8, isActive);
+        }
+        int matchedNeeded = 0;
+        int totalStored = 0;
+        for (int c : mem.values()) totalStored += c;
+        if (player != null) {
+            Map<Item, Integer> needed = buildShoppingList(player, false);
+            boolean wantsFood = needsFoodRestock(player);
+            for (Map.Entry<Item, Integer> e : mem.entrySet()) {
+                int stock = e.getValue();
+                if (stock <= 0) continue;
+                if (needed.getOrDefault(e.getKey(), 0) > 0) {
+                    matchedNeeded += Math.min(stock, needed.get(e.getKey()));
+                } else if (wantsFood && isSafeFood(new ItemStack(e.getKey()))) {
+                    matchedNeeded += stock;
+                }
+            }
+        }
+        if (matchedNeeded > 0) {
+            return new ChestTagInfo("+" + matchedNeeded + " NEEDED", isActive ? 0xFF34D399 : 0xEE34D399, isActive);
+        }
+        if (totalStored > 0) {
+            return new ChestTagInfo(totalStored + " STORED", isActive ? 0xFF38BDF8 : 0xBB94A3B8, isActive);
+        }
+        return new ChestTagInfo("EMPTY", 0x9964748B, isActive);
+    }
+
     private static boolean containsAnyNeeded(Map<Item, Integer> chestContents, Map<Item, Integer> needed, boolean wantsFood) {
         for (Item item : needed.keySet()) {
             if (chestContents.getOrDefault(item, 0) > 0) return true;

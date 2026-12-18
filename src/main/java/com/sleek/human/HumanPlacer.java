@@ -124,6 +124,8 @@ public final class HumanPlacer {
     private static boolean running = false;
     private static String statusText = "IDLE";
     private static ActionCandidate activeAction = null;
+    private static final List<BlockPos> thoughtPathTargets = new ArrayList<>(4);
+    private static final List<ActionCandidate> thoughtCandidatesScratch = new ArrayList<>(24);
     private static int activeHotbarSlot = -1;
     private static BlockPos prevPlacedPos = null;
     private static BlockPos lastPlacedPos = null;
@@ -587,6 +589,25 @@ public final class HumanPlacer {
 
     public static BlockPos getCurrentTargetPos() {
         return activeAction != null ? activeAction.targetPos() : null;
+    }
+
+    public static BlockState getCurrentTargetState() {
+        if (activeAction != null && activeAction.desiredState() != null && !activeAction.desiredState().isAir()) {
+            return activeAction.desiredState();
+        }
+        if (walkingForTarget != null) {
+            BlockState exp = BlueprintManager.getExpectedState(walkingForTarget);
+            if (exp != null && !exp.isAir()) return exp;
+        }
+        if (lastPlacedPos != null) {
+            BlockState exp = BlueprintManager.getExpectedState(lastPlacedPos);
+            if (exp != null && !exp.isAir()) return exp;
+        }
+        return null;
+    }
+
+    public static List<BlockPos> getThoughtPathTargets() {
+        return thoughtPathTargets.isEmpty() ? List.of() : List.copyOf(thoughtPathTargets);
     }
 
     public static void notifyInteractionClick() { lastInteractionClickTick = localTick; }
@@ -1479,6 +1500,7 @@ public final class HumanPlacer {
                         lastPlacedSectorKey = sectorKey;
                         clearActiveAim(mc);
                         HumanLookController.applyClickMicroRecoil(player);
+                        BlueprintManager.recordPlacementEcho(placedAt, placedState);
                         BlueprintManager.markStatsDirty();
 
                         if (cfg.microMistakes && !onScaffold && accidentalMisplacePos == null
@@ -2989,6 +3011,7 @@ public final class HumanPlacer {
         int runDy = hasRunStep ? (lastPlacedPos.getY() - prevPlacedPos.getY()) : 0;
         int runDz = hasRunStep ? (lastPlacedPos.getZ() - prevPlacedPos.getZ()) : 0;
         ActionCandidate[] best = {null};
+        thoughtCandidatesScratch.clear();
 
         BlueprintManager.forEachBlockNear(eye, activeReach + 0.5, pb -> {
             BlockPos worldPos = pb.worldPos();
@@ -3225,12 +3248,27 @@ public final class HumanPlacer {
             // Subtle tie-jitter between equally safe adjacent blocks breaks grid-like print patterns
             score += (RNG.nextFloat() - 0.5f) * 1.85f;
 
+            ActionCandidate cand = new ActionCandidate(ActionKind.PLACE, worldPos, expected,
+                    support.clickedPos(), support.face(), support.hitVec(),
+                    neededItem, support.needsJump(), support.needsSneak(), score);
+            if (thoughtCandidatesScratch.size() < 24) {
+                thoughtCandidatesScratch.add(cand);
+            }
             if (best[0] == null || score < best[0].score()) {
-                best[0] = new ActionCandidate(ActionKind.PLACE, worldPos, expected,
-                        support.clickedPos(), support.face(), support.hitVec(),
-                        neededItem, support.needsJump(), support.needsSneak(), score);
+                best[0] = cand;
             }
         });
+        thoughtPathTargets.clear();
+        if (best[0] != null && !thoughtCandidatesScratch.isEmpty()) {
+            thoughtCandidatesScratch.sort(Comparator.comparingDouble(ActionCandidate::score));
+            BlockPos chosen = best[0].targetPos();
+            for (int i = 0, n = thoughtCandidatesScratch.size(); i < n && thoughtPathTargets.size() < 3; i++) {
+                BlockPos tp = thoughtCandidatesScratch.get(i).targetPos();
+                if (!tp.equals(chosen) && !thoughtPathTargets.contains(tp)) {
+                    thoughtPathTargets.add(tp);
+                }
+            }
+        }
         return best[0];
     }
 

@@ -8,6 +8,7 @@ import com.sleek.human.HumanPlacer;
 import com.sleek.human.RedstonePlacementRules;
 import com.sleek.human.ScaffoldController;
 import com.sleek.survival.SurvivalSupplyManager;
+import com.sleek.ui.SleekTheme;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
@@ -15,6 +16,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.gizmos.GizmoStyle;
 import net.minecraft.gizmos.Gizmos;
+import net.minecraft.gizmos.TextGizmo;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Inventory;
@@ -52,6 +54,9 @@ public final class BlueprintManager {
     private enum GizmoKind { MISSING, WRONG, WATER, LAVA }
     private record GizmoBlock(BlockPos pos, GizmoKind kind) {}
     private record TowerOutline(BlockPos base, int topY) {}
+    private record PlacementEcho(BlockPos pos, long createdNanos, int accentColor) {}
+
+    private static final List<PlacementEcho> placementEchoes = new ArrayList<>(12);
 
     private static final GizmoStyle STYLE_CHEST = GizmoStyle.strokeAndFill(0xCC34D399, 1.8f, 0x1E34D399);
     private static final GizmoStyle STYLE_WATER_TAG = GizmoStyle.strokeAndFill(0xCC06B6D4, 1.8f, 0x2606B6D4);
@@ -214,6 +219,7 @@ public final class BlueprintManager {
         cachedWorldBlocks = List.of();
         cachedGizmos = List.of();
         cachedTowerOutlines = List.of();
+        placementEchoes.clear();
         MaterialTracker.invalidateCache();
         placedCount = 0;
         wrongCount = 0;
@@ -1053,6 +1059,7 @@ public final class BlueprintManager {
         cachedWorldBlocks = List.of();
         cachedGizmos = List.of();
         cachedTowerOutlines = List.of();
+        placementEchoes.clear();
         MaterialTracker.invalidateCache();
         if (!hasPlacement()) return;
 
@@ -1450,21 +1457,69 @@ public final class BlueprintManager {
         cachedTowerOutlines = towers;
     }
 
+    public static void recordPlacementEcho(BlockPos worldPos, BlockState placedState) {
+        if (worldPos == null || !SleekConfig.get().diegetic3dFx) return;
+        Minecraft mc = Minecraft.getInstance();
+        int col = SleekTheme.deriveChameleonAccent(placedState, mc.level, worldPos, 0xFF34D399);
+        placementEchoes.add(new PlacementEcho(worldPos.immutable(), System.nanoTime(), col));
+        while (placementEchoes.size() > 12) {
+            placementEchoes.remove(0);
+        }
+    }
+
     public static void emitGizmos() {
         Minecraft mc = Minecraft.getInstance();
         ClientLevel level = mc.level;
         if (level == null || mc.player == null) return;
 
+        boolean fxEnabled = SleekConfig.get().diegetic3dFx;
+        long nowNanos = System.nanoTime();
+
         try {
             for (BlockPos chestPos : SurvivalSupplyManager.getTaggedChests()) {
-                if (mc.player.blockPosition().distSqr(chestPos) <= 32 * 32) {
+                double distSq = mc.player.blockPosition().distSqr(chestPos);
+                if (distSq <= 32 * 32) {
                     Gizmos.cuboid(chestPos, 0.012f, STYLE_CHEST);
+                    if (fxEnabled && distSq <= 22 * 22 && (hasPlacement() || SurvivalSupplyManager.isBusy())) {
+                        SurvivalSupplyManager.ChestTagInfo tag = SurvivalSupplyManager.getChestTagInfo(level, mc.player, chestPos);
+                        if (tag != null) {
+                            double bob = Math.sin((nowNanos / 1_000_000_000.0) * 2.4 + chestPos.getX() * 0.7) * 0.035;
+                            Vec3 anchorBase = Vec3.atCenterOf(chestPos).add(0.0, 0.52, 0.0);
+                            Vec3 tagPos = anchorBase.add(0.0, (tag.activeTarget() ? 0.78 : 0.62) + bob, 0.0);
+                            int lineCol = SleekTheme.withAlpha(tag.color(), tag.activeTarget() ? 0.85f : 0.52f);
+                            Gizmos.line(anchorBase, tagPos.add(0.0, -0.10, 0.0), lineCol, tag.activeTarget() ? 2.2f : 1.4f);
+                            Gizmos.billboardText(tag.label(), tagPos,
+                                    TextGizmo.Style.forColorAndCentered(tag.color()).withScale(tag.activeTarget() ? 0.13f : 0.10f))
+                                    .setAlwaysOnTop();
+                        }
+                    }
                 }
             }
 
             for (BlockPos waterPos : SurvivalSupplyManager.getTaggedWaterSources()) {
                 if (mc.player.blockPosition().distSqr(waterPos) <= 48 * 48) {
                     Gizmos.cuboid(waterPos, 0.012f, STYLE_WATER_TAG);
+                }
+            }
+
+            // 3D Placement Impact Echoes (expanding ripple + rising energy filament)
+            if (fxEnabled && !placementEchoes.isEmpty()) {
+                for (int i = placementEchoes.size() - 1; i >= 0; i--) {
+                    PlacementEcho echo = placementEchoes.get(i);
+                    float t = (nowNanos - echo.createdNanos()) / 580_000_000.0f;
+                    if (t >= 1.0f || t < 0f) {
+                        placementEchoes.remove(i);
+                        continue;
+                    }
+                    float eased = SleekTheme.easeOutCubic(t);
+                    float fade = (1.0f - t) * (1.0f - t);
+                    float inflate = 0.015f + eased * 0.24f;
+                    int strokeCol = SleekTheme.withAlpha(echo.accentColor(), fade * 0.92f);
+                    int fillCol = SleekTheme.withAlpha(echo.accentColor(), fade * 0.24f);
+                    Gizmos.cuboid(echo.pos(), inflate, GizmoStyle.strokeAndFill(strokeCol, 2.0f * (1f - t * 0.5f), fillCol));
+                    Vec3 c = Vec3.atCenterOf(echo.pos());
+                    Gizmos.line(c.add(0, 0.45, 0), c.add(0, 0.45 + eased * 0.55, 0),
+                            SleekTheme.withAlpha(0xFFFFFFFF, fade * 0.65f), 1.6f);
                 }
             }
 
@@ -1506,6 +1561,22 @@ public final class BlueprintManager {
                     Gizmos.cuboid(rb.pos(), 0.01f, STYLE_WRONG);
                 } else {
                     Gizmos.cuboid(rb.pos(), 0.005f, STYLE_MISSING);
+                }
+            }
+
+            // Thought-Path Preview: energy thread & ghost frames linking the next 3 upcoming blocks
+            if (fxEnabled && activeTarget != null && HumanPlacer.isRunning()) {
+                List<BlockPos> chain = HumanPlacer.getThoughtPathTargets();
+                Vec3 prevPt = Vec3.atCenterOf(activeTarget);
+                for (int i = 0; i < chain.size(); i++) {
+                    BlockPos nxt = chain.get(i);
+                    float stepFade = 0.68f - i * 0.18f;
+                    int boxCol = SleekTheme.withAlpha(0xFF38BDF8, stepFade);
+                    int fillCol = SleekTheme.withAlpha(0xFF38BDF8, stepFade * 0.16f);
+                    Gizmos.cuboid(nxt, 0.008f, GizmoStyle.strokeAndFill(boxCol, 1.4f, fillCol));
+                    Vec3 nxtPt = Vec3.atCenterOf(nxt);
+                    Gizmos.line(prevPt, nxtPt, SleekTheme.withAlpha(0xFF34D399, stepFade * 0.85f), 1.8f);
+                    prevPt = nxtPt;
                 }
             }
         } catch (IllegalStateException ignored) {

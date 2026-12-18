@@ -60,6 +60,9 @@ public class SleekConfig {
     public float minHealthHearts = 6.0f;           // Pause if health drops below 6 hearts
     public boolean showHud = true;
     public boolean showBlockRequirementsHud = false; // Step-by-step on-screen HUD tab for chest material requirements
+    public boolean showHologramHud = true;  // Live rotating 3D blueprint crystal overlay
+    public boolean chameleonHud = true;     // Tint HUD accents smoothly to the active block material
+    public boolean diegetic3dFx = true;     // 3D placement impact echoes, thought-path & chest tags
     public boolean debugLogs = false;        // Keep latest.log vanilla-clean unless debugging
     public boolean hasSeenIntro = false;     // Plays animated welcome & setup guide on first world join
 

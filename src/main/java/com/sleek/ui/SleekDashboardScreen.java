@@ -883,6 +883,12 @@ public class SleekDashboardScreen extends Screen {
                         () -> cfg.emergencyWaterClutch, v -> cfg.emergencyWaterClutch = v),
                 new ToggleRow("hud", "Show Minimal Corner HUD", "Display Sleek status pill while playing",
                         () -> cfg.showHud, v -> cfg.showHud = v),
+                new ToggleRow("hologram", "3D Blueprint Hologram", "Rotating 3D crystal schematic & live player beacon",
+                        () -> cfg.showHologramHud, v -> cfg.showHologramHud = v),
+                new ToggleRow("chameleon", "Chameleon Material Tinting", "Smoothly tint HUD glow to active block palette",
+                        () -> cfg.chameleonHud, v -> cfg.chameleonHud = v),
+                new ToggleRow("diegetic3d", "Diegetic 3D Echoes & Tags", "Placement ripples, next-block chain & chest stock tags",
+                        () -> cfg.diegetic3dFx, v -> cfg.diegetic3dFx = v),
                 new ToggleRow("debug_logs", "Verbose Debug Logs", "Write [Sleek] logs (off = vanilla-clean latest.log)",
                         () -> cfg.debugLogs, v -> cfg.debugLogs = v)
         );

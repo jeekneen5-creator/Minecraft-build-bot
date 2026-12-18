@@ -3,8 +3,13 @@ package com.sleek.ui;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.core.BlockPos;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.material.MapColor;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -233,6 +238,12 @@ public final class SleekTheme {
 
     public static void drawAnimatedProgressBar(GuiGraphicsExtractor g, int x, int y, int w, int h,
                                                float progress, float animTimeSec, float alphaMult) {
+        drawAnimatedProgressBar(g, x, y, w, h, progress, animTimeSec, ACCENT_CYAN, ACCENT_INDIGO, alphaMult);
+    }
+
+    public static void drawAnimatedProgressBar(GuiGraphicsExtractor g, int x, int y, int w, int h,
+                                               float progress, float animTimeSec,
+                                               int leftColor, int rightColor, float alphaMult) {
         if (w <= 0 || h <= 0 || alphaMult <= 0.01f) return;
         int r = Math.max(1, h / 2);
         fillRounded(g, x, y, w, h, r, withAlpha(CONTROL_BG, alphaMult));
@@ -240,11 +251,103 @@ public final class SleekTheme {
         int fillW = Math.round(w * clamped);
         if (fillW > 0) {
             int actualW = Math.max(Math.min(w, h), fillW);
-            drawShimmerBar(g, x, y, actualW, h, ACCENT_CYAN, ACCENT_INDIGO, animTimeSec, alphaMult);
+            drawShimmerBar(g, x, y, actualW, h, leftColor, rightColor, animTimeSec, alphaMult);
             if (actualW >= 4 && actualW < w) {
                 g.fill(x + actualW - 2, y, x + actualW, y + h, withAlpha(0xCCFFFFFF, alphaMult));
             }
         }
+    }
+
+    /**
+     * Crisp integer Bresenham line renderer using 1px GuiGraphicsExtractor fills (safe across 26.3 Vulkan/Blaze3D).
+     */
+    public static void drawLine(GuiGraphicsExtractor g, int x0, int y0, int x1, int y1, int color) {
+        if (((color >>> 24) & 0xFF) == 0) return;
+        int dx = Math.abs(x1 - x0);
+        int dy = Math.abs(y1 - y0);
+        int sx = x0 < x1 ? 1 : -1;
+        int sy = y0 < y1 ? 1 : -1;
+        int err = dx - dy;
+        int cx = x0;
+        int cy = y0;
+        int guard = 0;
+        while (guard++ < 512) {
+            g.fill(cx, cy, cx + 1, cy + 1, color);
+            if (cx == x1 && cy == y1) break;
+            int e2 = 2 * err;
+            if (e2 > -dy) {
+                err -= dy;
+                cx += sx;
+            }
+            if (e2 < dx) {
+                err += dx;
+                cy += sy;
+            }
+        }
+    }
+
+    /**
+     * Samples the active block material's MapColor and lifts dark/neutral shades into a vivid,
+     * high-contrast HUD accent so obsidian, deepslate, wood, copper, and amethyst all pop cleanly.
+     */
+    public static int deriveChameleonAccent(BlockState state, ClientLevel level, BlockPos pos, int fallback) {
+        if (state == null || state.isAir()) return fallback;
+        if (state.is(Blocks.REDSTONE_WIRE) || state.is(Blocks.REDSTONE_TORCH)
+                || state.is(Blocks.REDSTONE_WALL_TORCH) || state.is(Blocks.REDSTONE_BLOCK)) {
+            return 0xFFFB5A5A;
+        }
+        if (state.is(Blocks.WATER) || state.is(Blocks.BUBBLE_COLUMN)) {
+            return 0xFF38BDF8;
+        }
+        if (state.is(Blocks.LAVA)) {
+            return 0xFFFB923C;
+        }
+        int raw = 0;
+        if (level != null && pos != null) {
+            try {
+                MapColor mc = state.getMapColor(level, pos);
+                if (mc != null && mc != MapColor.NONE) raw = mc.col;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (raw == 0) {
+            try {
+                MapColor def = state.getBlock().defaultMapColor();
+                if (def != null && def != MapColor.NONE) raw = def.col;
+            } catch (Throwable ignored) {
+            }
+        }
+        if (raw == 0) return fallback;
+
+        float r = ((raw >> 16) & 0xFF) / 255f;
+        float g = ((raw >> 8) & 0xFF) / 255f;
+        float b = (raw & 0xFF) / 255f;
+        float max = Math.max(r, Math.max(g, b));
+        float min = Math.min(r, Math.min(g, b));
+        float delta = max - min;
+
+        // Neutral gray/dark stones (cobble, deepslate, obsidian, stone bricks) -> crisp ice/slate-cyan glow
+        if (delta < 0.08f) {
+            return lerpColor(fallback, 0xFFE2E8F0, Math.clamp(max * 0.55f + 0.15f, 0.20f, 0.65f));
+        }
+
+        // Normalize channel brightness so dark woods/terracotta still glow brightly on dark obsidian glass
+        if (max < 0.86f) {
+            float gain = 0.88f / Math.max(0.20f, max);
+            r = Math.min(1f, r * gain);
+            g = Math.min(1f, g * gain);
+            b = Math.min(1f, b * gain);
+        }
+        // Subtle neon saturation boost
+        float luma = r * 0.299f + g * 0.587f + b * 0.114f;
+        r = Math.clamp(luma + (r - luma) * 1.24f, 0f, 1f);
+        g = Math.clamp(luma + (g - luma) * 1.24f, 0f, 1f);
+        b = Math.clamp(luma + (b - luma) * 1.24f, 0f, 1f);
+
+        int ri = Math.round(r * 255f);
+        int gi = Math.round(g * 255f);
+        int bi = Math.round(b * 255f);
+        return 0xFF000000 | (ri << 16) | (gi << 8) | bi;
     }
 
     /**
@@ -429,5 +532,103 @@ public final class SleekTheme {
 
     public static boolean isHovered(double mouseX, double mouseY, int x, int y, int w, int h) {
         return mouseX >= x && mouseX <= x + w && mouseY >= y && mouseY <= y + h;
+    }
+
+    /**
+     * Mechanical rolling odometer text renderer: unchanged digits stay locked while any updated digit
+     * character glides vertically through its own clipped slot.
+     */
+    public static final class OdometerText {
+        private String current = "";
+        private String previous = "";
+        private float[] slotAnim = new float[0];
+        private int[] slotDir = new int[0];
+
+        public void reset() {
+            current = "";
+            previous = "";
+            slotAnim = new float[0];
+            slotDir = new int[0];
+        }
+
+        public void update(String target, float dt) {
+            String next = target != null ? target : "";
+            if (!next.equals(current)) {
+                int len = next.length();
+                float[] nextAnim = new float[len];
+                int[] nextDir = new int[len];
+                String old = current;
+                // Align from right for numeric suffixes when lengths differ slightly
+                int oldLen = old.length();
+                int offset = oldLen - len;
+                for (int i = 0; i < len; i++) {
+                    int oi = i + offset;
+                    char nc = next.charAt(i);
+                    char oc = (oi >= 0 && oi < oldLen) ? old.charAt(oi) : '\0';
+                    if (nc == oc || !Character.isDigit(nc)) {
+                        nextAnim[i] = 1f;
+                        nextDir[i] = 1;
+                    } else {
+                        nextAnim[i] = 0f;
+                        nextDir[i] = (oc == '\0' || nc >= oc) ? 1 : -1;
+                    }
+                }
+                previous = old;
+                current = next;
+                slotAnim = nextAnim;
+                slotDir = nextDir;
+            }
+            for (int i = 0; i < slotAnim.length; i++) {
+                if (slotAnim[i] < 1f) {
+                    slotAnim[i] = Math.min(1f, slotAnim[i] + dt * 7.2f);
+                }
+            }
+        }
+
+        public int width(Font font) {
+            return font.width(current);
+        }
+
+        public void draw(GuiGraphicsExtractor g, Font font, int x, int y, int color, float alphaMult) {
+            if (current.isEmpty() || alphaMult <= 0.01f) return;
+            int len = current.length();
+            int oldLen = previous.length();
+            int offset = oldLen - len;
+            int curX = x;
+            int lineH = 9;
+
+            for (int i = 0; i < len; i++) {
+                char nc = current.charAt(i);
+                String ns = String.valueOf(nc);
+                int cw = font.width(ns);
+                float t = (i < slotAnim.length) ? slotAnim[i] : 1f;
+
+                if (t >= 0.995f || !Character.isDigit(nc)) {
+                    g.text(font, ns, curX, y, withAlpha(color, alphaMult), false);
+                } else {
+                    int oi = i + offset;
+                    char oc = (oi >= 0 && oi < oldLen) ? previous.charAt(oi) : '\0';
+                    int dir = (i < slotDir.length) ? slotDir[i] : 1;
+                    float eased = easeOutBack(t);
+                    int travel = 9;
+
+                    g.enableScissor(curX - 1, y - 1, curX + cw + 1, y + lineH + 1);
+                    if (oc != '\0' && Character.isDigit(oc)) {
+                        int outY = y - Math.round(eased * travel * dir);
+                        float outAlpha = alphaMult * Math.clamp(1f - t * 1.45f, 0f, 1f);
+                        if (outAlpha > 0.02f) {
+                            g.text(font, String.valueOf(oc), curX, outY, withAlpha(color, outAlpha), false);
+                        }
+                    }
+                    int inY = y + Math.round((1f - eased) * travel * dir);
+                    float inAlpha = alphaMult * Math.clamp(t * 1.35f, 0f, 1f);
+                    if (inAlpha > 0.02f) {
+                        g.text(font, ns, curX, inY, withAlpha(color, inAlpha), false);
+                    }
+                    g.disableScissor();
+                }
+                curX += cw;
+            }
+        }
     }
 }
