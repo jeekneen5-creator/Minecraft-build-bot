@@ -16,6 +16,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -45,6 +46,9 @@ public final class SleekHud {
     private static int nextBlockDisplayAccent = SleekTheme.ACCENT_CYAN;
     private static HumanPlacer.NextBlockDisplay lastNextBlock = null;
     private static float nextBlockHoldTimer = 0f;
+    private static Block lastNextBlockType = null;
+    private static float nextBlockPopAnim = 1f;
+    private static float chameleonRippleAnim = 1f;
 
     // On-screen Block List Requirements tracker state
     private static Blueprint reqLastBlueprint = null;
@@ -54,6 +58,7 @@ public final class SleekHud {
     private static int reqTrackedNeeded = 0;
     private static int reqTrackedStocked = 0;
     private static float reqCompletedTimer = 0f;
+    private static float reqCelebrateShimmer = 1f;
     private static float reqFadeAlpha = 0f;
     private static float reqItemSlide = 1f;
     private static float reqDisplayFrac = 0f;
@@ -70,6 +75,9 @@ public final class SleekHud {
         nextBlockDisplayAccent = SleekTheme.ACCENT_CYAN;
         lastNextBlock = null;
         nextBlockHoldTimer = 0f;
+        lastNextBlockType = null;
+        nextBlockPopAnim = 1f;
+        chameleonRippleAnim = 1f;
         displayBoxW = 0f;
         displayBoxH = 0f;
         displayProgress = 0f;
@@ -90,6 +98,7 @@ public final class SleekHud {
         reqTrackedNeeded = 0;
         reqTrackedStocked = 0;
         reqCompletedTimer = 0f;
+        reqCelebrateShimmer = 1f;
         reqFadeAlpha = 0f;
         reqItemSlide = 1f;
         reqDisplayFrac = 0f;
@@ -189,6 +198,17 @@ public final class SleekHud {
         BlockState state = target.state();
         if (state == null || state.isAir()) return 0;
 
+        Block curBlock = state.getBlock();
+        if (curBlock != lastNextBlockType) {
+            if (lastNextBlockType != null) {
+                nextBlockPopAnim = 0f;
+                chameleonRippleAnim = 0f;
+            }
+            lastNextBlockType = curBlock;
+        }
+        nextBlockPopAnim = Math.min(1f, nextBlockPopAnim + dt * 3.2f);
+        chameleonRippleAnim = Math.min(1f, chameleonRippleAnim + dt * 1.95f);
+
         ItemStack iconStack;
         String blockName;
         if (state.is(Blocks.WATER)) {
@@ -198,9 +218,9 @@ public final class SleekHud {
             iconStack = new ItemStack(Items.LAVA_BUCKET);
             blockName = "Lava Source";
         } else {
-            Item asItem = state.getBlock().asItem();
+            Item asItem = curBlock.asItem();
             iconStack = asItem != Items.AIR ? new ItemStack(asItem) : ItemStack.EMPTY;
-            blockName = state.getBlock().getName().getString();
+            blockName = curBlock.getName().getString();
         }
 
         int blockTint = mc.level != null
@@ -234,6 +254,9 @@ public final class SleekHud {
         int y = topY;
 
         drawRequirementShell(graphics, x, y, boxW, boxH, nextBlockDisplayAccent, alpha);
+        if (chameleonRippleAnim < 0.99f) {
+            drawChameleonBorderRipple(graphics, x, y, boxW, boxH, chameleonRippleAnim, nextBlockDisplayAccent, alpha);
+        }
         graphics.enableScissor(x + 4, y + 1, x + boxW - 3, y + boxH - 1);
 
         SleekTheme.drawGlowDot(graphics, x + 10, y + 9, 5, nextBlockDisplayAccent, animTime, alpha);
@@ -244,7 +267,18 @@ public final class SleekHud {
         drawX += 5;
 
         if (!iconStack.isEmpty()) {
-            graphics.item(iconStack, drawX, y + 4);
+            if (nextBlockPopAnim < 0.99f) {
+                float popWave = (float) Math.sin(nextBlockPopAnim * Math.PI) * (1f - nextBlockPopAnim * 0.4f);
+                float popScale = 1.0f + 0.30f * popWave;
+                var pose = graphics.pose();
+                pose.pushMatrix();
+                pose.translate(drawX + 8f, y + 12f);
+                pose.scale(popScale, popScale);
+                graphics.item(iconStack, -8, -8);
+                pose.popMatrix();
+            } else {
+                graphics.item(iconStack, drawX, y + 4);
+            }
             drawX += 19;
         }
 
@@ -261,6 +295,30 @@ public final class SleekHud {
 
         graphics.disableScissor();
         return boxH;
+    }
+
+    private static void drawChameleonBorderRipple(GuiGraphicsExtractor g, int x, int y, int w, int h,
+                                                  float progress, int accentColor, float alpha) {
+        if (w <= 12 || progress <= 0.005f || progress >= 0.995f) return;
+        float fade = (float) Math.sin(progress * Math.PI);
+        int bandHalf = Math.max(14, w / 5);
+        int center = x + Math.round(progress * w);
+        int bright = SleekTheme.lerpColor(accentColor, 0xFFFFFFFF, 0.55f);
+        int x0 = Math.max(x + 2, center - bandHalf);
+        int x1 = Math.min(x + w - 2, center + bandHalf);
+        if (x1 > x0) {
+            int outerCol = SleekTheme.setAlpha(accentColor, Math.round(170f * fade * alpha));
+            g.fill(x0, y, x1, y + 1, outerCol);
+            g.fill(x0, y + h - 1, x1, y + h, outerCol);
+        }
+        int cx0 = Math.max(x + 2, center - bandHalf / 3);
+        int cx1 = Math.min(x + w - 2, center + bandHalf / 3);
+        if (cx1 > cx0) {
+            int coreCol = SleekTheme.setAlpha(bright, Math.round(230f * fade * alpha));
+            g.fill(cx0, y, cx1, y + 1, coreCol);
+            g.fill(cx0, y + h - 1, cx1, y + h, coreCol);
+        }
+        SleekTheme.drawSpecularSweep(g, x, y, w, h, progress, accentColor, alpha * 0.55f);
     }
 
     private static int resolveChameleonTarget(Minecraft mc, int fallback) {
@@ -388,6 +446,9 @@ public final class SleekHud {
         }
         int rimCol = SleekTheme.lerpColor(SleekTheme.BORDER_SUBTLE, displayChameleonColor, 0.25f);
         SleekTheme.drawBorder(graphics, x, y, boxW, boxH, SleekTheme.withAlpha(rimCol, easedAlpha));
+        if (chameleonRippleAnim < 0.99f && SleekConfig.get().chameleonHud) {
+            drawChameleonBorderRipple(graphics, x, y, boxW, boxH, chameleonRippleAnim, displayChameleonColor, easedAlpha * 0.72f);
+        }
 
         SleekTheme.fillRounded(graphics, x + 2, y + 5, 2, Math.max(6, boxH - 10), 1,
                 SleekTheme.withAlpha(displayAccentColor, easedAlpha * 0.92f));
@@ -494,6 +555,7 @@ public final class SleekHud {
             if (liveNeeded <= 0 || liveStocked >= liveNeeded) {
                 reqTrackedStocked = Math.max(reqTrackedNeeded, liveStocked);
                 reqCompletedTimer = 2.1f;
+                reqCelebrateShimmer = 0f;
                 SleekTheme.playClickSound(mc, 1.32f);
             } else {
                 reqTrackedNeeded = liveNeeded;
@@ -591,6 +653,12 @@ public final class SleekHud {
         int boxH = Math.round(reqDisplayH);
 
         drawRequirementShell(graphics, x, y, boxW, boxH, reqDisplayAccent, alpha);
+        if (celebrating) {
+            reqCelebrateShimmer = Math.min(1f, reqCelebrateShimmer + dt * 1.45f);
+            if (reqCelebrateShimmer < 0.99f) {
+                SleekTheme.drawSpecularSweep(graphics, x, y, boxW, boxH, reqCelebrateShimmer, SleekTheme.STATUS_GREEN, alpha * 1.15f);
+            }
+        }
         graphics.enableScissor(x + 4, y + 1, x + boxW - 3, y + boxH - 1);
 
         // Top mini header row

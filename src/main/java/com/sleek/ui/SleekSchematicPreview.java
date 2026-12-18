@@ -61,6 +61,11 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class SleekSchematicPreview {
 
+    @FunctionalInterface
+    public interface ClickRegistrar {
+        void add(String key, int x, int y, int w, int h, Runnable action);
+    }
+
     private static final int FACE_X_POS = 1 << 0;
     private static final int FACE_X_NEG = 1 << 1;
     private static final int FACE_Y_POS = 1 << 2;
@@ -202,6 +207,19 @@ public final class SleekSchematicPreview {
     private static CachedMesh lastRenderedMesh = null;
     private static int lastVpW = -1, lastVpH = -1;
     private static float lastYaw = Float.NaN, lastPitch = Float.NaN, lastZoom = Float.NaN;
+    private static int lastRenderedSliceY = Integer.MAX_VALUE;
+
+    // Interactive Studio Controls (MRI Y-Layer Scrubber + Turntable + Reset)
+    private static boolean turntableEnabled = false;
+    private static int sliceMaxLayer = Integer.MAX_VALUE;
+    private static CachedMesh lastSliceMesh = null;
+    private static boolean hasScrubber = false;
+    private static int scrubX = 0, scrubY = 0, scrubW = 0, scrubH = 0;
+    private static int scrubMeshHeight = 1;
+    private static boolean draggingScrubber = false;
+    private static float spinHoverAnim = 0f;
+    private static float resetHoverAnim = 0f;
+    private static float scrubHoverAnim = 0f;
 
     private SleekSchematicPreview() {}
 
@@ -215,6 +233,7 @@ public final class SleekSchematicPreview {
         preferSelectedFile = true;
         zoom = 1.0f;
         targetZoom = 1.0f;
+        sliceMaxLayer = Integer.MAX_VALUE;
         lastRenderedMesh = null;
         requestAsyncLoad(entry.path());
     }
@@ -224,10 +243,12 @@ public final class SleekSchematicPreview {
         selectedPreviewPath = null;
         zoom = 1.0f;
         targetZoom = 1.0f;
+        sliceMaxLayer = Integer.MAX_VALUE;
         lastRenderedMesh = null;
     }
 
     public static void dragOrbit(float dx, float dy) {
+        turntableEnabled = false;
         targetYawDeg = Mth.wrapDegrees(targetYawDeg - dx * 0.85f);
         targetPitchDeg = Mth.clamp(targetPitchDeg + dy * 0.72f, -68.0f, 75.0f);
     }
@@ -237,9 +258,37 @@ public final class SleekSchematicPreview {
     }
 
     public static void resetCamera() {
+        turntableEnabled = false;
         targetYawDeg = 38.0f;
         targetPitchDeg = 26.0f;
         targetZoom = 1.0f;
+        sliceMaxLayer = Integer.MAX_VALUE;
+    }
+
+    public static boolean isHoveringScrubber(double mouseX, double mouseY) {
+        return hasScrubber && SleekTheme.isHovered(mouseX, mouseY, scrubX - 3, scrubY - 3, scrubW + 6, scrubH + 6);
+    }
+
+    public static boolean tryStartScrubberDrag(double mouseX, double mouseY) {
+        if (!isHoveringScrubber(mouseX, mouseY)) return false;
+        draggingScrubber = true;
+        updateScrubberDrag(mouseY);
+        return true;
+    }
+
+    public static boolean isDraggingScrubber() {
+        return draggingScrubber;
+    }
+
+    public static void updateScrubberDrag(double mouseY) {
+        if (!draggingScrubber || scrubH <= 2 || scrubMeshHeight <= 1) return;
+        float frac = (float) Math.clamp((scrubY + scrubH - mouseY) / (double) scrubH, 0.0, 1.0);
+        int layer = 1 + Math.round(frac * (scrubMeshHeight - 1));
+        sliceMaxLayer = (layer >= scrubMeshHeight) ? Integer.MAX_VALUE : Math.clamp(layer, 1, scrubMeshHeight);
+    }
+
+    public static void stopScrubberDrag() {
+        draggingScrubber = false;
     }
 
     private static void requestAsyncLoad(Path path) {
@@ -289,8 +338,19 @@ public final class SleekSchematicPreview {
 
     public static void render(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
                               int mouseX, int mouseY, float dt, float alpha) {
+        render(g, font, x, y, w, h, mouseX, mouseY, dt, alpha, null);
+    }
+
+    public static void render(GuiGraphicsExtractor g, Font font, int x, int y, int w, int h,
+                              int mouseX, int mouseY, float dt, float alpha, ClickRegistrar clicks) {
+        hasScrubber = false;
         SleekTheme.fillRounded(g, x, y, w, h, 6, SleekTheme.withAlpha(SleekTheme.SURFACE_INSET, alpha));
         SleekTheme.drawBorder(g, x, y, w, h, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, alpha));
+        SleekTheme.drawSpotlightBorder(g, x, y, w, h, mouseX, mouseY, SleekTheme.ACCENT_CYAN, alpha * 0.85f);
+
+        if (turntableEnabled && !draggingScrubber) {
+            targetYawDeg = Mth.wrapDegrees(targetYawDeg + dt * 22.0f);
+        }
 
         float yawDiff = Mth.wrapDegrees(targetYawDeg - yawDeg);
         if (Math.abs(yawDiff) < 0.04f) {
@@ -312,6 +372,10 @@ public final class SleekSchematicPreview {
         }
 
         CachedMesh mesh = resolveCurrentMesh();
+        if (mesh != lastSliceMesh) {
+            lastSliceMesh = mesh;
+            sliceMaxLayer = Integer.MAX_VALUE;
+        }
 
         g.enableScissor(x + 2, y + 2, x + w - 2, y + h - 2);
         SleekTheme.drawGlowDot(g, x + 10, y + 10, 4, SleekTheme.ACCENT_CYAN, System.nanoTime() / 1_000_000_000f, alpha);
@@ -339,22 +403,32 @@ public final class SleekSchematicPreview {
                         SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha), false);
             }
         } else {
-            renderMeshContent(g, font, mesh, x, y, w, h, mouseX, mouseY, alpha);
+            renderMeshContent(g, font, mesh, x, y, w, h, mouseX, mouseY, dt, alpha, clicks);
         }
         g.disableScissor();
     }
 
     private static void renderMeshContent(GuiGraphicsExtractor g, Font font, CachedMesh mesh,
-                                          int x, int y, int w, int h, int mouseX, int mouseY, float alpha) {
-        String dimBadge = mesh.width + "x" + mesh.height + "x" + mesh.length;
+                                          int x, int y, int w, int h, int mouseX, int mouseY,
+                                          float dt, float alpha, ClickRegistrar clicks) {
+        int effectiveSlice = Math.clamp(sliceMaxLayer, 1, Math.max(1, mesh.height));
+        boolean isSliced = effectiveSlice < mesh.height;
+
+        String dimBadge = isSliced
+                ? ("Y " + effectiveSlice + "/" + mesh.height)
+                : (mesh.width + "x" + mesh.height + "x" + mesh.length);
         int badgeW = font.width(dimBadge) + 8;
+        int badgeBg = isSliced ? 0x3838BDF8 : 0x2238BDF8;
         SleekTheme.fillRounded(g, x + w - badgeW - 6, y + 6, badgeW, 11, 3,
-                SleekTheme.withAlpha(0x2238BDF8, alpha));
+                SleekTheme.withAlpha(badgeBg, alpha));
         g.text(font, dimBadge, x + w - badgeW - 2, y + 8, SleekTheme.withAlpha(SleekTheme.ACCENT_CYAN, alpha), false);
+
+        boolean showScrubber = mesh.height > 1 && w >= 120 && h >= 92;
+        int scrubGutter = showScrubber ? 15 : 0;
 
         int vpX = x + 6;
         int vpY = y + 21;
-        int vpW = Math.max(24, w - 12);
+        int vpW = Math.max(24, w - 12 - scrubGutter);
         int vpH = Math.max(24, h - 49);
 
         // Soft studio backdrop panel so dark blocks & shadows read cleanly
@@ -363,16 +437,18 @@ public final class SleekSchematicPreview {
 
         boolean dirty = mesh != lastRenderedMesh
                 || vpW != lastVpW || vpH != lastVpH
-                || yawDeg != lastYaw || pitchDeg != lastPitch || zoom != lastZoom;
+                || yawDeg != lastYaw || pitchDeg != lastPitch || zoom != lastZoom
+                || effectiveSlice != lastRenderedSliceY;
 
         if (dirty) {
-            rasterizeAndCoalesce(mesh, vpW, vpH);
+            rasterizeAndCoalesce(mesh, vpW, vpH, effectiveSlice);
             lastRenderedMesh = mesh;
             lastVpW = vpW;
             lastVpH = vpH;
             lastYaw = yawDeg;
             lastPitch = pitchDeg;
             lastZoom = zoom;
+            lastRenderedSliceY = effectiveSlice;
         }
 
         boolean fullAlpha = alpha >= 0.995f;
@@ -380,6 +456,89 @@ public final class SleekSchematicPreview {
         for (int i = 0; i < len; i += 5) {
             int col = fullAlpha ? rectBuf[i + 4] : SleekTheme.withAlpha(rectBuf[i + 4], alpha);
             g.fill(vpX + rectBuf[i], vpY + rectBuf[i + 1], vpX + rectBuf[i + 2], vpY + rectBuf[i + 3], col);
+        }
+
+        // Floating translucent studio mini-toolbar (Spin turntable + Reset camera/slice)
+        if (vpW >= 88 && vpH >= 48) {
+            int tbH = 14;
+            int tbY = vpY + vpH - tbH - 4;
+            int spinW = 32;
+            int resetW = 36;
+            int tbX = vpX + 5;
+
+            boolean spinHov = SleekTheme.isHovered(mouseX, mouseY, tbX, tbY, spinW, tbH);
+            spinHoverAnim = SleekTheme.approach(spinHoverAnim, spinHov ? 1f : 0f, 16f, dt);
+            int spinBg = turntableEnabled
+                    ? SleekTheme.lerpColor(0xA616324A, 0xCC1E4566, spinHoverAnim)
+                    : SleekTheme.lerpColor(0x9E0B111C, 0xC6162133, spinHoverAnim);
+            int spinRim = turntableEnabled
+                    ? SleekTheme.ACCENT_CYAN
+                    : SleekTheme.lerpColor(0x36FFFFFF, 0x8838BDF8, spinHoverAnim);
+            SleekTheme.fillRounded(g, tbX, tbY, spinW, tbH, 3, SleekTheme.withAlpha(spinBg, alpha));
+            SleekTheme.drawBorder(g, tbX, tbY, spinW, tbH, SleekTheme.withAlpha(spinRim, alpha));
+            int spinTxtCol = turntableEnabled
+                    ? SleekTheme.ACCENT_CYAN
+                    : SleekTheme.lerpColor(SleekTheme.TEXT_SECONDARY, SleekTheme.TEXT_PRIMARY, spinHoverAnim);
+            g.text(font, "SPIN", tbX + (spinW - font.width("SPIN")) / 2, tbY + 3,
+                    SleekTheme.withAlpha(spinTxtCol, alpha), false);
+
+            int resetX = tbX + spinW + 4;
+            boolean resetHov = SleekTheme.isHovered(mouseX, mouseY, resetX, tbY, resetW, tbH);
+            resetHoverAnim = SleekTheme.approach(resetHoverAnim, resetHov ? 1f : 0f, 16f, dt);
+            int resetBg = SleekTheme.lerpColor(0x9E0B111C, 0xC6162133, resetHoverAnim);
+            int resetRim = SleekTheme.lerpColor(0x36FFFFFF, 0x8838BDF8, resetHoverAnim);
+            SleekTheme.fillRounded(g, resetX, tbY, resetW, tbH, 3, SleekTheme.withAlpha(resetBg, alpha));
+            SleekTheme.drawBorder(g, resetX, tbY, resetW, tbH, SleekTheme.withAlpha(resetRim, alpha));
+            int resetTxtCol = SleekTheme.lerpColor(SleekTheme.TEXT_SECONDARY, SleekTheme.TEXT_PRIMARY, resetHoverAnim);
+            g.text(font, "RESET", resetX + (resetW - font.width("RESET")) / 2, tbY + 3,
+                    SleekTheme.withAlpha(resetTxtCol, alpha), false);
+
+            if (clicks != null) {
+                clicks.add("prev_spin", tbX, tbY, spinW, tbH, () -> turntableEnabled = !turntableEnabled);
+                clicks.add("prev_reset", resetX, tbY, resetW, tbH, SleekSchematicPreview::resetCamera);
+            }
+        }
+
+        // MRI Floor-by-Floor Vertical Y-Layer Scrubber Rail along right edge
+        if (showScrubber) {
+            int railW = 10;
+            int railX = x + w - railW - 6;
+            int railY = vpY + 8;
+            int railH = Math.max(24, vpH - 16);
+            hasScrubber = true;
+            scrubX = railX;
+            scrubY = railY;
+            scrubW = railW;
+            scrubH = railH;
+            scrubMeshHeight = mesh.height;
+
+            boolean sHov = isHoveringScrubber(mouseX, mouseY) || draggingScrubber;
+            scrubHoverAnim = SleekTheme.approach(scrubHoverAnim, sHov ? 1f : 0f, 16f, dt);
+
+            // Subtle Y label above scrubber
+            g.text(font, "Y", railX + 2, vpY, SleekTheme.withAlpha(isSliced ? SleekTheme.ACCENT_CYAN : SleekTheme.TEXT_MUTED, alpha), false);
+
+            // Track
+            int trackX = railX + 3;
+            SleekTheme.fillRounded(g, trackX, railY, 4, railH, 2, SleekTheme.withAlpha(SleekTheme.CONTROL_BG, alpha));
+
+            float frac = (mesh.height <= 1) ? 1f : (float) (effectiveSlice - 1) / (mesh.height - 1);
+            int fillH = Math.max(4, Math.round(railH * frac));
+            int fillTop = railY + railH - fillH;
+            int fillCol = isSliced ? SleekTheme.ACCENT_CYAN : SleekTheme.lerpColor(0xAA38BDF8, SleekTheme.ACCENT_CYAN, scrubHoverAnim);
+            SleekTheme.fillRounded(g, trackX, fillTop, 4, fillH, 2, SleekTheme.withAlpha(fillCol, alpha));
+
+            // Glowing knob
+            int knobSize = (sHov || draggingScrubber) ? 10 : 8;
+            int knobX = railX + (railW - knobSize) / 2;
+            int knobY = Math.clamp(fillTop - knobSize / 2, railY - 2, railY + railH - knobSize + 2);
+            if (scrubHoverAnim > 0.05f || isSliced) {
+                int haloA = Math.round((isSliced ? 76f : 56f) * Math.max(scrubHoverAnim, isSliced ? 0.65f : 0f) * alpha);
+                SleekTheme.fillRounded(g, knobX - 2, knobY - 2, knobSize + 4, knobSize + 4, (knobSize + 4) / 2,
+                        SleekTheme.setAlpha(SleekTheme.ACCENT_CYAN, haloA));
+            }
+            SleekTheme.fillRounded(g, knobX, knobY, knobSize, knobSize, knobSize / 2,
+                    SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha));
         }
 
         String countLabel = mesh.entityCount > 0
@@ -391,11 +550,13 @@ public final class SleekSchematicPreview {
         g.text(font, countLabel, x + w - countW - 8, y + h - 22,
                 SleekTheme.withAlpha(SleekTheme.TEXT_SECONDARY, alpha), false);
 
-        String hintText = SleekTheme.isHovered(mouseX, mouseY, x, y, w, h)
-                ? "Drag to orbit  |  Scroll to zoom"
-                : "Click schematic to preview  |  Drag to orbit";
+        String hintText = isSliced
+                ? ("MRI Cutaway: Layer " + effectiveSlice + " of " + mesh.height)
+                : (SleekTheme.isHovered(mouseX, mouseY, x, y, w, h)
+                ? "Drag to orbit  |  Scroll zoom  |  Y-bar slice"
+                : "Click schematic to preview  |  Drag to orbit");
         g.text(font, SleekTheme.trimText(font, hintText, w - 16), x + 8, y + h - 11,
-                SleekTheme.withAlpha(SleekTheme.TEXT_MUTED, alpha * 0.9f), false);
+                SleekTheme.withAlpha(isSliced ? SleekTheme.ACCENT_CYAN : SleekTheme.TEXT_MUTED, alpha * 0.92f), false);
     }
 
     private static void ensureBuffers(int vpW, int vpH) {
@@ -414,8 +575,10 @@ public final class SleekSchematicPreview {
         Arrays.fill(faceBuf, 0, needed, (byte) 0);
     }
 
-    private static void rasterizeAndCoalesce(CachedMesh mesh, int vpW, int vpH) {
+    private static void rasterizeAndCoalesce(CachedMesh mesh, int vpW, int vpH, int effectiveSliceY) {
         ensureBuffers(vpW, vpH);
+        boolean isSliced = effectiveSliceY < mesh.height;
+        float sliceCutWorldY = effectiveSliceY - mesh.height * 0.5f;
 
         double yawRad = Math.toRadians(yawDeg);
         double pitchRad = Math.toRadians(pitchDeg);
@@ -538,14 +701,22 @@ public final class SleekSchematicPreview {
 
         for (int i = 0; i < nOp; i++) {
             float cx = opX[i], cy = opY[i], cz = opZ[i];
+            if (isSliced && cy >= sliceCutWorldY) continue;
             float sx = halfW + (cx * ux + cy * vx + cz * wx) * scale;
             float sy = halfH - (cx * uy + cy * vy + cz * wy) * scale;
             if (sx + hPx * 2 < 0 || sx - hPx * 2 > vpW || sy + hPx * 2 < 0 || sy - hPx * 2 > vpH) continue;
 
             float sz = (cx * uz + cy * vz + cz * wz) * scale;
             int mask = opMask[i] & 0xFF;
+            boolean topCutLayer = isSliced && cy >= (sliceCutWorldY - 1.02f);
+            if (topCutLayer) {
+                mask |= FACE_Y_POS;
+            }
             int blockId = i + 1;
             int yCol = syPos ? opColYPos[i] : opColYNeg[i];
+            if (topCutLayer && syPos) {
+                yCol = SleekTheme.lerpColor(yCol, SleekTheme.ACCENT_CYAN, 0.16f);
+            }
 
             if (fastDotMode) {
                 int r = Math.max(1, Math.round(hPx));
@@ -630,6 +801,7 @@ public final class SleekSchematicPreview {
             int subBaseId = nOp + 1000;
             for (int sIdx = 0; sIdx < mesh.subBoxes.size(); sIdx++) {
                 SubBox sb = mesh.subBoxes.get(sIdx);
+                if (isSliced && sb.cy >= sliceCutWorldY) continue;
                 int idTag = sb.skipOutline ? -(subBaseId + sIdx) : (subBaseId + sIdx);
                 rasterizeSubBox(vpW, vpH, sb, idTag, useTextures,
                         halfW, halfH, scale, ux, uy, uz, vx, vy, vz, wx, wy, wz,
@@ -679,6 +851,7 @@ public final class SleekSchematicPreview {
             SleekTextureSampler.BlockTexPack[] glTex = mesh.glTex;
             int visGlass = 0;
             for (int i = 0; i < nGl; i++) {
+                if (isSliced && glY[i] >= sliceCutWorldY) continue;
                 float sx = halfW + (glX[i] * ux + glY[i] * vx + glZ[i] * wx) * scale;
                 float sy = halfH - (glX[i] * uy + glY[i] * vy + glZ[i] * wy) * scale;
                 if (sx + hPx * 2 < 0 || sx - hPx * 2 > vpW || sy + hPx * 2 < 0 || sy - hPx * 2 > vpH) continue;

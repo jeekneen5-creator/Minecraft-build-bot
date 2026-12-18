@@ -24,7 +24,7 @@ import java.util.Map;
 public class SleekIntroScreen extends Screen {
     private static final int TOTAL_SLIDES = 4;
 
-    private record ClickZone(int x, int y, int w, int h, Runnable action) {}
+    private record ClickZone(String key, int x, int y, int w, int h, Runnable action) {}
 
     private final ItemStack iconCompass     = new ItemStack(Items.COMPASS);
     private final ItemStack iconPaper       = new ItemStack(Items.PAPER);
@@ -50,6 +50,11 @@ public class SleekIntroScreen extends Screen {
     private final float[] dotWidths = {18f, 6f, 6f, 6f};
     private final Map<String, Float> hoverAnim = new HashMap<>();
     private final List<ClickZone> clickZones = new ArrayList<>();
+
+    private String lastHoveredClickableKey = null;
+    private int lastHoverMouseX = Integer.MIN_VALUE;
+    private int lastHoverMouseY = Integer.MIN_VALUE;
+    private boolean hoverSoundPrimed = false;
 
     public SleekIntroScreen(Screen parent) {
         super(Component.literal("Welcome to Sleek Client"));
@@ -109,6 +114,7 @@ public class SleekIntroScreen extends Screen {
         slideDirection = clamped > currentSlide ? 1 : -1;
         currentSlide = clamped;
         slideTime = 0f;
+        hoverSoundPrimed = false;
         SleekTheme.playClickSound(this.minecraft, slideDirection > 0 ? 1.08f : 0.94f);
     }
 
@@ -144,6 +150,7 @@ public class SleekIntroScreen extends Screen {
                 SleekTheme.withAlpha(SleekTheme.WINDOW_BG_TOP, easedOpen),
                 SleekTheme.withAlpha(SleekTheme.WINDOW_BG, easedOpen));
         SleekTheme.drawBorder(g, winX, winY, winW, winH, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, easedOpen));
+        SleekTheme.drawDraftingBackdrop(g, winX + 2, winY + 2, winW - 4, winH - 4, SleekTheme.ACCENT_CYAN, animTime, easedOpen);
         SleekTheme.drawShimmerBar(g, winX + 12, winY, winW - 24, 2,
                 SleekTheme.ACCENT_CYAN, SleekTheme.ACCENT_INDIGO, animTime, easedOpen);
 
@@ -192,6 +199,35 @@ public class SleekIntroScreen extends Screen {
         int footerY = winY + winH - footerH;
         g.fill(winX + 14, footerY, winX + winW - 14, footerY + 1, SleekTheme.withAlpha(SleekTheme.BORDER_SUBTLE, easedOpen));
         drawFooter(g, winX + 16, footerY + 10, winW - 32, mouseX, mouseY, dt, easedOpen);
+        updateHoverClickSound(mouseX, mouseY);
+    }
+
+    private void updateHoverClickSound(int mouseX, int mouseY) {
+        if (openProgress < 0.75f) {
+            hoverSoundPrimed = false;
+            lastHoveredClickableKey = null;
+            lastHoverMouseX = mouseX;
+            lastHoverMouseY = mouseY;
+            return;
+        }
+
+        String hoveredKey = null;
+        for (ClickZone zone : clickZones) {
+            if (SleekTheme.isHovered(mouseX, mouseY, zone.x(), zone.y(), zone.w(), zone.h())) {
+                hoveredKey = zone.key();
+                break;
+            }
+        }
+
+        boolean mouseMoved = (mouseX != lastHoverMouseX || mouseY != lastHoverMouseY);
+        if (hoverSoundPrimed && mouseMoved && hoveredKey != null && !hoveredKey.equals(lastHoveredClickableKey)) {
+            SleekTheme.playHoverSound(this.minecraft);
+        }
+
+        lastHoveredClickableKey = hoveredKey;
+        lastHoverMouseX = mouseX;
+        lastHoverMouseY = mouseY;
+        hoverSoundPrimed = true;
     }
 
     private float staggerAlpha(int index, float baseAlpha) {
@@ -483,7 +519,7 @@ public class SleekIntroScreen extends Screen {
                     : (dotHover ? SleekTheme.TEXT_SECONDARY : SleekTheme.CONTROL_BG);
             SleekTheme.fillRounded(g, dotX, dotY, dw, 5, 2, SleekTheme.withAlpha(dotCol, alpha));
             int slideIdx = i;
-            clickZones.add(new ClickZone(dotX - 2, dotY - 4, dw + 4, 14, () -> goToSlide(slideIdx)));
+            clickZones.add(new ClickZone("dot:" + slideIdx, dotX - 2, dotY - 4, dw + 4, 14, () -> goToSlide(slideIdx)));
             dotX += dw + 6;
         }
 
@@ -540,12 +576,13 @@ public class SleekIntroScreen extends Screen {
 
         SleekTheme.fillRounded(g, x, y, w, h, 5, SleekTheme.withAlpha(bg, alpha));
         SleekTheme.drawBorder(g, x, y, w, h, SleekTheme.withAlpha(border, alpha));
+        SleekTheme.drawSpotlightBorder(g, x, y, w, h, mouseX, mouseY, SleekTheme.ACCENT_CYAN, alpha);
 
         int textCol = accent ? SleekTheme.ACCENT_CYAN : SleekTheme.lerpColor(SleekTheme.TEXT_SECONDARY, SleekTheme.TEXT_PRIMARY, hp);
         g.text(this.font, label, x + (w - this.font.width(label)) / 2, y + (h - 7) / 2,
                 SleekTheme.withAlpha(textCol, alpha), false);
 
-        clickZones.add(new ClickZone(x, y, w, h, onClick));
+        clickZones.add(new ClickZone("btn:" + id, x, y, w, h, onClick));
     }
 
     @Override

@@ -7,6 +7,9 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.core.BlockPos;
 import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.MapColor;
@@ -30,10 +33,14 @@ public final class SleekTheme {
     public static final int BORDER_HIGHLIGHT = 0x38FFFFFF;
     public static final int BORDER_ACCENT    = 0x8838BDF8;
 
-    // Accents
+    // Accents & Per-Tab Studio Moods
     public static final int ACCENT_CYAN      = 0xFF38BDF8;
     public static final int ACCENT_TEAL      = 0xFF2DD4BF;
     public static final int ACCENT_INDIGO    = 0xFF6366F1;
+    public static final int ACCENT_EMERALD   = 0xFF34D399;
+    public static final int ACCENT_VIOLET    = 0xFFA78BFA;
+    public static final int ACCENT_AMBER     = 0xFFFBBF24;
+    public static final int ACCENT_ROSE      = 0xFFFB7185;
     public static final int STATUS_GREEN     = 0xFF34D399;
     public static final int STATUS_AMBER     = 0xFFFBBF24;
     public static final int STATUS_RED       = 0xFFF87171;
@@ -81,6 +88,10 @@ public final class SleekTheme {
         return 1f - (inv * inv * inv) * 0.5f;
     }
 
+    private static long lastHoverSoundNanos = 0L;
+    private static int hoverSoundStep = 0;
+    private static final float[] HOVER_PITCHES = {1.72f, 1.77f, 1.81f, 1.75f};
+
     /**
      * Plays a crisp vanilla Minecraft UI click sound at the given pitch (safe no-op if unavailable).
      */
@@ -88,6 +99,22 @@ public final class SleekTheme {
         if (mc == null) return;
         try {
             mc.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, pitch));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Plays a subtle, featherlight Minecraft UI click sound on hover with gentle pitch variation
+     * and short anti-spam throttling so sweeping across adjacent controls stays crisp.
+     */
+    public static void playHoverSound(Minecraft mc) {
+        if (mc == null) return;
+        long now = System.nanoTime();
+        if (now - lastHoverSoundNanos < 45_000_000L) return;
+        lastHoverSoundNanos = now;
+        float pitch = HOVER_PITCHES[hoverSoundStep++ & 3];
+        try {
+            mc.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK.value(), pitch, 0.075f));
         } catch (Throwable ignored) {
         }
     }
@@ -210,6 +237,169 @@ public final class SleekTheme {
         g.fill(x + w - 2, y + 1, x + w - 1, y + 2, color);
         g.fill(x + 1, y + h - 2, x + 2, y + h - 1, color);
         g.fill(x + w - 2, y + h - 2, x + w - 1, y + h - 1, color);
+    }
+
+    /**
+     * Draws an ultra-subtle architectural blueprint dot-grid and slow-breathing ambient corner aura
+     * in the current tab's signature hue. Strictly clamped inside [x..x+w, y..y+h] with zero scissor nesting.
+     */
+    public static void drawDraftingBackdrop(GuiGraphicsExtractor g, int x, int y, int w, int h,
+                                            int accentColor, float animTimeSec, float alphaMult) {
+        if (w <= 24 || h <= 24 || alphaMult <= 0.02f) return;
+        float breathe = 0.78f + 0.22f * (float) Math.sin(animTimeSec * 1.15f);
+
+        // Soft top-right ambient corner aura (layered rounded ellipses clamped inside the content canvas)
+        int maxR = Math.min(132, Math.min(w / 2, h / 2));
+        for (int ring = 4; ring >= 1; ring--) {
+            int rw = (maxR * ring) / 2;
+            int rh = (maxR * ring * 2) / 5;
+            int gx0 = Math.max(x + 2, x + w - rw);
+            int gy0 = y + 2;
+            int gx1 = x + w - 2;
+            int gy1 = Math.min(y + h - 2, y + rh);
+            if (gx1 > gx0 + 4 && gy1 > gy0 + 4) {
+                int a = Math.round((16f / (ring + 1.2f)) * breathe * alphaMult);
+                fillRounded(g, gx0, gy0, gx1 - gx0, gy1 - gy0, Math.min(18, (gy1 - gy0) / 2), setAlpha(accentColor, a));
+            }
+        }
+
+        // Subtle secondary bottom-left counter-aura
+        for (int ring = 3; ring >= 1; ring--) {
+            int rw = (maxR * ring * 2) / 5;
+            int rh = (maxR * ring) / 3;
+            int gx0 = x + 2;
+            int gy0 = Math.max(y + 2, y + h - rh);
+            int gx1 = Math.min(x + w - 2, x + rw);
+            int gy1 = y + h - 2;
+            if (gx1 > gx0 + 4 && gy1 > gy0 + 4) {
+                int a = Math.round((10f / (ring + 1.4f)) * (1.2f - breathe * 0.2f) * alphaMult);
+                fillRounded(g, gx0, gy0, gx1 - gx0, gy1 - gy0, Math.min(14, (gy1 - gy0) / 2), setAlpha(accentColor, a));
+            }
+        }
+
+        // Crisp 16px architectural dot-grid across the drafting plane
+        int dotBase = setAlpha(0x00FFFFFF, Math.round(13f * alphaMult));
+        int dotAccent = setAlpha(accentColor, Math.round(28f * breathe * alphaMult));
+        int spacing = 16;
+        int startX = x + 10;
+        int startY = y + 10;
+        int endX = x + w - 6;
+        int endY = y + h - 6;
+        int auraCx = x + w - 24;
+        int auraCy = y + 22;
+        for (int dy = startY; dy < endY; dy += spacing) {
+            int ddy = dy - auraCy;
+            int ddySq = ddy * ddy;
+            for (int dx = startX; dx < endX; dx += spacing) {
+                int ddx = dx - auraCx;
+                int distSq = ddx * ddx + ddySq;
+                int col = distSq < 110 * 110 ? lerpColor(dotAccent, dotBase, (float) Math.sqrt(distSq) / 110f) : dotBase;
+                g.fill(dx, dy, dx + 1, dy + 1, col);
+            }
+        }
+    }
+
+    /**
+     * Cursor-reactive magnetic spotlight border: illuminates the 1px glass rim segments closest
+     * to the mouse pointer, even as the cursor approaches nearby cards.
+     */
+    public static void drawSpotlightBorder(GuiGraphicsExtractor g, int x, int y, int w, int h,
+                                           int mouseX, int mouseY, int accentColor, float alphaMult) {
+        if (w <= 6 || h <= 6 || alphaMult <= 0.02f) return;
+        final float radius = 64f;
+        if (mouseX < x - radius || mouseX > x + w + radius || mouseY < y - radius || mouseY > y + h + radius) {
+            return;
+        }
+        int brightAccent = lerpColor(accentColor, 0xFFFFFFFF, 0.36f);
+
+        // Top & bottom edges
+        int hSegs = Math.max(4, Math.min(14, w / 16));
+        for (int i = 0; i < hSegs; i++) {
+            int sx = x + 2 + ((w - 4) * i) / hSegs;
+            int ex = x + 2 + ((w - 4) * (i + 1)) / hSegs;
+            if (ex <= sx) continue;
+            float cx = (sx + ex) * 0.5f;
+            float dx = cx - mouseX;
+
+            float dyTop = y - mouseY;
+            float dTop = (float) Math.sqrt(dx * dx + dyTop * dyTop);
+            if (dTop < radius) {
+                float k = 1f - dTop / radius;
+                float intensity = k * k;
+                int col = setAlpha(lerpColor(accentColor, brightAccent, intensity), Math.round(175f * intensity * alphaMult));
+                g.fill(sx, y, ex, y + 1, col);
+            }
+
+            float dyBot = (y + h - 1) - mouseY;
+            float dBot = (float) Math.sqrt(dx * dx + dyBot * dyBot);
+            if (dBot < radius) {
+                float k = 1f - dBot / radius;
+                float intensity = k * k;
+                int col = setAlpha(lerpColor(accentColor, brightAccent, intensity), Math.round(145f * intensity * alphaMult));
+                g.fill(sx, y + h - 1, ex, y + h, col);
+            }
+        }
+
+        // Left & right edges
+        int vSegs = Math.max(2, Math.min(10, h / 12));
+        for (int i = 0; i < vSegs; i++) {
+            int sy = y + 2 + ((h - 4) * i) / vSegs;
+            int ey = y + 2 + ((h - 4) * (i + 1)) / vSegs;
+            if (ey <= sy) continue;
+            float cy = (sy + ey) * 0.5f;
+            float dy = cy - mouseY;
+
+            float dxL = x - mouseX;
+            float dL = (float) Math.sqrt(dxL * dxL + dy * dy);
+            if (dL < radius) {
+                float k = 1f - dL / radius;
+                float intensity = k * k;
+                int col = setAlpha(lerpColor(accentColor, brightAccent, intensity), Math.round(160f * intensity * alphaMult));
+                g.fill(x, sy, x + 1, ey, col);
+            }
+
+            float dxR = (x + w - 1) - mouseX;
+            float dR = (float) Math.sqrt(dxR * dxR + dy * dy);
+            if (dR < radius) {
+                float k = 1f - dR / radius;
+                float intensity = k * k;
+                int col = setAlpha(lerpColor(accentColor, brightAccent, intensity), Math.round(160f * intensity * alphaMult));
+                g.fill(x + w - 1, sy, x + w, ey, col);
+            }
+        }
+    }
+
+    /**
+     * Sweeps a crisp diagonal specular light sheen across a button or card surface (0..1 progress)
+     * without requiring nested scissor states.
+     */
+    public static void drawSpecularSweep(GuiGraphicsExtractor g, int x, int y, int w, int h,
+                                         float progress, int accentColor, float alphaMult) {
+        if (w <= 8 || h <= 4 || progress <= 0.005f || progress >= 0.995f || alphaMult <= 0.02f) return;
+        float fade = (float) Math.sin(Math.clamp(progress, 0f, 1f) * Math.PI);
+        int bandW = Math.max(6, Math.min(18, w / 4));
+        float slant = Math.min(14f, h * 0.62f);
+        float centerX = x - bandW - slant + progress * (w + bandW * 2 + slant * 2);
+        int coreCol = setAlpha(lerpColor(accentColor, 0xFFFFFFFF, 0.72f), Math.round(58f * fade * alphaMult));
+        int softCol = setAlpha(lerpColor(accentColor, 0xFFFFFFFF, 0.40f), Math.round(24f * fade * alphaMult));
+
+        int minX = x + 2;
+        int maxX = x + w - 2;
+        for (int row = 1; row < h - 1; row++) {
+            float rowFrac = (float) row / Math.max(1, h);
+            int rx = Math.round(centerX - rowFrac * slant);
+
+            int sx0 = Math.max(minX, rx - bandW);
+            int sx1 = Math.min(maxX, rx + bandW);
+            if (sx1 > sx0) {
+                g.fill(sx0, y + row, sx1, y + row + 1, softCol);
+            }
+            int cx0 = Math.max(minX, rx - bandW / 3);
+            int cx1 = Math.min(maxX, rx + bandW / 3);
+            if (cx1 > cx0) {
+                g.fill(cx0, y + row, cx1, y + row + 1, coreCol);
+            }
+        }
     }
 
     /**
@@ -351,6 +541,29 @@ public final class SleekTheme {
     }
 
     /**
+     * Resolves a vibrant Minecraft block/item swatch color for schematic palette strips.
+     */
+    public static int deriveItemPaletteColor(Item item, int fallback) {
+        if (item == null || item == Items.AIR) return fallback;
+        if (item == Items.WATER_BUCKET) return 0xFF38BDF8;
+        if (item == Items.LAVA_BUCKET) return 0xFFFB923C;
+        if (item == Items.REDSTONE || item == Items.REPEATER || item == Items.COMPARATOR || item == Items.REDSTONE_TORCH) {
+            return 0xFFFB5A5A;
+        }
+        if (item == Items.SLIME_BALL) return 0xFF84CC16;
+        if (item == Items.GLOWSTONE_DUST) return 0xFFFACC15;
+        if (item == Items.STRING) return 0xFFE2E8F0;
+        try {
+            Block block = Block.byItem(item);
+            if (block != null && block != Blocks.AIR) {
+                return deriveChameleonAccent(block.defaultBlockState(), null, null, fallback);
+            }
+        } catch (Throwable ignored) {
+        }
+        return fallback;
+    }
+
+    /**
      * Draws a glowing breathing status dot (soft halo + bright core).
      */
     public static void drawGlowDot(GuiGraphicsExtractor g, int x, int y, int size, int color, float pulsePhase, float alphaMult) {
@@ -365,48 +578,69 @@ public final class SleekTheme {
     }
 
     public static void drawGlassCard(GuiGraphicsExtractor g, int x, int y, int w, int h, float hoverProgress, float alphaMult) {
+        drawGlassCard(g, x, y, w, h, hoverProgress, alphaMult, Integer.MIN_VALUE, Integer.MIN_VALUE, ACCENT_CYAN);
+    }
+
+    public static void drawGlassCard(GuiGraphicsExtractor g, int x, int y, int w, int h,
+                                     float hoverProgress, float alphaMult, int mouseX, int mouseY, int accentColor) {
         float hp = Math.clamp(hoverProgress, 0f, 1f);
         int topCol = withAlpha(lerpColor(CARD_BG_TOP, CARD_HOVER, hp), alphaMult);
         int botCol = withAlpha(lerpColor(CARD_BG, lerpColor(CARD_BG, CARD_HOVER, 0.72f), hp), alphaMult);
-        int borderCol = withAlpha(lerpColor(BORDER_SUBTLE, BORDER_ACCENT, hp), alphaMult);
+        int accentRim = setAlpha(accentColor, 132);
+        int borderCol = withAlpha(lerpColor(BORDER_SUBTLE, accentRim, hp), alphaMult);
         fillRoundedVerticalGradient(g, x, y, w, h, 5, topCol, botCol);
         // Subtle 1px top specular highlight
         if (w > 10) {
-            int sheen = withAlpha(lerpColor(0x14FFFFFF, 0x3438BDF8, hp), alphaMult);
+            int sheen = withAlpha(lerpColor(0x14FFFFFF, setAlpha(accentColor, 56), hp), alphaMult);
             g.fill(x + 4, y + 1, x + w - 4, y + 2, sheen);
         }
         drawBorder(g, x, y, w, h, borderCol);
+        if (mouseX != Integer.MIN_VALUE) {
+            drawSpotlightBorder(g, x, y, w, h, mouseX, mouseY, accentColor, alphaMult);
+        }
     }
 
     public static void drawTogglePill(GuiGraphicsExtractor g, int x, int y, boolean enabled, float animProgress) {
-        drawTogglePill(g, x, y, enabled, animProgress, 0f, 1f);
+        drawTogglePill(g, x, y, enabled, animProgress, 0f, ACCENT_CYAN, 1f);
     }
 
     public static void drawTogglePill(GuiGraphicsExtractor g, int x, int y, boolean enabled,
                                       float animProgress, float hoverProgress, float alphaMult) {
+        drawTogglePill(g, x, y, enabled, animProgress, hoverProgress, ACCENT_CYAN, alphaMult);
+    }
+
+    public static void drawTogglePill(GuiGraphicsExtractor g, int x, int y, boolean enabled,
+                                      float animProgress, float hoverProgress, int accentColor, float alphaMult) {
         int w = 28;
         int h = 14;
-        float ap = Math.clamp(animProgress, 0f, 1f);
-        int trackColor = withAlpha(lerpColor(CONTROL_BG, ACCENT_CYAN, ap), alphaMult);
+        float colorAp = Math.clamp(animProgress, 0f, 1f);
+        int trackColor = withAlpha(lerpColor(CONTROL_BG, accentColor, colorAp), alphaMult);
         fillRounded(g, x, y, w, h, 7, trackColor);
-        int border = lerpColor(BORDER_SUBTLE, 0x60FFFFFF, Math.max(ap * 0.75f, hoverProgress * 0.6f));
+        int border = lerpColor(BORDER_SUBTLE, 0x68FFFFFF, Math.max(colorAp * 0.75f, hoverProgress * 0.6f));
         drawBorder(g, x, y, w, h, withAlpha(border, alphaMult));
 
         int knobSize = 10;
-        int knobX = x + 2 + Math.round((w - knobSize - 4) * ap);
-        if (hoverProgress > 0.05f || ap > 0.1f) {
-            int glowA = Math.round((24f * ap + 28f * hoverProgress) * alphaMult);
-            fillRounded(g, knobX - 1, y + 1, knobSize + 2, knobSize + 2, 6, setAlpha(ACCENT_CYAN, glowA));
+        // Allow tiny spring overshoot around 0..1 while keeping knob cleanly inside the pill
+        int rawKnobX = x + 2 + Math.round((w - knobSize - 4) * animProgress);
+        int knobX = Math.clamp(rawKnobX, x + 1, x + w - knobSize - 1);
+        if (hoverProgress > 0.05f || colorAp > 0.1f) {
+            int bloomA = Math.round((36f * colorAp + 28f * hoverProgress) * alphaMult);
+            fillRounded(g, knobX - 2, y, knobSize + 4, knobSize + 4, 7, setAlpha(accentColor, bloomA));
         }
         fillRounded(g, knobX, y + 2, knobSize, knobSize, 5, withAlpha(TEXT_PRIMARY, alphaMult));
     }
 
     public static void drawSlider(GuiGraphicsExtractor g, int x, int y, int w, float value, boolean hovered) {
-        drawSlider(g, x, y, w, value, hovered ? 1f : 0f, false, 1f);
+        drawSlider(g, x, y, w, value, hovered ? 1f : 0f, false, ACCENT_CYAN, 1f);
     }
 
     public static void drawSlider(GuiGraphicsExtractor g, int x, int y, int w, float value,
                                   float hoverProgress, boolean dragging, float alphaMult) {
+        drawSlider(g, x, y, w, value, hoverProgress, dragging, ACCENT_CYAN, alphaMult);
+    }
+
+    public static void drawSlider(GuiGraphicsExtractor g, int x, int y, int w, float value,
+                                  float hoverProgress, boolean dragging, int accentColor, float alphaMult) {
         int trackH = 4;
         int trackY = y + 5;
         float norm = Math.clamp(value, 0f, 1f);
@@ -415,20 +649,20 @@ public final class SleekTheme {
         fillRounded(g, x, trackY, w, trackH, 2, withAlpha(CONTROL_BG, alphaMult));
 
         int fillW = Math.max(4, Math.round(w * norm));
-        int fillRight = lerpColor(ACCENT_CYAN, ACCENT_INDIGO, norm * 0.85f);
-        fillRounded(g, x, trackY, fillW, trackH, 2, withAlpha(lerpColor(ACCENT_CYAN, fillRight, 0.5f), alphaMult));
+        int fillRight = lerpColor(accentColor, 0xFFFFFFFF, 0.22f);
+        fillRounded(g, x, trackY, fillW, trackH, 2, withAlpha(lerpColor(accentColor, fillRight, norm * 0.45f), alphaMult));
 
         int knobSize = (hp > 0.5f || dragging) ? 12 : 10;
         int knobX = x + Math.round((w - knobSize) * norm);
         int knobY = trackY + (trackH - knobSize) / 2;
         if (hp > 0.05f) {
-            int haloA = Math.round((dragging ? 85f : 55f) * hp * alphaMult);
+            int haloA = Math.round((dragging ? 92f : 58f) * hp * alphaMult);
             fillRounded(g, knobX - 2, knobY - 2, knobSize + 4, knobSize + 4, (knobSize + 4) / 2,
-                    setAlpha(ACCENT_CYAN, haloA));
+                    setAlpha(accentColor, haloA));
         }
         fillRounded(g, knobX, knobY, knobSize, knobSize, knobSize / 2, withAlpha(TEXT_PRIMARY, alphaMult));
         if (hp > 0.15f) {
-            drawBorder(g, knobX - 1, knobY - 1, knobSize + 2, knobSize + 2, withAlpha(BORDER_ACCENT, hp * alphaMult));
+            drawBorder(g, knobX - 1, knobY - 1, knobSize + 2, knobSize + 2, withAlpha(setAlpha(accentColor, 175), hp * alphaMult));
         }
     }
 
@@ -458,18 +692,23 @@ public final class SleekTheme {
 
     public static void drawScrollbar(GuiGraphicsExtractor g, int trackX, int trackY, int trackH,
                                      double scrollOffset, int maxScroll, int contentH) {
-        drawScrollbar(g, trackX, trackY, trackH, scrollOffset, maxScroll, contentH, 1f);
+        drawScrollbar(g, trackX, trackY, trackH, scrollOffset, maxScroll, contentH, ACCENT_CYAN, 1f);
     }
 
     public static void drawScrollbar(GuiGraphicsExtractor g, int trackX, int trackY, int trackH,
                                      double scrollOffset, int maxScroll, int contentH, float alphaMult) {
+        drawScrollbar(g, trackX, trackY, trackH, scrollOffset, maxScroll, contentH, ACCENT_CYAN, alphaMult);
+    }
+
+    public static void drawScrollbar(GuiGraphicsExtractor g, int trackX, int trackY, int trackH,
+                                     double scrollOffset, int maxScroll, int contentH, int accentColor, float alphaMult) {
         if (maxScroll <= 0 || trackH <= 10 || contentH <= 0 || alphaMult <= 0.02f) return;
         fillRounded(g, trackX, trackY, 3, trackH, 1, withAlpha(0x28FFFFFF, alphaMult));
         int thumbH = Math.max(16, Math.round(trackH * ((float) trackH / contentH)));
         thumbH = Math.min(trackH, thumbH);
         float frac = (float) Math.clamp(scrollOffset / maxScroll, 0.0, 1.0);
         int thumbY = trackY + Math.round((trackH - thumbH) * frac);
-        fillRounded(g, trackX, thumbY, 3, thumbH, 1, withAlpha(0xB838BDF8, alphaMult));
+        fillRounded(g, trackX, thumbY, 3, thumbH, 1, withAlpha(setAlpha(accentColor, 184), alphaMult));
     }
 
     public static String trimText(Font font, String text, int maxWidth) {
