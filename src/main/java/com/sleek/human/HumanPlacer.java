@@ -209,6 +209,15 @@ public final class HumanPlacer {
     private static long lastProgressTick = 0;
     private static long lastSoftRestartTick = -200;
     private static long lastBlacklistClearTick = -200;
+    private static Vec3 stuckAnchorPos = null;
+    private static long stuckAnchorTick = 0;
+    private static long lastAutoResetTick = -400;
+    private static int consecutiveAutoResets = 0;
+    private static int lastPlacedCountSnapshot = -1;
+    private static long intentionalRestUntilTick = -100;
+    private static BlockPos trackedWalkGoal = null;
+    private static double trackedBestWalkDistSq = Double.MAX_VALUE;
+    private static long trackedWalkProgressTick = 0;
     private static float lastKnownHealth = -1f;
     private static long lastDiagLogTick = -200;
 
@@ -312,6 +321,15 @@ public final class HumanPlacer {
         lastProgressTick = localTick;
         lastSoftRestartTick = localTick - 200;
         lastBlacklistClearTick = localTick - 200;
+        stuckAnchorPos = null;
+        stuckAnchorTick = localTick;
+        lastAutoResetTick = localTick - 400;
+        consecutiveAutoResets = 0;
+        lastPlacedCountSnapshot = BlueprintManager.getPlacedCount();
+        intentionalRestUntilTick = -100;
+        trackedWalkGoal = null;
+        trackedBestWalkDistSq = Double.MAX_VALUE;
+        trackedWalkProgressTick = localTick;
         consecutiveBurst = 0;
         pendingConfirmUntilTick.clear();
         wasPausedLastTick = false;
@@ -388,6 +406,12 @@ public final class HumanPlacer {
         jumpAirTicks = 0;
         jumpAttempts = 0;
         consecutiveWalkFailures = 0;
+        stuckAnchorPos = null;
+        trackedWalkGoal = null;
+        trackedBestWalkDistSq = Double.MAX_VALUE;
+        consecutiveAutoResets = 0;
+        lastPlacedCountSnapshot = -1;
+        intentionalRestUntilTick = -100;
         isBreakingActive = false;
         expectSignGuiUntilTick = -100;
         closingSignGui = false;
@@ -1084,6 +1108,10 @@ public final class HumanPlacer {
             }
         }
 
+        if (checkAndRunAutoRecovery(mc, player, level)) {
+            return;
+        }
+
         if (ScaffoldController.isBusy()) {
             statusText = ScaffoldController.getStatusText();
             ScaffoldController.tick(mc);
@@ -1182,6 +1210,10 @@ public final class HumanPlacer {
             if (cooldownTicks == 0) {
                 deepAfkPauseActive = false;
                 deepAfkInitialTicks = 0;
+                intentionalRestUntilTick = -100;
+                stuckAnchorPos = player.position();
+                stuckAnchorTick = localTick;
+                lastProgressTick = localTick;
             }
             if (!HumanLookController.isActive() && !player.isUsingItem()) {
                 HumanLookController.tickIdleOrEating(player, handsOffAfk);
@@ -2031,8 +2063,11 @@ public final class HumanPlacer {
                     return;
                 }
             }
-            markBadVantageForTarget(justArrivedSpot, justArrivedForTarget, 150);
-            skippedUntilTick.put(justArrivedForTarget, localTick + 65);
+            markBadVantageForTarget(justArrivedSpot, justArrivedForTarget, 180);
+            if (justArrivedSpot != null) {
+                justArrivedSpotUntilTick = Math.max(justArrivedSpotUntilTick, localTick + 85);
+            }
+            skippedUntilTick.put(justArrivedForTarget, localTick + 80);
             justArrivedForTarget = null;
         }
 
@@ -2474,10 +2509,134 @@ public final class HumanPlacer {
         }
     }
 
-    private static void softRestartBuilder(Minecraft mc, String reason) {
+    private static boolean isWaitingOrPausedStatus(String status) {
+        if (status == null) return false;
+        return status.startsWith("NEED:")
+                || status.startsWith("BAG FULL")
+                || status.startsWith("CANT REACH:")
+                || status.startsWith("FLOATING:")
+                || status.equals("COMPLETE!")
+                || status.equals("IDLE")
+                || status.equals("FREE A HOTBAR SLOT")
+                || status.equals("SURFACING FOR AIR")
+                || status.equals("EATING FOOD")
+                || status.equals("INSPECTING")
+                || status.equals("AFK BREAK")
+                || status.equals("PAUSED");
+    }
+
+    private static boolean isIntentionalHumanRestActive(LocalPlayer player) {
+        if (deepAfkPauseActive || player.isUsingItem() || activeActionIsLookOnly) {
+            return true;
+        }
+        if (cooldownTicks > 0 && localTick < intentionalRestUntilTick) {
+            return true;
+        }
+        if (walkingForTarget == null && walkingToSpot == null && cooldownTicks > 20 && HumanNavigator.isMoving()) {
+            return true; // Step-back admire walk during a medium inspect pause
+        }
+        return false;
+    }
+
+    private static boolean checkAndRunAutoRecovery(Minecraft mc, LocalPlayer player, ClientLevel level) {
+        if (BlueprintManager.getTotalCount() == 0) {
+            stuckAnchorPos = player.position();
+            stuckAnchorTick = localTick;
+            return false;
+        }
+        if (isIntentionalHumanRestActive(player)) {
+            // Preserve legitimate inspecting, admire-walking, micro-break, and AFK pauses
+            // without tripping stall timers or counting rest duration as dead time.
+            stuckAnchorPos = player.position();
+            stuckAnchorTick = localTick;
+            lastProgressTick = localTick;
+            trackedWalkGoal = null;
+            trackedBestWalkDistSq = Double.MAX_VALUE;
+            trackedWalkProgressTick = localTick;
+            return false;
+        }
+        int curPlaced = BlueprintManager.getPlacedCount();
+        if (curPlaced >= BlueprintManager.getTotalCount()) {
+            return false;
+        }
+        if (lastPlacedCountSnapshot != curPlaced || (localTick - lastProgressTick) <= 10) {
+            lastPlacedCountSnapshot = curPlaced;
+            consecutiveAutoResets = 0;
+            stuckAnchorPos = player.position();
+            stuckAnchorTick = localTick;
+            trackedWalkGoal = null;
+            trackedBestWalkDistSq = Double.MAX_VALUE;
+            trackedWalkProgressTick = localTick;
+            return false;
+        }
+        if (isWaitingOrPausedStatus(statusText)) {
+            stuckAnchorPos = player.position();
+            stuckAnchorTick = localTick;
+            lastProgressTick = localTick;
+            return false;
+        }
+
+        Vec3 pos = player.position();
+        if (stuckAnchorPos == null || pos.distanceToSqr(stuckAnchorPos) > 1.8 * 1.8) {
+            stuckAnchorPos = pos;
+            stuckAnchorTick = localTick;
+        }
+
+        boolean makingLongWalkProgress = false;
+        if (HumanNavigator.isMoving() && walkingToSpot != null) {
+            double goalDistSq = pos.distanceToSqr(
+                    walkingToSpot.getX() + 0.5, walkingToSpot.getY(), walkingToSpot.getZ() + 0.5);
+            if (!walkingToSpot.equals(trackedWalkGoal)) {
+                trackedWalkGoal = walkingToSpot;
+                trackedBestWalkDistSq = goalDistSq;
+                trackedWalkProgressTick = localTick;
+            } else if (goalDistSq < Math.pow(Math.max(0.0, Math.sqrt(trackedBestWalkDistSq) - 0.85), 2)) {
+                trackedBestWalkDistSq = goalDistSq;
+                trackedWalkProgressTick = localTick;
+            }
+            makingLongWalkProgress = (localTick - trackedWalkProgressTick) < 120 && goalDistSq > 4.0 * 4.0;
+        } else {
+            trackedWalkGoal = null;
+            trackedBestWalkDistSq = Double.MAX_VALUE;
+            trackedWalkProgressTick = localTick;
+        }
+
+        long minCooldown = consecutiveAutoResets >= 2 ? 260L : 160L;
+        if (localTick - lastAutoResetTick < minCooldown) {
+            return false;
+        }
+
+        long stationaryStuckTicks = localTick - stuckAnchorTick;
+        long noProgressTicks = localTick - lastProgressTick;
+        if (stationaryStuckTicks >= 180L && !makingLongWalkProgress) {
+            autoRecoverBuilder(mc, "stationary stall in " + statusText);
+            return true;
+        }
+        if (noProgressTicks >= 500L && !makingLongWalkProgress) {
+            autoRecoverBuilder(mc, "no-progress loop in " + statusText);
+            return true;
+        }
+        return false;
+    }
+
+    private static void autoRecoverBuilder(Minecraft mc, String reason) {
+        consecutiveAutoResets++;
+        lastAutoResetTick = localTick;
         lastSoftRestartTick = localTick;
-        SleekClient.debugLog("[Sleek] Soft-restarting pathfinding & planner ({}) — recalculating...", reason);
+        stuckAnchorPos = mc.player != null ? mc.player.position() : null;
+        stuckAnchorTick = localTick;
+        intentionalRestUntilTick = -100;
+        trackedWalkGoal = null;
+        trackedBestWalkDistSq = Double.MAX_VALUE;
+        trackedWalkProgressTick = localTick;
+        SleekClient.debugLog("[Sleek] Auto-recovering builder (attempt #{}, {}) — performing full clean reset",
+                consecutiveAutoResets, reason);
+
         clearActiveAim(mc);
+        activeHotbarSlot = -1;
+        prevPlacedPos = null;
+        lastPlacedLayerY = Integer.MIN_VALUE;
+        lastPlacedSectorKey = Long.MIN_VALUE;
         walkingForTarget = null;
         walkingToSpot = null;
         justArrivedForTarget = null;
@@ -2485,6 +2644,22 @@ public final class HumanPlacer {
         justArrivedSpotUntilTick = -100;
         precisionCenteredCurrentArrival = false;
         pendingSelfOverhangStepSpot = null;
+        cachedActiveLayerY = Integer.MAX_VALUE;
+        cachedLowestAnyItemLayerY = Integer.MAX_VALUE;
+        cachedLowestWithItemLayerY = Integer.MAX_VALUE;
+        postSneakHoldTicks = 0;
+        aimTicks = 0;
+        blockedAimTicks = 0;
+        lostLosGraceTicks = 0;
+        clickNoOpCount = 0;
+        scaffoldSneakCommitted = false;
+        settleTicks = 0;
+        miningTicks = 0;
+        isBreakingActive = false;
+        jumpTriggered = false;
+        jumpAirTicks = 0;
+        jumpAttempts = 0;
+        consecutiveWalkFailures = 0;
         skippedUntilTick.clear();
         badVantageUntilTick.clear();
         badVantageForTargetUntilTick.clear();
@@ -2492,15 +2667,77 @@ public final class HumanPlacer {
         unwalkableUntilTick.clear();
         breakCountByPos.clear();
         configureClicksByPos.clear();
+        pendingConfirmUntilTick.clear();
+        if (consecutiveAutoResets >= 2) {
+            relaxOrderingGuardsUntilTick = localTick + 240;
+        }
         invalidateReachableCache();
+        releaseAttackKey(mc);
+        if (mc != null && mc.options != null) {
+            mc.options.keyUse.setDown(false);
+        }
+        HumanLookController.resetAll();
+        HumanHotbarController.reset();
+        HumanNavigator.softReset(mc);
+        ScaffoldController.reset(mc);
+        WaterClutchController.clearBlacklists();
+        EnderPearlEscapeController.clearBlacklists();
+        XpBottleRepairController.reset(mc);
+        BlueprintManager.recomputeStats();
+        MaterialTracker.invalidateCache();
+        statusText = "RECOVERING...";
+        cooldownTicks = 4;
+        if (mc != null && mc.gui != null && mc.gui.hud != null && consecutiveAutoResets <= 3) {
+            String msg = consecutiveAutoResets >= 2
+                    ? "§e[Sleek] Still stuck — relaxing guards & auto-resuming..."
+                    : "§e[Sleek] Stuck detected — auto-restarting build...";
+            mc.gui.hud.setOverlayMessage(Component.literal(msg), false);
+        }
+    }
+
+    private static void softRestartBuilder(Minecraft mc, String reason) {
+        lastSoftRestartTick = localTick;
+        SleekClient.debugLog("[Sleek] Soft-restarting pathfinding & planner ({}) — recalculating...", reason);
+        clearActiveAim(mc);
+        activeHotbarSlot = -1;
+        prevPlacedPos = null;
+        lastPlacedLayerY = Integer.MIN_VALUE;
+        lastPlacedSectorKey = Long.MIN_VALUE;
+        walkingForTarget = null;
+        walkingToSpot = null;
+        justArrivedForTarget = null;
+        justArrivedSpot = null;
+        justArrivedSpotUntilTick = -100;
+        precisionCenteredCurrentArrival = false;
+        pendingSelfOverhangStepSpot = null;
+        cachedActiveLayerY = Integer.MAX_VALUE;
+        cachedLowestAnyItemLayerY = Integer.MAX_VALUE;
+        cachedLowestWithItemLayerY = Integer.MAX_VALUE;
+        postSneakHoldTicks = 0;
+        jumpTriggered = false;
+        jumpAirTicks = 0;
+        jumpAttempts = 0;
+        consecutiveWalkFailures = 0;
+        skippedUntilTick.clear();
+        badVantageUntilTick.clear();
+        badVantageForTargetUntilTick.clear();
+        badVantageFailCount.clear();
+        unwalkableUntilTick.clear();
+        breakCountByPos.clear();
+        configureClicksByPos.clear();
+        pendingConfirmUntilTick.clear();
+        invalidateReachableCache();
+        releaseAttackKey(mc);
+        HumanLookController.resetAll();
+        HumanHotbarController.reset();
         HumanNavigator.softReset(mc);
         ScaffoldController.clearAllStallBlacklists();
         WaterClutchController.clearBlacklists();
         EnderPearlEscapeController.clearBlacklists();
-        BlueprintManager.markStatsDirty();
+        BlueprintManager.recomputeStats();
         MaterialTracker.invalidateCache();
         statusText = "RECALCULATING...";
-        cooldownTicks = 10;
+        cooldownTicks = 6;
     }
 
     private static boolean tryClearBlockingTemporaryScaffolding(Minecraft mc, LocalPlayer player, ClientLevel level,
@@ -3180,6 +3417,7 @@ public final class HumanPlacer {
         int delay = HumanRhythmEngine.exGaussianTicks(baseMu, sigma, tau, 2, 26);
 
         // True memoryless exponential session breaks (decoupled from fixed uniform windows)
+        boolean intentionalBreak = false;
         if (localTick >= nextLongAfkTick) {
             nextLongAfkTick = localTick + HumanLookController.exponentialTicks(15000.0, 6000, 32000);
             nextMedPauseTick = localTick + HumanLookController.exponentialTicks(3800.0, 1400, 9600);
@@ -3195,6 +3433,7 @@ public final class HumanPlacer {
             delay += afkTicks;
             deepAfkPauseActive = true;
             deepAfkInitialTicks = delay;
+            intentionalBreak = true;
             statusText = multiMinAfk ? "AFK BREAK" : "INSPECTING";
             if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
         } else if (localTick >= nextMedPauseTick) {
@@ -3204,6 +3443,7 @@ public final class HumanPlacer {
             int medPause = HumanLookController.logNormalTicks(210.0, 0.42, 95, 480);
             HumanRhythmEngine.recordRestTicks(medPause);
             delay += medPause;
+            intentionalBreak = true;
             statusText = "INSPECTING";
             if (mc != null && mc.player != null && mc.level != null
                     && !isStandingOnScaffolding(mc.level, mc.player) && !mc.player.isInWater()
@@ -3223,6 +3463,7 @@ public final class HumanPlacer {
             int shortPause = HumanLookController.logNormalTicks(55.0, 0.42, 24, 130);
             HumanRhythmEngine.recordRestTicks(shortPause);
             delay += shortPause;
+            intentionalBreak = true;
             statusText = "INSPECTING";
             if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
         } else if (--blocksUntilMicroBreak <= 0) {
@@ -3231,14 +3472,19 @@ public final class HumanPlacer {
             int microBreak = HumanRhythmEngine.exGaussianTicks(7.5, 2.2, 3.8, 4, 22);
             HumanRhythmEngine.recordRestTicks(microBreak);
             delay += microBreak;
+            intentionalBreak = true;
         } else if (RNG.nextFloat() < cfg.pauseChance * 0.045f) {
             int glancePause = HumanRhythmEngine.exGaussianTicks(16.0, 4.5, 8.5, 9, 46);
             HumanRhythmEngine.recordRestTicks(glancePause);
             delay += glancePause;
+            intentionalBreak = true;
             statusText = "INSPECTING";
             if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
         }
         cooldownTicks = delay;
+        if (intentionalBreak) {
+            intentionalRestUntilTick = localTick + delay + 40L;
+        }
     }
 
     private static ActionCandidate findVisibleReachableAction(LocalPlayer player, ClientLevel level, SleekConfig cfg) {
