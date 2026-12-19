@@ -26,7 +26,7 @@ public final class BlueprintParser {
     private BlueprintParser() {}
 
     public static Blueprint load(Path path) throws IOException {
-        CompoundTag root = NbtIo.readCompressed(path, NbtAccounter.unlimitedHeap());
+        CompoundTag root = NbtIo.readCompressed(path, NbtAccounter.create(256L * 1024L * 1024L));
         String fileName = path.getFileName().toString();
         String lower = fileName.toLowerCase(Locale.ROOT);
         String cleanName = fileName.contains(".") ? fileName.substring(0, fileName.lastIndexOf('.')) : fileName;
@@ -210,13 +210,18 @@ public final class BlueprintParser {
         while (byteIdx < blockData.length && blockIdx < maxBlocks) {
             int value = 0;
             int shift = 0;
+            boolean validVarint = false;
             while (byteIdx < blockData.length) {
                 int b = blockData[byteIdx++] & 0xFF;
                 value |= (b & 0x7F) << shift;
-                if ((b & 0x80) == 0) break;
+                if ((b & 0x80) == 0) {
+                    validVarint = true;
+                    break;
+                }
                 shift += 7;
                 if (shift > 35) break;
             }
+            if (!validVarint) break;
 
             BlockState state = palette.get(value);
             if (state != null && !state.isAir() && !state.is(Blocks.STRUCTURE_VOID)) {
@@ -231,7 +236,9 @@ public final class BlueprintParser {
         }
 
         List<Blueprint.BlueprintEntity> entities = new ArrayList<>();
-        ListTag entitiesTag = schem.getListOrEmpty("Entities");
+        ListTag entitiesTag = blocksContainer.contains("Entities")
+                ? blocksContainer.getListOrEmpty("Entities")
+                : schem.getListOrEmpty("Entities");
         for (int i = 0; i < entitiesTag.size(); i++) {
             CompoundTag ent = entitiesTag.getCompoundOrEmpty(i);
             CompoundTag data = ent.contains("Data") ? ent.getCompoundOrEmpty("Data") : ent;

@@ -309,20 +309,39 @@ public final class ScaffoldController {
         badAnchorUntilTick.clear();
         badEscapeUntilTick.clear();
         badRoofExitUntilTick.clear();
-        badCleanupUntilTick.clear();
-        badDescendUntilTick.clear();
         badShaftTargetUntilTick.clear();
         badTempTargetUntilTick.clear();
-        badTempCleanupUntilTick.clear();
-        protectedAnchorBase = null;
-        protectedAnchorUntilTick = -1000L;
-        protectedTempBlockPos = null;
-        protectedTempBlockUntilTick = -1000L;
-        protectedTempBlocks.clear();
+        badCleanupUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badDescendUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badTempCleanupUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        if (localTick >= protectedAnchorUntilTick) {
+            protectedAnchorBase = null;
+        }
+        if (localTick >= protectedTempBlockUntilTick) {
+            protectedTempBlockPos = null;
+        }
+        protectedTempBlocks.entrySet().removeIf(e -> localTick >= e.getValue());
     }
 
     public static void clearAllStallBlacklists() {
-        clearBlacklists();
+        badTowerUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badColumnBaseUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badTowerTargetUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badAnchorUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badEscapeUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badRoofExitUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badCleanupUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badDescendUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badShaftTargetUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badTempTargetUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badTempCleanupUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        if (localTick >= protectedAnchorUntilTick) {
+            protectedAnchorBase = null;
+        }
+        if (localTick >= protectedTempBlockUntilTick) {
+            protectedTempBlockPos = null;
+        }
+        protectedTempBlocks.entrySet().removeIf(e -> localTick >= e.getValue());
     }
 
     public static void clearCleanupBlacklist() {

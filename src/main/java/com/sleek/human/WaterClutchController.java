@@ -486,10 +486,8 @@ public final class WaterClutchController {
             }
         }
 
-        // Detect water placed on previous tick via vanilla handleKeybinds()
-        if (!waterPlaced && placedWaterPos != null
-                && ((bucketSlot >= 0 && bucketSlot < 9 && player.getInventory().getItem(bucketSlot).is(Items.BUCKET))
-                || level.getFluidState(placedWaterPos).isSource())) {
+        // Detect water placed on previous tick via world fluid state (avoids false positives on rejected pours)
+        if (!waterPlaced && placedWaterPos != null && level.getFluidState(placedWaterPos).isSource()) {
             waterPlaced = true;
         }
 
@@ -524,6 +522,18 @@ public final class WaterClutchController {
         }
 
         if (player.onGround() && !waterPlaced) {
+            // Re-check placedWaterPos once on landing in case confirmation arrived on the same tick
+            if (placedWaterPos != null && level.getFluidState(placedWaterPos).isSource()) {
+                waterPlaced = true;
+                clearClutchWasd(mc);
+                HumanNavigator.releaseAllKeys(mc);
+                phase = Phase.SCOOP_WATER;
+                phaseTicks = 0;
+                scoopAimStarted = false;
+                scoopDelayTicks = HumanRhythmEngine.exGaussianTicks(7.5, 2.2, 4.8, 4, 24);
+                HumanRhythmEngine.recordRestTicks(scoopDelayTicks);
+                return;
+            }
             // Landed without needing/completing placement
             HumanNavigator.releaseAllKeys(mc);
             finishAndRestoreSlot(player);

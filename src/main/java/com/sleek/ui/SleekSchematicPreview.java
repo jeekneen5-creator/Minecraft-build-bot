@@ -295,8 +295,10 @@ public final class SleekSchematicPreview {
     }
 
     private static void requestAsyncLoad(Path path) {
-        if (path == null || fileMeshCache.containsKey(path) || pendingLoads.containsKey(path)) return;
-        CompletableFuture<CachedMesh> fut = CompletableFuture.supplyAsync(() -> {
+        if (path == null || fileMeshCache.containsKey(path)) return;
+        CompletableFuture<CachedMesh> fut = new CompletableFuture<>();
+        if (pendingLoads.putIfAbsent(path, fut) != null) return;
+        CompletableFuture.runAsync(() -> {
             try {
                 Blueprint bp = BlueprintParser.load(path);
                 CachedMesh mesh = buildMesh(bp);
@@ -314,15 +316,14 @@ public final class SleekSchematicPreview {
                     fileMeshCache.remove(oldest);
                 }
                 loadErrors.remove(path);
-                return mesh;
+                fut.complete(mesh);
             } catch (Exception e) {
                 loadErrors.put(path, e.getMessage() != null ? e.getMessage() : "Failed to parse schematic");
-                return null;
+                fut.complete(null);
             } finally {
-                pendingLoads.remove(path);
+                pendingLoads.remove(path, fut);
             }
         });
-        pendingLoads.put(path, fut);
     }
 
     private static CachedMesh resolveCurrentMesh() {

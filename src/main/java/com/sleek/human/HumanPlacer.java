@@ -225,11 +225,15 @@ public final class HumanPlacer {
     private static long stuckAnchorTick = 0;
     private static long lastAutoResetTick = -400;
     private static int consecutiveAutoResets = 0;
+    private static int progressBlocksSinceAutoReset = 0;
     private static int lastPlacedCountSnapshot = -1;
     private static long intentionalRestUntilTick = -100;
     private static BlockPos trackedWalkGoal = null;
     private static double trackedBestWalkDistSq = Double.MAX_VALUE;
     private static long trackedWalkProgressTick = 0;
+    private static long trackedWalkSessionStartTick = -1;
+    private static final int AUTO_RESET_COOLDOWN_BLOCKS = 3;
+    private static final long MAX_LONG_WALK_SUPPRESS_TICKS = 300L;
     private static float lastKnownHealth = -1f;
     private static long lastDiagLogTick = -200;
 
@@ -347,11 +351,13 @@ public final class HumanPlacer {
         stuckAnchorTick = localTick;
         lastAutoResetTick = localTick - 400;
         consecutiveAutoResets = 0;
+        progressBlocksSinceAutoReset = 0;
         lastPlacedCountSnapshot = BlueprintManager.getPlacedCount();
         intentionalRestUntilTick = -100;
         trackedWalkGoal = null;
         trackedBestWalkDistSq = Double.MAX_VALUE;
         trackedWalkProgressTick = localTick;
+        trackedWalkSessionStartTick = -1;
         consecutiveBurst = 0;
         pendingConfirmUntilTick.clear();
         wasPausedLastTick = false;
@@ -433,7 +439,9 @@ public final class HumanPlacer {
         stuckAnchorPos = null;
         trackedWalkGoal = null;
         trackedBestWalkDistSq = Double.MAX_VALUE;
+        trackedWalkSessionStartTick = -1;
         consecutiveAutoResets = 0;
+        progressBlocksSinceAutoReset = 0;
         lastPlacedCountSnapshot = -1;
         intentionalRestUntilTick = -100;
         isBreakingActive = false;
@@ -494,7 +502,6 @@ public final class HumanPlacer {
 
     public static void notifyBlueprintWorkExternal() {
         lastProgressTick = localTick;
-        lastBlacklistClearTick = localTick - 140;
         consecutiveWalkFailures = 0;
         ScaffoldController.notifyBlueprintProgress();
         invalidateReachableCache();
@@ -1441,7 +1448,6 @@ public final class HumanPlacer {
                     BlockPos brokenPos = activeAction.targetPos();
                     clearActiveAim(mc);
                     lastProgressTick = localTick;
-                    lastBlacklistClearTick = localTick - 140;
                     consecutiveWalkFailures = 0;
                     ScaffoldController.notifyBlueprintProgress();
                     SurvivalSupplyManager.notifyBuildProgress();
@@ -1479,7 +1485,6 @@ public final class HumanPlacer {
                 breakCountByPos.remove(activeAction.targetPos());
                 configureClicksByPos.remove(activeAction.targetPos());
                 lastProgressTick = localTick;
-                lastBlacklistClearTick = localTick - 140;
                 consecutiveWalkFailures = 0;
                 ScaffoldController.notifyBlueprintProgress();
                 SurvivalSupplyManager.notifyBuildProgress();
@@ -1727,18 +1732,16 @@ public final class HumanPlacer {
                                         activeAction.targetPos().immutable(),
                                         currentWorld,
                                         activeAction.kind(),
-                                        localTick + Math.max(3, Math.min(confirmTicks, 12))
+                                        localTick + Math.min(26, Math.max(5, confirmTicks + 2))
                                 ));
                             }
                         } else {
                             lastProgressTick = localTick;
-                            lastBlacklistClearTick = localTick - 140;
                             consecutiveWalkFailures = 0;
                         }
                         clickNoOpCount = 0;
-                        ScaffoldController.notifyWorkDoneOnTower();
-                        ScaffoldController.notifyBlueprintProgress();
-                        SurvivalSupplyManager.notifyBuildProgress();
+                        // Defer ScaffoldController/SurvivalSupplyManager progress resets until world change is confirmed
+                        // (tickVerifyPendingPlacements), so rejected/no-op clicks don't wipe chest or scaffold backoffs.
                         invalidateReachableCache();
                         if (activeAction.needsSneak()) {
                             if (onScaffold) {
@@ -2658,14 +2661,17 @@ public final class HumanPlacer {
         skippedUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
         badVantageUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
         badVantageForTargetUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        unwalkableUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
 
-        if ((!skippedUntilTick.isEmpty() || !badVantageUntilTick.isEmpty() || !badVantageForTargetUntilTick.isEmpty())
+        if ((!skippedUntilTick.isEmpty() || !badVantageUntilTick.isEmpty()
+                || !badVantageForTargetUntilTick.isEmpty() || !unwalkableUntilTick.isEmpty())
                 && localTick - lastBlacklistClearTick >= 110) {
             lastBlacklistClearTick = localTick;
             skippedUntilTick.clear();
             badVantageUntilTick.clear();
             badVantageForTargetUntilTick.clear();
             badVantageFailCount.clear();
+            unwalkableUntilTick.clear();
             invalidateReachableCache();
             HumanNavigator.softReset(mc);
             cooldownTicks = 10;
@@ -2731,26 +2737,41 @@ public final class HumanPlacer {
             trackedWalkGoal = null;
             trackedBestWalkDistSq = Double.MAX_VALUE;
             trackedWalkProgressTick = localTick;
+            trackedWalkSessionStartTick = -1;
             return false;
         }
         int curPlaced = BlueprintManager.getPlacedCount();
         if (curPlaced >= BlueprintManager.getTotalCount()) {
             return false;
         }
-        if (lastPlacedCountSnapshot != curPlaced || (localTick - lastProgressTick) <= 10) {
+        boolean placedAdvanced = curPlaced > lastPlacedCountSnapshot;
+        boolean placedChanged = curPlaced != lastPlacedCountSnapshot;
+        if (placedAdvanced) {
+            if (lastPlacedCountSnapshot >= 0) {
+                progressBlocksSinceAutoReset += (curPlaced - lastPlacedCountSnapshot);
+            }
             lastPlacedCountSnapshot = curPlaced;
-            consecutiveAutoResets = 0;
+            if (progressBlocksSinceAutoReset >= AUTO_RESET_COOLDOWN_BLOCKS) {
+                consecutiveAutoResets = 0;
+                progressBlocksSinceAutoReset = 0;
+            }
+        } else if (placedChanged) {
+            lastPlacedCountSnapshot = curPlaced;
+        }
+        if (placedChanged || (localTick - lastProgressTick) <= 10) {
             stuckAnchorPos = player.position();
             stuckAnchorTick = localTick;
             trackedWalkGoal = null;
             trackedBestWalkDistSq = Double.MAX_VALUE;
             trackedWalkProgressTick = localTick;
+            trackedWalkSessionStartTick = -1;
             return false;
         }
         if (isWaitingOrPausedStatus(statusText)) {
             stuckAnchorPos = player.position();
             stuckAnchorTick = localTick;
             lastProgressTick = localTick;
+            trackedWalkSessionStartTick = -1;
             return false;
         }
 
@@ -2762,21 +2783,32 @@ public final class HumanPlacer {
 
         boolean makingLongWalkProgress = false;
         if (HumanNavigator.isMoving() && walkingToSpot != null) {
+            if (trackedWalkSessionStartTick < 0) {
+                trackedWalkSessionStartTick = localTick;
+            }
             double goalDistSq = pos.distanceToSqr(
                     walkingToSpot.getX() + 0.5, walkingToSpot.getY(), walkingToSpot.getZ() + 0.5);
             if (!walkingToSpot.equals(trackedWalkGoal)) {
+                // Keep trackedWalkProgressTick when switching goals so oscillating between two
+                // distant spots cannot suppress stall recovery indefinitely.
                 trackedWalkGoal = walkingToSpot;
                 trackedBestWalkDistSq = goalDistSq;
-                trackedWalkProgressTick = localTick;
+                if (trackedWalkProgressTick <= 0) {
+                    trackedWalkProgressTick = localTick;
+                }
             } else if (goalDistSq < Math.pow(Math.max(0.0, Math.sqrt(trackedBestWalkDistSq) - 0.85), 2)) {
                 trackedBestWalkDistSq = goalDistSq;
                 trackedWalkProgressTick = localTick;
             }
-            makingLongWalkProgress = (localTick - trackedWalkProgressTick) < 120 && goalDistSq > 4.0 * 4.0;
+            long walkSessionTicks = localTick - trackedWalkSessionStartTick;
+            makingLongWalkProgress = (localTick - trackedWalkProgressTick) < 120
+                    && walkSessionTicks < MAX_LONG_WALK_SUPPRESS_TICKS
+                    && goalDistSq > 4.0 * 4.0;
         } else {
             trackedWalkGoal = null;
             trackedBestWalkDistSq = Double.MAX_VALUE;
             trackedWalkProgressTick = localTick;
+            trackedWalkSessionStartTick = -1;
         }
 
         long minCooldown = consecutiveAutoResets >= 2 ? 260L : 160L;
@@ -2790,7 +2822,7 @@ public final class HumanPlacer {
             autoRecoverBuilder(mc, "stationary stall in " + statusText);
             return true;
         }
-        if (noProgressTicks >= 500L && !makingLongWalkProgress) {
+        if (noProgressTicks >= 500L) {
             autoRecoverBuilder(mc, "no-progress loop in " + statusText);
             return true;
         }
@@ -2799,6 +2831,7 @@ public final class HumanPlacer {
 
     private static void autoRecoverBuilder(Minecraft mc, String reason) {
         consecutiveAutoResets++;
+        progressBlocksSinceAutoReset = 0;
         lastAutoResetTick = localTick;
         lastSoftRestartTick = localTick;
         stuckAnchorPos = mc.player != null ? mc.player.position() : null;
@@ -2807,6 +2840,9 @@ public final class HumanPlacer {
         trackedWalkGoal = null;
         trackedBestWalkDistSq = Double.MAX_VALUE;
         trackedWalkProgressTick = localTick;
+        trackedWalkSessionStartTick = -1;
+        BlockPos walkingTargetSnapshot = walkingForTarget;
+        BlockPos walkingSpotSnapshot = walkingToSpot;
         SleekClient.debugLog("[Sleek] Auto-recovering builder (attempt #{}, {}) — performing full clean reset",
                 consecutiveAutoResets, reason);
 
@@ -2847,11 +2883,17 @@ public final class HumanPlacer {
                 }
             }
         }
-        skippedUntilTick.clear();
-        badVantageUntilTick.clear();
-        badVantageForTargetUntilTick.clear();
-        badVantageFailCount.clear();
-        unwalkableUntilTick.clear();
+        // Prune only expired backoffs so early recoveries remember the cell/vantage that stalled.
+        skippedUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badVantageUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badVantageForTargetUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        unwalkableUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        if (consecutiveAutoResets >= 3) {
+            badVantageUntilTick.clear();
+            badVantageForTargetUntilTick.clear();
+            badVantageFailCount.clear();
+            unwalkableUntilTick.clear();
+        }
         breakCountByPos.clear();
         configureClicksByPos.clear();
         pendingConfirmUntilTick.clear();
@@ -2860,15 +2902,27 @@ public final class HumanPlacer {
         waterRefillFailBackoffUntilTick = -100;
         if (consecutiveAutoResets >= 2) {
             relaxOrderingGuardsUntilTick = localTick + 260;
-            // Selectively defer chronically failing target(s) instead of looping on the same impossible block forever!
+            // Selectively defer chronically failing or walk-stalled target(s) instead of looping forever.
             long deferTicks = consecutiveAutoResets >= 3 ? 600L : 260L;
             if (stuckPosSnapshot != null) {
                 skippedUntilTick.put(stuckPosSnapshot, localTick + deferTicks);
+            }
+            if (walkingTargetSnapshot != null && !walkingTargetSnapshot.equals(stuckPosSnapshot)) {
+                skippedUntilTick.put(walkingTargetSnapshot, localTick + deferTicks);
+            }
+            if (walkingSpotSnapshot != null && consecutiveAutoResets == 2) {
+                badVantageUntilTick.put(walkingSpotSnapshot, localTick + deferTicks);
             }
             for (int i = 0; i < chronicFailingTargets.size(); i++) {
                 skippedUntilTick.put(chronicFailingTargets.get(i), localTick + deferTicks);
             }
         } else {
+            if (walkingSpotSnapshot != null) {
+                badVantageUntilTick.put(walkingSpotSnapshot, localTick + 160L);
+            }
+            if (walkingTargetSnapshot != null) {
+                skippedUntilTick.put(walkingTargetSnapshot, localTick + 140L);
+            }
             noEffectPlaceCount.clear();
         }
         invalidateReachableCache();
@@ -2967,11 +3021,10 @@ public final class HumanPlacer {
         jumpAirTicks = 0;
         jumpAttempts = 0;
         consecutiveWalkFailures = 0;
-        skippedUntilTick.clear();
-        badVantageUntilTick.clear();
-        badVantageForTargetUntilTick.clear();
-        badVantageFailCount.clear();
-        unwalkableUntilTick.clear();
+        skippedUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badVantageUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badVantageForTargetUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        unwalkableUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
         breakCountByPos.clear();
         configureClicksByPos.clear();
         pendingConfirmUntilTick.clear();
@@ -4951,7 +5004,7 @@ public final class HumanPlacer {
                 pingMs = info.getLatency();
             }
         }
-        return Math.clamp(pingMs / 35 + 2, 3, 14);
+        return Math.clamp(pingMs / 35 + 4, 5, 24);
     }
 
     private static Item findSilkTouchItemInBag(Inventory inv) {
@@ -5089,8 +5142,10 @@ public final class HumanPlacer {
                 pendingPlacementChecks.remove(i);
                 noEffectPlaceCount.remove(chk.pos());
                 lastProgressTick = localTick;
-                lastBlacklistClearTick = localTick - 140;
                 consecutiveWalkFailures = 0;
+                ScaffoldController.notifyWorkDoneOnTower();
+                ScaffoldController.notifyBlueprintProgress();
+                SurvivalSupplyManager.notifyBuildProgress();
                 continue;
             }
             if (localTick < chk.checkAtTick()) continue;

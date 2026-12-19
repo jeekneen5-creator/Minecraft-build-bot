@@ -290,11 +290,12 @@ public final class HumanNavigator {
     }
 
     /**
-     * Full clean navigation soft-reset: releases movement keys and clears temporary snag memory.
+     * Clean navigation soft-reset: releases movement keys and prunes expired snag/goal memory
+     * while preserving still-active failures so recovery does not immediately retry dead ends.
      */
     public static void softReset(Minecraft mc) {
-        tempAvoidNodes.clear();
-        failedGoals.clear();
+        tempAvoidNodes.entrySet().removeIf(e -> navTickClock >= e.getValue());
+        failedGoals.entrySet().removeIf(e -> navTickClock >= e.getValue().expireTick());
         stop(mc);
         lastWalkFailed = false;
     }

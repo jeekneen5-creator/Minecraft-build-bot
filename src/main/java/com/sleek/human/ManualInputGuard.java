@@ -34,6 +34,7 @@ public final class ManualInputGuard {
     private static float expectedYaw = 0f;
     private static float expectedPitch = 0f;
     private static float externalLookAccumDeg = 0f;
+    private static long lastExternalLookDeltaMs = 0L;
     private static long suppressMouseUntilMs = 0L;
 
     // Cached reflective platform handles (resolved lazily once per JVM)
@@ -77,6 +78,7 @@ public final class ManualInputGuard {
     public static void reset() {
         expectedLookValid = false;
         externalLookAccumDeg = 0f;
+        lastExternalLookDeltaMs = 0L;
     }
 
     public static void syncExpectedLook(LocalPlayer player) {
@@ -120,6 +122,7 @@ public final class ManualInputGuard {
         suppressMouseUntilMs = Math.max(suppressMouseUntilMs, System.currentTimeMillis() + Math.max(0L, durationMs));
         expectedLookValid = false;
         externalLookAccumDeg = 0f;
+        lastExternalLookDeltaMs = 0L;
     }
 
     /**
@@ -149,13 +152,19 @@ public final class ManualInputGuard {
             if (now < suppressMouseUntilMs || !expectedLookValid || player.isPassenger()) {
                 syncExpectedLook(player);
                 externalLookAccumDeg = 0f;
+                lastExternalLookDeltaMs = 0L;
             } else {
+                if (lastExternalLookDeltaMs > 0L && now - lastExternalLookDeltaMs > 1200L) {
+                    externalLookAccumDeg = 0f;
+                    lastExternalLookDeltaMs = 0L;
+                }
                 float dYaw = Math.abs(Mth.wrapDegrees(player.getYRot() - expectedYaw));
                 float dPitch = Math.abs(player.getXRot() - expectedPitch);
                 float extDelta = (float) Math.hypot(dYaw, dPitch);
                 // Ignore tiny sub-degree float/GCD rounding; accumulate real physical hand motion
                 if (extDelta > 0.55f) {
                     externalLookAccumDeg += extDelta;
+                    lastExternalLookDeltaMs = now;
                     syncExpectedLook(player);
                     if (externalLookAccumDeg >= 3.4f) {
                         externalLookAccumDeg = 0f;

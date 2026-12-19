@@ -646,10 +646,15 @@ public final class SurvivalSupplyManager {
     }
 
     public static void stop(Minecraft mc) {
-        if (phase == Phase.EATING && mc != null && mc.options != null) {
-            mc.options.keyUse.setDown(false);
+        boolean wasActive = (phase != Phase.IDLE);
+        if (wasActive && mc != null && mc.options != null) {
+            if (phase == Phase.EATING) {
+                mc.options.keyUse.setDown(false);
+            }
+            mc.options.keyJump.setDown(false);
+            mc.options.keyShift.setDown(false);
         }
-        if (mc != null && mc.player != null
+        if (wasActive && mc != null && mc.player != null
                 && (mc.player.containerMenu != mc.player.inventoryMenu || mc.gui.screen() instanceof InventoryScreen)) {
             mc.player.closeContainer();
         }

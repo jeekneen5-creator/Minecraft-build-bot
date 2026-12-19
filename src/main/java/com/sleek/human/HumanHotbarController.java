@@ -151,8 +151,13 @@ public final class HumanHotbarController {
         int linear = targetSlot - cur;
         int wrapDist = linear > 4 ? linear - 9 : (linear < -4 ? linear + 9 : linear);
         int dir = scrollDir != 0 ? scrollDir : Integer.signum(wrapDist);
-        scrollDir = dir;
         int absRem = dir > 0 ? Math.floorMod(targetSlot - cur, 9) : Math.floorMod(cur - targetSlot, 9);
+        int wrapAbs = Math.abs(wrapDist);
+        if (wrapAbs > 0 && wrapAbs + 2 < absRem) {
+            dir = Integer.signum(wrapDist);
+            absRem = wrapAbs;
+        }
+        scrollDir = dir;
 
         // Decelerate as we near the goal slot; occasionally overshoot by 1 notch on a brisk scroll and roll 1 back
         boolean briskMulti = absRem >= 3 && scrollStepsTaken <= 1 && RNG.nextFloat() < 0.36f;

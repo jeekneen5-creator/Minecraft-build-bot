@@ -96,7 +96,8 @@ public final class SleekSessionStore {
 
     public static void flushSync() {
         try {
-            IO_EXECUTOR.submit(() -> writePayloadToDisk(GSON.toJson(root))).get(2, java.util.concurrent.TimeUnit.SECONDS);
+            String payload = GSON.toJson(root);
+            IO_EXECUTOR.submit(() -> writePayloadToDisk(payload)).get(2, java.util.concurrent.TimeUnit.SECONDS);
         } catch (Exception ignored) {
         }
     }

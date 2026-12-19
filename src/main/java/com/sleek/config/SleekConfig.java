@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -248,11 +249,18 @@ public class SleekConfig {
     }
 
     public static void save() {
+        String payload = GSON.toJson(instance);
         try {
             Files.createDirectories(CONFIG_PATH.getParent());
-            Files.writeString(CONFIG_PATH, GSON.toJson(instance));
+            Path tmp = CONFIG_PATH.resolveSibling("sleek-client.json.tmp");
+            Files.writeString(tmp, payload);
+            Files.move(tmp, CONFIG_PATH, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException e) {
-            LOGGER.error("Failed to save Sleek Client config.", e);
+            try {
+                Files.writeString(CONFIG_PATH, payload);
+            } catch (IOException inner) {
+                LOGGER.error("Failed to save Sleek Client config.", inner);
+            }
         }
     }
 

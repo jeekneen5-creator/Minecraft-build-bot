@@ -190,6 +190,9 @@ public class SleekClient implements ClientModInitializer {
                 }
                 ResourceKey<Level> dim = client.level.dimension();
                 if (lastDimension != null && !lastDimension.equals(dim)) {
+                    if (activeWorldKey != null) {
+                        SleekSessionStore.saveCurrentWorld();
+                    }
                     HumanLookController.resetAll();
                     GuiCursorMotion.reset();
                     ManualInputGuard.suppressMouseCheckMs(1200L);
@@ -201,6 +204,7 @@ public class SleekClient implements ClientModInitializer {
                     WaterClutchController.stop(client);
                     WaterClutchController.clearBlacklists();
                     EnderPearlEscapeController.resetAll(client);
+                    SurvivalSupplyManager.stop(client);
                     XpBottleRepairController.reset(client);
                     MaterialTracker.invalidateCache();
                     boolean wasActive = HumanPlacer.isSessionActive() || AutoDigController.isSessionActive();
@@ -269,7 +273,7 @@ public class SleekClient implements ClientModInitializer {
                     HumanNavigator.stop(client);
                     GuiCursorMotion.reset();
                 } else {
-                    StaffSafetyGuard.reset();
+                    StaffSafetyGuard.clearPendingAlerts();
                     ManualInputGuard.suppressMouseCheckMs(400L);
                 }
                 if (client.player != null) {
@@ -318,7 +322,8 @@ public class SleekClient implements ClientModInitializer {
             client.hitResult = entityHit;
             client.crosshairPickEntity = entityHit.getEntity();
         } else {
-            client.hitResult = blockHit.getLocation().distanceToSqr(eye) <= blockRange * blockRange
+            client.hitResult = (blockHit.getType() == HitResult.Type.MISS
+                    || blockHit.getLocation().distanceToSqr(eye) <= blockRange * blockRange)
                     ? blockHit
                     : client.player.pick(blockRange, 1.0F, false);
             client.crosshairPickEntity = null;

@@ -232,10 +232,17 @@ public final class AutoDigController {
             stop();
             return;
         }
+        if (mc.isPaused()) return;
 
         LocalPlayer player = mc.player;
         ClientLevel level = mc.level;
         SleekConfig cfg = SleekConfig.get();
+
+        // Always halt cleanly on death/dying regardless of pauseOnDamage config
+        if (!player.isAlive() || player.getHealth() <= 0.0f) {
+            stop();
+            return;
+        }
 
         // Pause cleanly if global pause or open GUI screen (except while SurvivalSupplyManager bag-swaps XP/tools)
         if (SleekClient.isPaused()) {
@@ -272,14 +279,16 @@ public final class AutoDigController {
             return;
         }
         if (cfg.pauseOnDamage) {
-            if (lastKnownHealth > 0f && hp < lastKnownHealth - 0.1f && damageReactDelayTicks < 0) {
-                pendingDamageInitialHealth = lastKnownHealth;
+            if (lastKnownHealth > 0f && hp < lastKnownHealth - 0.1f) {
                 if (hp <= 6.0f) {
                     lastKnownHealth = hp;
                     pauseDigWithNotice(mc, "§c[Sleek] Digger paused — damage taken!");
                     return;
                 }
-                damageReactDelayTicks = HumanRhythmEngine.exGaussianTicks(3.0, 0.75, 0.9, 2, 6);
+                if (damageReactDelayTicks < 0) {
+                    pendingDamageInitialHealth = lastKnownHealth;
+                    damageReactDelayTicks = HumanRhythmEngine.exGaussianTicks(3.0, 0.75, 0.9, 2, 6);
+                }
             }
             if (damageReactDelayTicks >= 0) {
                 HumanLookController.tick(player);

@@ -1,5 +1,6 @@
 package com.sleek.blueprint;
 
+import com.sleek.SleekClient;
 import net.fabricmc.loader.api.FabricLoader;
 import com.mojang.blaze3d.Blaze3D;
 
@@ -7,6 +8,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -32,7 +34,8 @@ public class BlueprintLibrary {
     public static Path getSchematicsDir() {
         try {
             Files.createDirectories(SCHEMATICS_DIR);
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            SleekClient.LOGGER.warn("Could not create schematics directory {}: {}", SCHEMATICS_DIR, e.getMessage());
         }
         return SCHEMATICS_DIR;
     }
@@ -56,7 +59,8 @@ public class BlueprintLibrary {
                     entries.add(new BlueprintEntry(cleanName, format, size, path));
                 }
             });
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            SleekClient.LOGGER.warn("Could not list schematics directory {}: {}", dir, e.getMessage());
         }
         entries.sort(Comparator.comparing(e -> e.name().toLowerCase(Locale.ROOT)));
 
@@ -66,7 +70,7 @@ public class BlueprintLibrary {
     }
 
     public static List<BlueprintEntry> getEntries() {
-        return entries;
+        return Collections.unmodifiableList(entries);
     }
 
     public static BlueprintEntry getSelected() {
