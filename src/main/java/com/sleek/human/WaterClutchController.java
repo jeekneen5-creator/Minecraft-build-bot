@@ -602,8 +602,8 @@ public final class WaterClutchController {
             float yawFrac = (0.30f + sUrgency * 0.24f) * sYawBell * (0.88f + RNG.nextFloat() * 0.24f);
 
             float stepPitch = Mth.clamp(dPitch * pitchFrac, -maxPitchStep, maxPitchStep);
-            // Subtle natural cross-axis wrist arc coupled to vertical dive velocity
-            float wristCrossYaw = Math.abs(stepPitch) * HumanRhythmEngine.getWristBowBias() * 0.14f;
+            // Subtle natural cross-axis wrist arc coupled to vertical dive velocity (dimensionless ratio)
+            float wristCrossYaw = Math.abs(stepPitch) * HumanRhythmEngine.getWristBowRatio() * 0.14f;
             float stepYaw = Mth.clamp(dYaw * yawFrac + wristCrossYaw, -maxYawStep, maxYawStep);
 
             float nextYaw = player.getYRot() + stepYaw;

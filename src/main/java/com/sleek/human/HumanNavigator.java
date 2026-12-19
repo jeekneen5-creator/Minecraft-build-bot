@@ -63,7 +63,9 @@ public final class HumanNavigator {
     private static final int[][] DIAGONALS = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
     private static final BlockPos.MutableBlockPos SCRATCH_POS = new BlockPos.MutableBlockPos();
     private static final BlockPos.MutableBlockPos SCRATCH_LAVA_POS = new BlockPos.MutableBlockPos();
-    private static final boolean SESSION_TOGGLE_SPRINT = RNG.nextBoolean();
+    private static boolean walkToggleSprint = false;
+    private static boolean backtrackUsedThisWalk = false;
+    private static int backtrackReturnHoldTicks = 0;
     private static int lavaCrouchLingerTicks = 0;
     private static final Map<BlockPos, Integer> doorFailAttempts = new HashMap<>();
 
@@ -166,6 +168,7 @@ public final class HumanNavigator {
         }
 
         lastWalkFailed = false;
+        HumanRhythmEngine.driftNavigationParams();
         finalGoal = goalFeet.immutable();
         path = result.waypoints();
         wpGapLanding = result.gapLanding();
@@ -176,29 +179,32 @@ public final class HumanNavigator {
         currentWpStartDist = !path.isEmpty() ? horizToCurrentCenter(player, path.get(0)) : 0.0;
         replanCount = 0;
         softRestartPauseTicks = 0;
+        backtrackUsedThisWalk = false;
+        backtrackReturnHoldTicks = 0;
+        walkToggleSprint = RNG.nextDouble() < HumanRhythmEngine.getToggleSprintProb();
         interactingDoorPos = null;
         interactingDoorAim = null;
         doorAimTicks = 0;
         doorInteractCooldown = 0;
         lavaCrouchLingerTicks = 0;
         doorFailAttempts.clear();
-        walkPitchTarget = 4.5f + RNG.nextFloat() * 11.0f;
-        walkYawDrift = 0.0f;
-        walkPitchDrift = 0.0f;
+        walkPitchTarget = 4.5f + (float) HumanRhythmEngine.nextBeta(2.0, 2.2) * 11.0f;
+        walkYawDrift = HumanRhythmEngine.getWalkYawBiasDeg();
+        walkPitchDrift = HumanRhythmEngine.getWalkPitchBiasDeg();
         smoothSlopePitchBias = 0.0f;
-        walkSteerDeadband = 2.4f + RNG.nextFloat() * 2.4f;
+        walkSteerDeadband = 2.4f + (float) HumanRhythmEngine.nextBeta(2.0, 2.0) * 2.4f;
         walkSteerCoastTicks = 0;
         forwardWalkTicks = 0;
         sprintDelayThreshold = HumanRhythmEngine.exGaussianTicks(4.2, 0.9, 1.4, 3, 9);
         sprintJumpEnabled = RNG.nextFloat() < HumanRhythmEngine.getSprintJumpHabit();
         sprintJumpSkipStrides = 0;
         sprintJumpBurstLeft = HumanRhythmEngine.exGaussianTicks(2.8, 0.9, 1.2, 1, 7);
-        sprintJumpLandDelay = RNG.nextInt(3);
+        sprintJumpLandDelay = HumanRhythmEngine.pinkLogNormalTicks(0.95, 0.50, 0, 2);
         arrivalStopRadius = precise
-                ? (0.14 + RNG.nextDouble() * 0.06)
-                : (0.34 + RNG.nextDouble() * 0.22);
+                ? (0.14 + HumanRhythmEngine.nextBeta(2.0, 2.0) * 0.06)
+                : (0.34 + HumanRhythmEngine.nextBeta(2.0, 2.0) * 0.22);
         slipFinalSettleTicks = 0;
-        sprintStopDist = 3.3 + RNG.nextDouble() * 1.9;
+        sprintStopDist = 3.3 + HumanRhythmEngine.nextBeta(2.0, 2.0) * 1.9;
         int baseBudget = computeWalkBudgetTicks(level, start, path, activeHorizonPath);
         resetWatchdogs(player.position(), goalFeet, baseBudget);
         return true;
@@ -269,6 +275,8 @@ public final class HumanNavigator {
         totalWalkTicks = 0;
         replanCount = 0;
         softRestartPauseTicks = 0;
+        backtrackUsedThisWalk = false;
+        backtrackReturnHoldTicks = 0;
         interactingDoorPos = null;
         interactingDoorAim = null;
         doorAimTicks = 0;
@@ -556,113 +564,154 @@ public final class HumanNavigator {
         }
 
         int prevIndex = pathIndex;
-        while (pathIndex < path.size()) {
-            BlockPos wp = path.get(pathIndex);
-            double ox = pathIndex < wpOffsetX.length ? wpOffsetX[pathIndex] : 0.0;
-            double oz = pathIndex < wpOffsetZ.length ? wpOffsetZ[pathIndex] : 0.0;
-            double targetX = wp.getX() + 0.5 + ox;
-            double targetZ = wp.getZ() + 0.5 + oz;
-            double dHoriz = Math.hypot(targetX - player.getX(), targetZ - player.getZ());
-            double wpSurfaceY = isClimbableSpot(level, wp) ? wp.getY() : getSurfaceY(level, wp);
-            double dY = Math.abs(wpSurfaceY - player.getY());
-            boolean wpDryExit = !isWaterFluid(level, wp) && inWater;
-            boolean wpClosedDoor = isClosedDoorOrGate(level, wp) || isClosedDoorOrGate(level, wp.above());
-            boolean hasNext = pathIndex + 1 < path.size();
-            BlockPos nxt = hasNext ? path.get(pathIndex + 1) : null;
-            boolean nextGap = hasNext && (pathIndex + 1) < wpGapLanding.length && wpGapLanding[pathIndex + 1];
-
-            double advRadius = (hasNext && nextGap)
-                    ? 0.35
-                    : (hasNext ? 0.58 : Math.min(onSlipperyFloor ? 0.40 : 0.36, effectiveGoalRadius));
-            if (hasNext) {
-                boolean isCorner = false;
-                if (pathIndex > 0) {
-                    BlockPos prv = path.get(pathIndex - 1);
-                    isCorner = (nxt.getX() - wp.getX()) != (wp.getX() - prv.getX())
-                            || (nxt.getZ() - wp.getZ()) != (wp.getZ() - prv.getZ());
-                }
-                boolean yChange = nxt.getY() != wp.getY()
-                        || Math.abs(getSurfaceY(level, nxt) - wpSurfaceY) > 0.20;
-                boolean exposedHere = isExposedOrTightTile(level, wp)
-                        || isNearLedgeOrLava(level, wp)
-                        || isNearLedgeOrLava(level, nxt);
-                if (exposedHere && (isCorner || yChange)) {
-                    advRadius = 0.26;
-                } else if (nextGap || wpClosedDoor || isClimbableSpot(level, wp)) {
-                    advRadius = 0.32;
-                } else if (yChange || exposedHere) {
-                    advRadius = 0.34;
-                } else if (isCorner) {
-                    advRadius = 0.62;
-                }
-            }
-
-            // While sprint-jumping over flat/continuous ground, player Y rises up to +1.25 above floor.
-            // Keep advancing intermediate waypoints horizontally mid-jump so they never get stranded behind the player.
-            boolean jumpAirOk = hasNext
-                    && !player.onGround()
-                    && !inWater
-                    && !isWaterFluid(level, wp)
-                    && !isClimbableSpot(level, wp)
-                    && !nextGap
-                    && !isNearLedgeOrLava(level, wp)
-                    && player.getY() >= wpSurfaceY - 0.20
-                    && player.getY() <= wpSurfaceY + 1.55;
-            boolean yOk = dY < 0.85 || jumpAirOk;
-
-            boolean passedSegment = false;
-            if (hasNext && yOk && !wpClosedDoor && !wpDryExit && !nextGap
-                    && !isClimbableSpot(level, wp) && !isWaterFluid(level, wp)
-                    && !isExposedOrTightTile(level, wp) && !isExposedOrTightTile(level, nxt)
-                    && !isNearLedgeOrLava(level, wp) && !isNearLedgeOrLava(level, nxt)
-                    && Math.abs(getSurfaceY(level, nxt) - wpSurfaceY) <= 0.30
-                    && dHoriz < 1.85) {
-                double nxtOx = (pathIndex + 1) < wpOffsetX.length ? wpOffsetX[pathIndex + 1] : 0.0;
-                double nxtOz = (pathIndex + 1) < wpOffsetZ.length ? wpOffsetZ[pathIndex + 1] : 0.0;
-                double sx = (nxt.getX() + 0.5 + nxtOx) - targetX;
-                double sz = (nxt.getZ() + 0.5 + nxtOz) - targetZ;
-                double segLen = Math.hypot(sx, sz);
-                boolean bendOk = true;
-                if (onSlipperyFloor && pathIndex > 0 && segLen > 0.25) {
-                    BlockPos prv = path.get(pathIndex - 1);
-                    double pvx = targetX - (prv.getX() + 0.5);
-                    double pvz = targetZ - (prv.getZ() + 0.5);
-                    if (Math.hypot(pvx, pvz) > 0.25) {
-                        float prevAng = (float) Math.toDegrees(Math.atan2(pvz, pvx));
-                        float nextAng = (float) Math.toDegrees(Math.atan2(sz, sx));
-                        bendOk = Math.abs(Mth.wrapDegrees(nextAng - prevAng)) < 40.0f;
-                    }
-                }
-                if (bendOk && segLen > 0.25) {
-                    double ux = sx / segLen;
-                    double uz = sz / segLen;
-                    double px = player.getX() - targetX;
-                    double pz = player.getZ() - targetZ;
-                    double along = px * ux + pz * uz;
-                    double lateral = Math.abs(px * uz - pz * ux);
-                    if (along > 0.06 && lateral < 0.78) {
-                        passedSegment = true;
+        if (backtrackReturnHoldTicks > 0) {
+            backtrackReturnHoldTicks--;
+            ticksWithoutProgress = 0;
+            ticksOnWaypoint = 0;
+            if (backtrackReturnHoldTicks == 0 && finalGoal != null && !activeHorizonPath && !inWater) {
+                // After a brief human hesitation step-back, re-evaluate weighted route choice from live feet
+                BlockPos liveFeet = getPlayerFeetPos(player);
+                if (!isNearLedgeOrLava(level, liveFeet) && liveFeet.distSqr(finalGoal) >= 9) {
+                    PathResult rethought = computeNativePath(level, liveFeet, finalGoal, false, false);
+                    if (rethought != null && !rethought.waypoints().isEmpty()) {
+                        path = rethought.waypoints();
+                        wpGapLanding = rethought.gapLanding();
+                        rebuildPathOffsets(level, path);
+                        pathIndex = 0;
+                        prevIndex = 0;
+                        currentWpStartDist = horizToCurrentCenter(player, path.get(0));
                     }
                 }
             }
+        } else {
+            while (pathIndex < path.size()) {
+                BlockPos wp = path.get(pathIndex);
+                double ox = pathIndex < wpOffsetX.length ? wpOffsetX[pathIndex] : 0.0;
+                double oz = pathIndex < wpOffsetZ.length ? wpOffsetZ[pathIndex] : 0.0;
+                double targetX = wp.getX() + 0.5 + ox;
+                double targetZ = wp.getZ() + 0.5 + oz;
+                double dHoriz = Math.hypot(targetX - player.getX(), targetZ - player.getZ());
+                double wpSurfaceY = isClimbableSpot(level, wp) ? wp.getY() : getSurfaceY(level, wp);
+                double dY = Math.abs(wpSurfaceY - player.getY());
+                boolean wpDryExit = !isWaterFluid(level, wp) && inWater;
+                boolean wpClosedDoor = isClosedDoorOrGate(level, wp) || isClosedDoorOrGate(level, wp.above());
+                boolean hasNext = pathIndex + 1 < path.size();
+                BlockPos nxt = hasNext ? path.get(pathIndex + 1) : null;
+                boolean nextGap = hasNext && (pathIndex + 1) < wpGapLanding.length && wpGapLanding[pathIndex + 1];
 
-            if (wpClosedDoor) {
-                break; // Do not skip past a closed door/gate until opened
-            } else if (!hasNext && onSlipperyFloor && player.onGround() && curHorizSpeed > 0.010 && slipFinalSettleTicks < 36) {
-                break; // Keep the final waypoint active while counter-braking on ice
-            } else if (wpDryExit) {
-                if (dHoriz < Math.min(0.48, advRadius + 0.12) && player.getY() >= wpSurfaceY - 0.15) {
+                double advRadius = (hasNext && nextGap)
+                        ? 0.35
+                        : (hasNext ? 0.58 : Math.min(onSlipperyFloor ? 0.40 : 0.36, effectiveGoalRadius));
+                if (hasNext) {
+                    boolean isCorner = false;
+                    if (pathIndex > 0) {
+                        BlockPos prv = path.get(pathIndex - 1);
+                        isCorner = (nxt.getX() - wp.getX()) != (wp.getX() - prv.getX())
+                                || (nxt.getZ() - wp.getZ()) != (wp.getZ() - prv.getZ());
+                    }
+                    boolean yChange = nxt.getY() != wp.getY()
+                            || Math.abs(getSurfaceY(level, nxt) - wpSurfaceY) > 0.20;
+                    boolean exposedHere = isExposedOrTightTile(level, wp)
+                            || isNearLedgeOrLava(level, wp)
+                            || isNearLedgeOrLava(level, nxt);
+                    if (exposedHere && (isCorner || yChange)) {
+                        advRadius = 0.26;
+                    } else if (nextGap || wpClosedDoor || isClimbableSpot(level, wp)) {
+                        advRadius = 0.32;
+                    } else if (yChange || exposedHere) {
+                        advRadius = 0.34;
+                    } else if (isCorner) {
+                        advRadius = 0.62;
+                    }
+                }
+
+                // While sprint-jumping over flat/continuous ground, player Y rises up to +1.25 above floor.
+                // Keep advancing intermediate waypoints horizontally mid-jump so they never get stranded behind the player.
+                boolean jumpAirOk = hasNext
+                        && !player.onGround()
+                        && !inWater
+                        && !isWaterFluid(level, wp)
+                        && !isClimbableSpot(level, wp)
+                        && !nextGap
+                        && !isNearLedgeOrLava(level, wp)
+                        && player.getY() >= wpSurfaceY - 0.20
+                        && player.getY() <= wpSurfaceY + 1.55;
+                boolean yOk = dY < 0.85 || jumpAirOk;
+
+                boolean passedSegment = false;
+                if (hasNext && yOk && !wpClosedDoor && !wpDryExit && !nextGap
+                        && !isClimbableSpot(level, wp) && !isWaterFluid(level, wp)
+                        && !isExposedOrTightTile(level, wp) && !isExposedOrTightTile(level, nxt)
+                        && !isNearLedgeOrLava(level, wp) && !isNearLedgeOrLava(level, nxt)
+                        && Math.abs(getSurfaceY(level, nxt) - wpSurfaceY) <= 0.30
+                        && dHoriz < 1.85) {
+                    double nxtOx = (pathIndex + 1) < wpOffsetX.length ? wpOffsetX[pathIndex + 1] : 0.0;
+                    double nxtOz = (pathIndex + 1) < wpOffsetZ.length ? wpOffsetZ[pathIndex + 1] : 0.0;
+                    double sx = (nxt.getX() + 0.5 + nxtOx) - targetX;
+                    double sz = (nxt.getZ() + 0.5 + nxtOz) - targetZ;
+                    double segLen = Math.hypot(sx, sz);
+                    boolean bendOk = true;
+                    if (onSlipperyFloor && pathIndex > 0 && segLen > 0.25) {
+                        BlockPos prv = path.get(pathIndex - 1);
+                        double pvx = targetX - (prv.getX() + 0.5);
+                        double pvz = targetZ - (prv.getZ() + 0.5);
+                        if (Math.hypot(pvx, pvz) > 0.25) {
+                            float prevAng = (float) Math.toDegrees(Math.atan2(pvz, pvx));
+                            float nextAng = (float) Math.toDegrees(Math.atan2(sz, sx));
+                            bendOk = Math.abs(Mth.wrapDegrees(nextAng - prevAng)) < 40.0f;
+                        }
+                    }
+                    if (bendOk && segLen > 0.25) {
+                        double ux = sx / segLen;
+                        double uz = sz / segLen;
+                        double px = player.getX() - targetX;
+                        double pz = player.getZ() - targetZ;
+                        double along = px * ux + pz * uz;
+                        double lateral = Math.abs(px * uz - pz * ux);
+                        if (along > 0.06 && lateral < 0.78) {
+                            passedSegment = true;
+                        }
+                    }
+                }
+
+                if (wpClosedDoor) {
+                    break; // Do not skip past a closed door/gate until opened
+                } else if (!hasNext && onSlipperyFloor && player.onGround() && curHorizSpeed > 0.010 && slipFinalSettleTicks < 36) {
+                    break; // Keep the final waypoint active while counter-braking on ice
+                } else if (wpDryExit) {
+                    if (dHoriz < Math.min(0.48, advRadius + 0.12) && player.getY() >= wpSurfaceY - 0.15) {
+                        pathIndex++;
+                    } else {
+                        break;
+                    }
+                } else if ((dHoriz < advRadius || passedSegment) && yOk) {
                     pathIndex++;
                 } else {
                     break;
                 }
-            } else if ((dHoriz < advRadius || passedSegment) && yOk) {
-                pathIndex++;
-            } else {
-                break;
             }
         }
         if (pathIndex != prevIndex) {
+            // Permitted safe backtrack: occasional brief human hesitation/step-back on open flat dry terrain
+            if (!backtrackUsedThisWalk && !inWater && !onSlipperyFloor && player.onGround()
+                    && pathIndex >= 2 && pathIndex + 3 < path.size()) {
+                BlockPos stepBackWp = path.get(pathIndex - 1);
+                BlockPos curAheadWp = path.get(pathIndex);
+                boolean safeForBacktrack = stepBackWp.getY() == curAheadWp.getY()
+                        && !(pathIndex < wpGapLanding.length && wpGapLanding[pathIndex])
+                        && !isClimbableSpot(level, stepBackWp) && !isClimbableSpot(level, curAheadWp)
+                        && !isWaterFluid(level, stepBackWp) && !isWaterFluid(level, curAheadWp)
+                        && !isClosedDoorOrGate(level, stepBackWp) && !isClosedDoorOrGate(level, curAheadWp)
+                        && !isExposedOrTightTile(level, stepBackWp) && !isExposedOrTightTile(level, curAheadWp)
+                        && !isNearLedgeOrLava(level, stepBackWp) && !isNearLedgeOrLava(level, curAheadWp);
+                if (safeForBacktrack && RNG.nextDouble() < HumanRhythmEngine.getBacktrackProb()) {
+                    backtrackUsedThisWalk = true;
+                    pathIndex = pathIndex - 1;
+                    backtrackReturnHoldTicks = HumanRhythmEngine.exGaussianTicks(4.6, 1.1, 1.6, 3, 9);
+                    ticksWithoutProgress = 0;
+                    ticksWithoutNetProgress = 0;
+                }
+            }
             ticksOnWaypoint = 0;
             currentWpStartDist = (pathIndex < path.size()) ? horizToCurrentCenter(player, path.get(pathIndex)) : 0.0;
         } else {
@@ -853,10 +902,16 @@ public final class HumanNavigator {
             return true;
         }
 
-        // Responsive human steering with mild micro-drift and organic postural gait sway
+        // Responsive human steering with session-biased micro-drift and non-absorbing soft bounds
         float gaitWave = HumanRhythmEngine.nextPosturalWave(0.16f);
-        walkYawDrift = Mth.clamp(walkYawDrift * 0.85f + (float) (RNG.nextGaussian() * 0.16) + gaitWave * 0.08f, -1.15f, 1.15f);
-        walkPitchDrift = Mth.clamp(walkPitchDrift * 0.88f + (float) (RNG.nextGaussian() * 0.20) + gaitWave * 0.22f, -2.6f, 2.6f);
+        float yawBias = HumanRhythmEngine.getWalkYawBiasDeg();
+        float pitchBias = HumanRhythmEngine.getWalkPitchBiasDeg();
+        walkYawDrift = HumanRhythmEngine.softBoundFloat(
+                walkYawDrift + (yawBias - walkYawDrift) * 0.15f + (float) (RNG.nextGaussian() * 0.16) + gaitWave * 0.08f,
+                -1.35f, 1.35f);
+        walkPitchDrift = HumanRhythmEngine.softBoundFloat(
+                walkPitchDrift + (pitchBias - walkPitchDrift) * 0.12f + (float) (RNG.nextGaussian() * 0.20) + gaitWave * 0.22f,
+                -2.8f, 2.8f);
         float yawDiff = 0.0f;
         double stopDeadzone = Math.min(0.18, arrivalStopRadius * 0.70);
         double lookDeadzone = Math.min(0.14, stopDeadzone);
@@ -864,7 +919,9 @@ public final class HumanNavigator {
             float lookYaw = (float) (Math.toDegrees(Math.atan2(lookDz, lookDx)) - 90.0) + walkYawDrift;
             yawDiff = Mth.wrapDegrees(lookYaw - player.getYRot());
             if (RNG.nextFloat() < 0.032f) {
-                walkPitchTarget = inWater ? (-3.5f + RNG.nextFloat() * 12.0f) : (2.5f + RNG.nextFloat() * 13.0f);
+                walkPitchTarget = inWater
+                        ? (-3.5f + (float) HumanRhythmEngine.nextBeta(2.0, 2.0) * 12.0f)
+                        : (2.5f + (float) HumanRhythmEngine.nextBeta(2.0, 2.2) * 13.0f);
             }
             // Terrain-slope pitch anticipation: real players lift gaze slightly climbing hills/stairs and dip it descending
             double aheadY = wpSurfaceY;
@@ -875,14 +932,14 @@ public final class HumanNavigator {
             float slopeTarget = 0.0f;
             if (!climbingNow && !inWater) {
                 if (dyAhead > 0.42) {
-                    slopeTarget = (float) -Mth.clamp(dyAhead * 6.5, 3.0, 11.5);
+                    slopeTarget = (float) -HumanRhythmEngine.softBound(dyAhead * 6.5, 2.8, 12.0);
                 } else if (dyAhead < -0.45) {
-                    slopeTarget = (float) Mth.clamp(-dyAhead * 7.0, 4.0, 14.0);
+                    slopeTarget = (float) HumanRhythmEngine.softBound(-dyAhead * 7.0, 3.8, 14.5);
                 }
             }
             smoothSlopePitchBias = smoothSlopePitchBias * 0.84f + slopeTarget * 0.16f;
 
-            float desiredPitch = Mth.clamp(walkPitchTarget + smoothSlopePitchBias + walkPitchDrift, -32.0f, 38.0f);
+            float desiredPitch = HumanRhythmEngine.softBoundFloat(walkPitchTarget + smoothSlopePitchBias + walkPitchDrift, -32.0f, 38.0f);
             if (climbingNow) {
                 if (currentWp.getY() > player.getY() + 0.35) desiredPitch = -21.0f + walkPitchDrift;
                 else if (currentWp.getY() < player.getY() - 0.35) desiredPitch = 23.0f + walkPitchDrift;
@@ -899,17 +956,17 @@ public final class HumanNavigator {
                     || --walkSteerCoastTicks <= 0);
             if (needsSteer) {
                 if (Math.abs(yawDiff) <= walkSteerDeadband * 0.60f) {
-                    walkSteerDeadband = 1.3f + RNG.nextFloat() * 1.6f;
+                    walkSteerDeadband = 1.3f + (float) HumanRhythmEngine.nextBeta(2.0, 2.0) * 1.6f;
                     // Smooth fluid tracking with brief natural micro-coasts on straightaways
                     walkSteerCoastTicks = nearLedgeOrLavaNow
                             ? HumanRhythmEngine.exGaussianTicks(2.2, 0.6, 0.8, 2, 5)
                             : HumanRhythmEngine.exGaussianTicks(3.8, 1.0, 1.4, 2, 7);
                 }
                 float smooth = SleekConfig.get().aimSmoothness;
-                float paceInv = (float) (1.0 / Mth.clamp(HumanRhythmEngine.getPaceMultiplier(), 0.82, 1.25));
-                float angleFactor = Mth.clamp(3.2f + Math.abs(yawDiff) * 0.28f, 3.6f, 18.5f);
+                float paceInv = (float) (1.0 / HumanRhythmEngine.softBound(HumanRhythmEngine.getPaceMultiplier(), 0.80, 1.28));
+                float angleFactor = HumanRhythmEngine.softBoundFloat(3.2f + Math.abs(yawDiff) * 0.28f, 3.4f, 19.0f);
                 float maxTurn = angleFactor * (1.12f - smooth * 0.34f)
-                        * (0.88f + RNG.nextFloat() * 0.24f) * paceInv;
+                        * (float) Math.exp(RNG.nextGaussian() * 0.08) * paceInv;
                 HumanLookController.steerSmooth(player, lookYaw, desiredPitch, maxTurn, 3.6f);
                 yawDiff = Mth.wrapDegrees(lookYaw - player.getYRot());
             }
@@ -1044,7 +1101,7 @@ public final class HumanNavigator {
                 }
             }
         }
-        boolean sprintReady = SESSION_TOGGLE_SPRINT || forwardWalkTicks >= sprintDelayThreshold || player.isSprinting();
+        boolean sprintReady = walkToggleSprint || forwardWalkTicks >= sprintDelayThreshold || player.isSprinting();
         double effSprintStopDist = onSlipperyFloor ? Math.max(sprintStopDist, 6.5) : sprintStopDist;
         boolean safeToSprint = !inWater && !climbingNow
                 && !nearLedgeOrLavaNow
@@ -1443,10 +1500,19 @@ public final class HumanNavigator {
         return true;
     }
 
+    /**
+     * Generates spatially correlated, session-biased waypoint perturbations in world blocks.
+     * Perturbation amplitude and lateral lane preference are drawn per session (and drift in-session),
+     * compressed smoothly via tanh softBound so open waypoints vary naturally without touching hazards.
+     */
     private static void rebuildPathOffsets(ClientLevel level, List<BlockPos> waypoints) {
         int n = waypoints.size();
         wpOffsetX = new double[n];
         wpOffsetZ = new double[n];
+        double perturbScale = HumanRhythmEngine.getWaypointPerturbScale();
+        double lateralBias = HumanRhythmEngine.getWaypointLateralBias();
+        double prevOx = 0.0;
+        double prevOz = 0.0;
         for (int i = 0; i < n; i++) {
             BlockPos wp = waypoints.get(i);
             boolean isEnd = (i == 0 || i == n - 1);
@@ -1459,9 +1525,25 @@ public final class HumanNavigator {
             if (tight) {
                 wpOffsetX[i] = 0.0;
                 wpOffsetZ[i] = 0.0;
+                prevOx *= 0.3;
+                prevOz *= 0.3;
             } else {
-                wpOffsetX[i] = (RNG.nextDouble() * 2.0 - 1.0) * 0.13;
-                wpOffsetZ[i] = (RNG.nextDouble() * 2.0 - 1.0) * 0.13;
+                // Project per-session lateral lane bias perpendicular to local segment heading
+                BlockPos prevWp = waypoints.get(i - 1);
+                BlockPos nextWp = waypoints.get(i + 1);
+                double hx = nextWp.getX() - prevWp.getX();
+                double hz = nextWp.getZ() - prevWp.getZ();
+                double hLen = Math.hypot(hx, hz);
+                double perpX = hLen > 1.0e-3 ? (-hz / hLen) : 1.0;
+                double perpZ = hLen > 1.0e-3 ? (hx / hLen) : 0.0;
+
+                double rawX = prevOx * 0.42 + (lateralBias * perpX + RNG.nextGaussian() * perturbScale * 0.65) * 0.58;
+                double rawZ = prevOz * 0.42 + (lateralBias * perpZ + RNG.nextGaussian() * perturbScale * 0.65) * 0.58;
+                double maxOff = Math.min(0.24, Math.max(0.11, perturbScale * 1.55));
+                wpOffsetX[i] = HumanRhythmEngine.softBound(rawX, -maxOff, maxOff);
+                wpOffsetZ[i] = HumanRhythmEngine.softBound(rawZ, -maxOff, maxOff);
+                prevOx = wpOffsetX[i];
+                prevOz = wpOffsetZ[i];
             }
         }
     }
@@ -1604,6 +1686,12 @@ public final class HumanNavigator {
         return res != null && !res.horizonPartial() ? res.waypoints() : null;
     }
 
+    /**
+     * Weighted multi-candidate route planner: computes a primary safe A* route and, when time budget
+     * allows on non-trivial dry walks, explores up to 2 diverse alternate corridors via soft interior
+     * discouragement & varied wall-clearance weights, then picks proportionally via Boltzmann weights
+     * controlled by per-session drifting route temperature.
+     */
     private static PathResult computeNativePath(ClientLevel level, BlockPos start, BlockPos goal,
                                                 boolean avoidDiagonals, boolean allowLongHorizon) {
         if (start.equals(goal)) return new PathResult(List.of(goal), new boolean[]{false}, false);
@@ -1614,14 +1702,116 @@ public final class HumanNavigator {
             tempAvoidNodes.entrySet().removeIf(e -> navTickClock >= e.getValue());
         }
 
+        final long totalDeadlineNs = System.nanoTime() + (allowLongHorizon ? LONG_ASTAR_BUDGET_NS : SHORT_ASTAR_BUDGET_NS);
+        PathResult primary = computeSingleAStarCandidate(
+                level, start, goal, avoidDiagonals, allowLongHorizon, Collections.emptySet(), 1.0, totalDeadlineNs);
+        if (primary == null || primary.waypoints().isEmpty() || allowLongHorizon || start.distSqr(goal) < 16) {
+            return primary;
+        }
+
+        List<PathResult> candidates = new ArrayList<>(3);
+        candidates.add(primary);
+        Set<BlockPos> discouraged = new HashSet<>();
+        addInteriorWaypoints(primary.waypoints(), discouraged);
+
+        long now = System.nanoTime();
+        if (totalDeadlineNs - now > 1_100_000L && !discouraged.isEmpty()) {
+            PathResult alt1 = computeSingleAStarCandidate(
+                    level, start, goal, avoidDiagonals, false, discouraged, 1.35, totalDeadlineNs);
+            if (alt1 != null && !alt1.waypoints().isEmpty() && !alt1.waypoints().equals(primary.waypoints())) {
+                candidates.add(alt1);
+                addInteriorWaypoints(alt1.waypoints(), discouraged);
+            }
+        }
+        now = System.nanoTime();
+        if (totalDeadlineNs - now > 700_000L && !discouraged.isEmpty()) {
+            PathResult alt2 = computeSingleAStarCandidate(
+                    level, start, goal, avoidDiagonals, false, discouraged, 0.72, totalDeadlineNs);
+            if (alt2 != null && !alt2.waypoints().isEmpty()) {
+                boolean dup = false;
+                for (PathResult existing : candidates) {
+                    if (existing.waypoints().equals(alt2.waypoints())) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) candidates.add(alt2);
+            }
+        }
+
+        if (candidates.size() == 1) {
+            return primary;
+        }
+
+        // Boltzmann / softmax weighted route choice using per-session drifting temperature
+        double[] costs = new double[candidates.size()];
+        double minCost = Double.MAX_VALUE;
+        for (int i = 0; i < candidates.size(); i++) {
+            costs[i] = evaluateRouteCost(start, candidates.get(i).waypoints());
+            if (costs[i] < minCost) minCost = costs[i];
+        }
+        double temp = Math.max(0.15, HumanRhythmEngine.getRouteWeightTemp() * Math.max(1.0, minCost * 0.14));
+        double[] weights = new double[candidates.size()];
+        double weightSum = 0.0;
+        for (int i = 0; i < candidates.size(); i++) {
+            double excess = costs[i] - minCost;
+            // Reject wildly expensive detours (> 1.45x optimal) while weighting comparable corridors smoothly
+            weights[i] = (costs[i] <= minCost * 1.45) ? Math.exp(-excess / temp) : 0.0;
+            weightSum += weights[i];
+        }
+        if (weightSum <= 1.0e-9) return primary;
+        double pick = RNG.nextDouble() * weightSum;
+        double acc = 0.0;
+        for (int i = 0; i < candidates.size(); i++) {
+            acc += weights[i];
+            if (pick <= acc) {
+                return candidates.get(i);
+            }
+        }
+        return primary;
+    }
+
+    private static void addInteriorWaypoints(List<BlockPos> wps, Set<BlockPos> out) {
+        int n = wps.size();
+        for (int i = 1; i < n - 1; i++) {
+            out.add(wps.get(i));
+        }
+    }
+
+    private static double evaluateRouteCost(BlockPos start, List<BlockPos> wps) {
+        double cost = 0.0;
+        BlockPos prev = start;
+        double prevDx = 0.0, prevDz = 0.0;
+        for (int i = 0; i < wps.size(); i++) {
+            BlockPos cur = wps.get(i);
+            double dx = cur.getX() - prev.getX();
+            double dy = cur.getY() - prev.getY();
+            double dz = cur.getZ() - prev.getZ();
+            double seg = Math.sqrt(dx * dx + dy * dy * 1.6 + dz * dz);
+            cost += seg;
+            if (i > 0 && seg > 0.1 && Math.hypot(prevDx, prevDz) > 0.1) {
+                double dot = (dx * prevDx + dz * prevDz) / (Math.hypot(dx, dz) * Math.hypot(prevDx, prevDz));
+                cost += (1.0 - Math.clamp(dot, -1.0, 1.0)) * 0.35;
+            }
+            prevDx = dx;
+            prevDz = dz;
+            prev = cur;
+        }
+        return cost;
+    }
+
+    private static PathResult computeSingleAStarCandidate(ClientLevel level, BlockPos start, BlockPos goal,
+                                                          boolean avoidDiagonals, boolean allowLongHorizon,
+                                                          Set<BlockPos> softDiscourage, double wallWeightMult,
+                                                          long deadlineNs) {
         final int maxNodes = allowLongHorizon ? MAX_LONG_ASTAR_NODES : MAX_ASTAR_NODES;
         double startH = heuristic(start, goal);
         final double hWeight = allowLongHorizon ? 1.18 : (startH > 10.0 ? 1.15 : 1.0);
         currentPathNoiseSeed = RNG.nextLong();
+        final double noiseAmp = HumanRhythmEngine.getRouteNoiseScale();
         final int maxDistManhattan = allowLongHorizon
                 ? Math.min(340, Math.max(90, start.distManhattan(goal) * 2 + 32))
                 : MAX_ASTAR_RANGE * 2 + 12;
-        final long deadlineNs = System.nanoTime() + (allowLongHorizon ? LONG_ASTAR_BUDGET_NS : SHORT_ASTAR_BUDGET_NS);
 
         PriorityQueue<AStarNode> open = new PriorityQueue<>(Comparator.comparingDouble(AStarNode::fScore));
         Map<BlockPos, Double> gScore = new HashMap<>();
@@ -1673,13 +1863,15 @@ public final class HumanNavigator {
             if (curOnClimbable) {
                 BlockPos climbUp = cur.above();
                 if (level.isLoaded(climbUp) && (isClimbableSpot(level, climbUp) || isNavigableForPath(level, climbUp))) {
-                    relax(cur, climbUp, curG + 2.0 + cachedWallPenalty(level, wallPenaltyCache, climbUp),
-                            goal, hWeight, gScore, cameFrom, open, closed);
+                    relax(cur, climbUp, curG + 2.0 + cachedWallPenalty(level, wallPenaltyCache, climbUp) * wallWeightMult
+                                    + (softDiscourage.contains(climbUp) ? 0.85 : 0.0),
+                            goal, hWeight, noiseAmp, gScore, cameFrom, open, closed);
                 }
                 BlockPos climbDown = cur.below();
                 if (level.isLoaded(climbDown) && (isClimbableSpot(level, climbDown) || isNavigableForPath(level, climbDown))) {
-                    relax(cur, climbDown, curG + 1.85 + cachedWallPenalty(level, wallPenaltyCache, climbDown),
-                            goal, hWeight, gScore, cameFrom, open, closed);
+                    relax(cur, climbDown, curG + 1.85 + cachedWallPenalty(level, wallPenaltyCache, climbDown) * wallWeightMult
+                                    + (softDiscourage.contains(climbDown) ? 0.85 : 0.0),
+                            goal, hWeight, noiseAmp, gScore, cameFrom, open, closed);
                 }
             }
 
@@ -1694,8 +1886,10 @@ public final class HumanNavigator {
 
                 if (flatNav && (curInWater || curOnClimbable || flatWet || flatClimb
                         || getSurfaceY(level, flat) - curSurfaceY <= 1.22)) {
-                    relax(cur, flat, curG + 1.0 + doorGateCost(level, flat) + waterStepCost(level, flat) + cachedWallPenalty(level, wallPenaltyCache, flat),
-                            goal, hWeight, gScore, cameFrom, open, closed);
+                    relax(cur, flat, curG + 1.0 + doorGateCost(level, flat) + waterStepCost(level, flat)
+                                    + cachedWallPenalty(level, wallPenaltyCache, flat) * wallWeightMult
+                                    + (softDiscourage.contains(flat) ? 0.85 : 0.0),
+                            goal, hWeight, noiseAmp, gScore, cameFrom, open, closed);
                 }
 
                 if (!flatNav || curInWater || curOnClimbable) {
@@ -1710,8 +1904,10 @@ public final class HumanNavigator {
                                     : (getSurfaceY(level, up) - curSurfaceY <= 1.22);
                             if (canStepUp) {
                                 double baseUp = curInWater ? 1.85 : 1.55;
-                                relax(cur, up, curG + baseUp + doorGateCost(level, up) + waterStepCost(level, up) + cachedWallPenalty(level, wallPenaltyCache, up),
-                                        goal, hWeight, gScore, cameFrom, open, closed);
+                                relax(cur, up, curG + baseUp + doorGateCost(level, up) + waterStepCost(level, up)
+                                                + cachedWallPenalty(level, wallPenaltyCache, up) * wallWeightMult
+                                                + (softDiscourage.contains(up) ? 0.85 : 0.0),
+                                        goal, hWeight, noiseAmp, gScore, cameFrom, open, closed);
                             }
                         }
                     }
@@ -1721,22 +1917,28 @@ public final class HumanNavigator {
                     BlockPos down1 = cur.offset(dx, -1, dz);
                     if (level.isLoaded(down1) && (isNavigableForPath(level, down1) || isClimbableSpot(level, down1))
                             && (isWaterFluid(level, down1) || isClimbableSpot(level, down1) || curSurfaceY - getSurfaceY(level, down1) <= 3.0)) {
-                        relax(cur, down1, curG + 1.25 + doorGateCost(level, down1) + waterStepCost(level, down1) + cachedWallPenalty(level, wallPenaltyCache, down1),
-                                goal, hWeight, gScore, cameFrom, open, closed);
+                        relax(cur, down1, curG + 1.25 + doorGateCost(level, down1) + waterStepCost(level, down1)
+                                        + cachedWallPenalty(level, wallPenaltyCache, down1) * wallWeightMult
+                                        + (softDiscourage.contains(down1) ? 0.85 : 0.0),
+                                goal, hWeight, noiseAmp, gScore, cameFrom, open, closed);
                     } else if (level.isLoaded(down1) && isPathFeetTraversable(level, down1)) {
                         BlockPos down2 = cur.offset(dx, -2, dz);
                         if (level.isLoaded(down2) && (isNavigableForPath(level, down2) || isClimbableSpot(level, down2))
                                 && (isWaterFluid(level, down2) || isClimbableSpot(level, down2) || curSurfaceY - getSurfaceY(level, down2) <= 3.0)) {
-                            relax(cur, down2, curG + 2.1 + doorGateCost(level, down2) + waterStepCost(level, down2) + cachedWallPenalty(level, wallPenaltyCache, down2),
-                                    goal, hWeight, gScore, cameFrom, open, closed);
+                            relax(cur, down2, curG + 2.1 + doorGateCost(level, down2) + waterStepCost(level, down2)
+                                            + cachedWallPenalty(level, wallPenaltyCache, down2) * wallWeightMult
+                                            + (softDiscourage.contains(down2) ? 0.85 : 0.0),
+                                    goal, hWeight, noiseAmp, gScore, cameFrom, open, closed);
                         } else if (level.isLoaded(down2) && isPathFeetTraversable(level, down2)) {
                             // Vanilla Minecraft deals 0 fall damage for drops <= 3.0 blocks (or into water),
                             // but heavily prefer stairs/ramps over 3-block drops
                             BlockPos down3 = cur.offset(dx, -3, dz);
                             if (level.isLoaded(down3) && (isNavigableForPath(level, down3) || isClimbableSpot(level, down3))
                                     && (isWaterFluid(level, down3) || isClimbableSpot(level, down3) || curSurfaceY - getSurfaceY(level, down3) <= 3.0)) {
-                                relax(cur, down3, curG + 5.0 + doorGateCost(level, down3) + waterStepCost(level, down3) + cachedWallPenalty(level, wallPenaltyCache, down3),
-                                        goal, hWeight, gScore, cameFrom, open, closed);
+                                relax(cur, down3, curG + 5.0 + doorGateCost(level, down3) + waterStepCost(level, down3)
+                                                + cachedWallPenalty(level, wallPenaltyCache, down3) * wallWeightMult
+                                                + (softDiscourage.contains(down3) ? 0.85 : 0.0),
+                                        goal, hWeight, noiseAmp, gScore, cameFrom, open, closed);
                             }
                         }
                     }
@@ -1749,14 +1951,16 @@ public final class HumanNavigator {
                         if (level.isLoaded(jumpDest) && canCrossOneBlockGap(level, cur, dx, dz, dyJump)) {
                             BlockPos midGap = cur.offset(dx, 0, dz);
                             double gapCost = isSafeFallLandingBelow(level, midGap, 12, 3) ? 2.85 : 8.5;
-                            relax(cur, jumpDest, curG + gapCost + cachedWallPenalty(level, wallPenaltyCache, jumpDest),
-                                    goal, hWeight, gScore, cameFrom, open, closed);
+                            relax(cur, jumpDest, curG + gapCost + cachedWallPenalty(level, wallPenaltyCache, jumpDest) * wallWeightMult
+                                            + (softDiscourage.contains(jumpDest) ? 0.85 : 0.0),
+                                    goal, hWeight, noiseAmp, gScore, cameFrom, open, closed);
                         }
                     }
                     BlockPos twoGapDest = cur.offset(dx * 3, 0, dz * 3);
                     if (level.isLoaded(twoGapDest) && canCrossTwoBlockGap(level, cur, dx, dz)) {
-                        relax(cur, twoGapDest, curG + 5.5 + cachedWallPenalty(level, wallPenaltyCache, twoGapDest),
-                                goal, hWeight, gScore, cameFrom, open, closed);
+                        relax(cur, twoGapDest, curG + 5.5 + cachedWallPenalty(level, wallPenaltyCache, twoGapDest) * wallWeightMult
+                                        + (softDiscourage.contains(twoGapDest) ? 0.85 : 0.0),
+                                goal, hWeight, noiseAmp, gScore, cameFrom, open, closed);
                     }
                 }
             }
@@ -1765,12 +1969,12 @@ public final class HumanNavigator {
                 BlockPos swimUp = cur.above();
                 if (level.isLoaded(swimUp) && isDeepSwimSpot(level, swimUp)) {
                     relax(cur, swimUp, curG + 1.5 + waterStepCost(level, swimUp) * 0.4,
-                            goal, hWeight, gScore, cameFrom, open, closed);
+                            goal, hWeight, noiseAmp, gScore, cameFrom, open, closed);
                 }
                 BlockPos swimDown = cur.below();
                 if (level.isLoaded(swimDown) && isDeepSwimSpot(level, swimDown)) {
                     relax(cur, swimDown, curG + 1.8 + waterStepCost(level, swimDown) * 0.6,
-                            goal, hWeight, gScore, cameFrom, open, closed);
+                            goal, hWeight, noiseAmp, gScore, cameFrom, open, closed);
                 }
             }
 
@@ -1791,8 +1995,10 @@ public final class HumanNavigator {
                             && !isAdjacentToLava(level, diag)
                             && (curInWater || isWaterFluid(level, diag) || getSurfaceY(level, diag) - curSurfaceY <= 1.22)) {
                         double exposePenalty = (hasSafeDropFloor(level, sideA, 1) && hasSafeDropFloor(level, sideB, 1)) ? 0.0 : 1.2;
-                        relax(cur, diag, curG + 1.4142 + exposePenalty + waterStepCost(level, diag) + cachedWallPenalty(level, wallPenaltyCache, diag),
-                                goal, hWeight, gScore, cameFrom, open, closed);
+                        relax(cur, diag, curG + 1.4142 + exposePenalty + waterStepCost(level, diag)
+                                        + cachedWallPenalty(level, wallPenaltyCache, diag) * wallWeightMult
+                                        + (softDiscourage.contains(diag) ? 0.85 : 0.0),
+                                goal, hWeight, noiseAmp, gScore, cameFrom, open, closed);
                     }
                 }
             }
@@ -2177,7 +2383,7 @@ public final class HumanNavigator {
     }
 
     private static void relax(BlockPos cur, BlockPos next, double tentativeG, BlockPos goal, double hWeight,
-                              Map<BlockPos, Double> gScore, Map<BlockPos, BlockPos> cameFrom,
+                              double noiseAmp, Map<BlockPos, Double> gScore, Map<BlockPos, BlockPos> cameFrom,
                               PriorityQueue<AStarNode> open, Set<BlockPos> closed) {
         if (closed.contains(next)) return;
         // Mild direction-inertia preference favors smooth straight runs over robotic grid zig-zags
@@ -2193,8 +2399,8 @@ public final class HumanNavigator {
                 turnCost = (dot > 0) ? 0.11 : 0.28;
             }
         }
-        // Mild per-path spatially correlated noise breaks identical A*-optimal corridors across repeat trips
-        double variedG = tentativeG + turnCost + tileRouteNoise(next);
+        // Per-path spatially correlated noise scaled by drifting per-session route noise amplitude
+        double variedG = tentativeG + turnCost + tileRouteNoise(next, noiseAmp);
         if (variedG < gScore.getOrDefault(next, Double.MAX_VALUE)) {
             cameFrom.put(next, cur);
             gScore.put(next, variedG);
@@ -2202,12 +2408,12 @@ public final class HumanNavigator {
         }
     }
 
-    private static double tileRouteNoise(BlockPos pos) {
+    private static double tileRouteNoise(BlockPos pos, double noiseAmp) {
         long h = currentPathNoiseSeed ^ ((long) (pos.getX() >> 1) * 341873128712L) ^ ((long) (pos.getZ() >> 1) * 132897987541L);
         h = (h ^ (h >>> 30)) * 0xbf58476d1ce4e5b9L;
         h = (h ^ (h >>> 27)) * 0x94d049bb133111ebL;
         h ^= (h >>> 31);
-        return ((h & 0xFFL) / 255.0) * 0.28;
+        return ((h & 0xFFFFL) / 65535.0) * noiseAmp;
     }
 
     private static double doorGateCost(ClientLevel level, BlockPos feet) {

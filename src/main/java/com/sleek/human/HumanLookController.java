@@ -17,22 +17,29 @@ public final class HumanLookController {
     private static float startYaw, startPitch;
     private static float targetYaw, targetPitch;
     private static float plannedDeltaYaw = 0f;
+    private static float plannedDeltaPitch = 0f;
+    private static float plannedDistDeg = 0f;
     private static float arcYawBow = 0f;
     private static float arcPitchBow = 0f;
-    private static float overshootYaw = 0f;
-    private static float overshootPitch = 0f;
     private static float endBiasYaw = 0f;
     private static float endBiasPitch = 0f;
-    private static int submoveDwellTicks = 0;
-    private static boolean submoveActive = false;
-    private static int submoveElapsed = 0;
-    private static int submoveTotal = 0;
-    private static float submoveStartYaw = 0f;
-    private static float submoveStartPitch = 0f;
-    private static float submoveBowYaw = 0f;
-    private static float submoveBowPitch = 0f;
-    private static float[] posCurve = new float[41];
-    private static float[] lateralWave = new float[41];
+
+    // 2nd-order underdamped head-rotation spring state (unwrapped yaw relative to startYaw)
+    private static double springOffsetYaw = 0.0;
+    private static double springOffsetPitch = 0.0;
+    private static double springVelYaw = 0.0;
+    private static double springVelPitch = 0.0;
+    private static double springZeta = 0.64;
+    private static double springOmega = 0.42;
+    private static double springCorrectZeta = 0.92;
+    private static double springCorrectOmega = 0.56;
+    private static boolean springPassedTarget = false;
+    private static boolean springCorrectivePhase = false;
+    private static int springCorrectDwellTicks = 0;
+    private static boolean springSettled = false;
+    private static int minSpringTicks = 4;
+    private static int maxSpringTicks = 32;
+
     private static float ouYaw = 0f;
     private static float ouPitch = 0f;
     private static float ouYawVel = 0f;
@@ -43,8 +50,6 @@ public final class HumanLookController {
     private static long lastFlushedCountsMag = 0L;
     private static float lastTickDeltaYaw = 0f;
     private static float lastTickDeltaPitch = 0f;
-    private static float blendCarryYaw = 0f;
-    private static float blendCarryPitch = 0f;
     private static float subTickRateNoise = 0f;
 
     private static int totalTicks = 0;
@@ -102,6 +107,7 @@ public final class HumanLookController {
         LocalPlayer player = mc.player;
         if (player == null) return;
 
+        HumanRhythmEngine.driftLookParams();
         preAimEyeOffsetY = eyeBoostY;
         Vec3 eye = effectiveAimEye(player);
         float[] angles = computeAngles(eye, worldPoint);
@@ -109,132 +115,113 @@ public final class HumanLookController {
         startYaw = player.getYRot();
         startPitch = player.getXRot();
         targetPoint = worldPoint;
-        targetYaw = angles[0];
-        targetPitch = angles[1];
+
+        // Session-biased ballistic endpoint error (centred on per-session bias, NOT block center)
+        double linearDist = Math.max(0.65, eye.distanceTo(worldPoint));
+        double clampedRadius = HumanRhythmEngine.softBound(targetRadiusBlocks, 0.08, 0.55);
+        double angularWidthDeg = HumanRhythmEngine.softBound(2.0 * Math.toDegrees(Math.atan(clampedRadius / linearDist)), 2.2, 26.0);
+        float rawYawDiff = Mth.wrapDegrees(angles[0] - startYaw);
+        float rawPitchDiff = angles[1] - startPitch;
+        float rawDist = (float) Math.hypot(rawYawDiff, rawPitchDiff);
+
+        double scatterCap = HumanRhythmEngine.softBound(angularWidthDeg * 0.044, 0.14, 0.42);
+        double endScale = Math.tanh(rawDist / 10.0);
+        endBiasYaw = (float) HumanRhythmEngine.softBound(
+                HumanRhythmEngine.getAimEndBiasYawDeg() + RNG.nextGaussian() * scatterCap * 0.45 * endScale,
+                -scatterCap, scatterCap);
+        endBiasPitch = (float) HumanRhythmEngine.softBound(
+                HumanRhythmEngine.getAimEndBiasPitchDeg() + RNG.nextGaussian() * scatterCap * 0.38 * endScale,
+                -scatterCap * 0.90, scatterCap * 0.90);
+
+        targetYaw = angles[0] + endBiasYaw;
+        targetPitch = Mth.clamp(angles[1] + endBiasPitch, -90.0f, 90.0f);
 
         float yawDiff = Mth.wrapDegrees(targetYaw - startYaw);
-        plannedDeltaYaw = yawDiff;
         float pitchDiff = targetPitch - startPitch;
         float angularDist = (float) Math.hypot(yawDiff, pitchDiff);
+        plannedDeltaYaw = yawDiff;
+        plannedDeltaPitch = pitchDiff;
+        plannedDistDeg = angularDist;
 
-        // True Fitts' Law projected angular width W = 2*atan(r / d) in degrees
-        double linearDist = Math.max(0.65, eye.distanceTo(worldPoint));
-        double clampedRadius = Math.clamp(targetRadiusBlocks, 0.08, 0.55);
-        double angularWidthDeg = Math.clamp(2.0 * Math.toDegrees(Math.atan(clampedRadius / linearDist)), 2.2, 26.0);
+        // True Fitts' Law Index of Difficulty -> target settling time -> spring natural frequency omega_n
         double indexOfDifficulty = Math.log1p(angularDist / angularWidthDeg) / Math.log(2.0);
-
-        // Nonlinear Fitts + linear duration model with per-session handedness asymmetry & 1/f flow pace
         float smoothness = SleekConfig.get().aimSmoothness;
         float paceMult = HumanRhythmEngine.getPaceMultiplier();
-        float handedMult = (Math.signum(yawDiff) == HumanRhythmEngine.getDominantDir()) ? 1.07f : 0.93f;
-        float baseDegPerTick = Mth.lerp(smoothness, 24.0f, 8.5f) * handedMult / paceMult;
-        float speedVariance = 0.66f + RNG.nextFloat() * 0.66f;
-        double fittsTicks = (1.85 + 2.65 * indexOfDifficulty) * Math.sqrt(paceMult);
-        double linTicks = angularDist / Math.max(2.0f, baseDegPerTick * speedVariance);
-        float blend = 0.34f + RNG.nextFloat() * 0.36f;
-        int duration = Math.max(4, Math.min(34, (int) Math.round(Mth.lerp(blend, linTicks, fittsTicks)) + 1 + RNG.nextInt(4)));
+        float handedMult = HumanRhythmEngine.getHandednessMultiplier(yawDiff);
+        float baseDegPerTick = Mth.lerp(smoothness, 24.0f, 8.8f) * handedMult / paceMult;
+        double speedVar = Math.exp(RNG.nextGaussian() * 0.15);
+        double fittsTicks = (2.1 + 2.55 * indexOfDifficulty) * Math.sqrt(paceMult);
+        double linTicks = angularDist / Math.max(2.2, baseDegPerTick * speedVar);
+        double blend = 0.36 + HumanRhythmEngine.nextBeta(2.2, 2.2) * 0.32;
+        double plannedTicksCont = HumanRhythmEngine.softBound(Mth.lerp(blend, linTicks, fittsTicks), 4.5, 30.0);
+        int plannedTicks = (int) Math.round(plannedTicksCont);
 
-        // Organic curved mouse arc projected across a handedness-biased wrist-plane angle
-        float bowBias = HumanRhythmEngine.getWristBowBias();
-        if (angularDist > 10f) {
-            float bowMag = ((RNG.nextFloat() * 2f - 1f) + bowBias) * Math.min(5.2f, angularDist * 0.085f);
+        // Job 1: Power-law peak overshoot scaling (ID drives omega only; removed from peak calculation).
+        double sessionZeta = HumanRhythmEngine.getHeadDampingRatio();
+        if (angularDist >= 10.0f) {
+            double peakDeg = angularDist * HumanRhythmEngine.getOvershootBase()
+                    * Math.pow(angularDist / 15.0, HumanRhythmEngine.getOvershootGrowth() - 1.0);
+            double mp = Math.min(0.45, Math.max(0.005, peakDeg / angularDist));
+            double lnMp = Math.log(mp);
+            springZeta = Math.abs(lnMp) / Math.sqrt(Math.PI * Math.PI + lnMp * lnMp);
+        } else {
+            springZeta = sessionZeta;
+        }
+
+        // Peak time of underdamped step response is t_p = pi / (omega_n * sqrt(1 - zeta^2)).
+        // Scale omega_n so primary saccade peaks near ~0.68 of plannedTicks and corrective return finishes cleanly.
+        double dampedFactor = Math.sqrt(Math.max(0.08, 1.0 - springZeta * springZeta));
+        double targetPeakTicks = Math.max(2.8, plannedTicksCont * (0.62 + HumanRhythmEngine.nextBeta(2.0, 2.0) * 0.14));
+        double omegaRaw = (Math.PI / (targetPeakTicks * dampedFactor)) * HumanRhythmEngine.getHeadSpringOmegaScale();
+        springOmega = HumanRhythmEngine.softBound(omegaRaw, 0.20, 1.15);
+        springCorrectZeta = HumanRhythmEngine.softBound(0.90 + (sessionZeta - 0.64) * 0.35 + RNG.nextGaussian() * 0.035, 0.84, 0.99);
+        springCorrectOmega = HumanRhythmEngine.softBound(springOmega * (1.28 + RNG.nextGaussian() * 0.08), 0.34, 1.35);
+
+        // Organic wrist-plane lateral arc using explicit dimensionless bow ratio
+        float bowRatio = HumanRhythmEngine.getWristBowRatio();
+        if (angularDist > 9.0f) {
+            float bowMag = ((float) (RNG.nextGaussian() * 0.45) + bowRatio)
+                    * (float) HumanRhythmEngine.softBound(angularDist * 0.075, 0.4, 4.8);
             float perpYaw = -pitchDiff / Math.max(1f, angularDist);
             float perpPitch = yawDiff / Math.max(1f, angularDist);
-            float planeMix = 0.35f + RNG.nextFloat() * 0.65f;
+            float planeMix = (float) (0.35 + HumanRhythmEngine.nextBeta(2.0, 2.0) * 0.55);
             arcPitchBow = bowMag * (planeMix * 0.85f + (1f - planeMix) * perpPitch);
-            arcYawBow = bowMag * (1f - planeMix) * perpYaw * 0.75f;
+            arcYawBow = bowMag * (1f - planeMix) * perpYaw * 0.72f;
         } else if (Math.abs(yawDiff) > 2.5f && Math.abs(pitchDiff) < 0.4f) {
-            arcPitchBow = ((RNG.nextFloat() * 2f - 1f) + bowBias * 0.5f) * 0.72f;
+            arcPitchBow = ((float) (RNG.nextGaussian() * 0.40) + bowRatio * 0.5f) * 0.65f;
             arcYawBow = 0f;
         } else {
             arcPitchBow = 0f;
             arcYawBow = 0f;
         }
 
-        // Mix single flick, Meyer overlapping undershoot (mode 1), discrete dwell + 2nd corrective submovement
-        // (undershoot or overshoot), and 2-stroke mousepad lift (mode 3)
-        int swingMode = 0;
-        int profileMode = 0;
-        submoveDwellTicks = 0;
-        submoveActive = false;
-        submoveElapsed = 0;
-        submoveTotal = 0;
-        submoveBowYaw = 0f;
-        submoveBowPitch = 0f;
-        boolean tightTarget = angularWidthDeg < 7.5;
-        if (angularDist > 78f && duration >= 10 && RNG.nextFloat() < 0.46f) {
-            swingMode = 3; // 2-stroke mousepad lift + second swipe
-            profileMode = 3;
-            duration = Math.min(38, duration + 2 + RNG.nextInt(4));
-        } else if (angularDist > 15f && duration >= 6) {
-            float roll = RNG.nextFloat();
-            float underProb = tightTarget ? 0.42f : 0.32f;
-            float overProb = tightTarget ? 0.68f : 0.62f;
-            if (roll < underProb) {
-                swingMode = 1; // undershoot (overlapping OR discrete dwell + corrective flick)
-            } else if (roll < overProb) {
-                swingMode = 2; // off-axis overshoot -> brief dwell -> corrective pullback
-            }
-        }
-
-        if (swingMode == 2) {
-            float overshootScale = (tightTarget ? 0.026f : 0.032f) + RNG.nextFloat() * 0.052f;
-            float orthoNoise = (RNG.nextFloat() * 2f - 1f) * (tightTarget ? 0.85f : 1.15f);
-            float maxOvYaw = Math.abs(yawDiff) > 165f ? 2.0f : 4.4f;
-            overshootYaw = Mth.clamp(yawDiff * overshootScale + orthoNoise * 0.6f, -maxOvYaw, maxOvYaw);
-            overshootPitch = Mth.clamp(pitchDiff * overshootScale + orthoNoise, -2.8f, 2.8f);
-            submoveDwellTicks = HumanRhythmEngine.exGaussianTicks(1.5, 0.5, 0.8, 1, 4);
-            submoveTotal = 3 + RNG.nextInt(4);
-            submoveBowYaw = (RNG.nextFloat() * 2f - 1f) * 0.38f;
-            submoveBowPitch = ((RNG.nextFloat() * 2f - 1f) + bowBias * 0.4f) * 0.42f;
-        } else if (swingMode == 1) {
-            if (duration >= 7 && RNG.nextFloat() < 0.45f) {
-                // Smooth Meyer overlapping submovement baked right into the velocity profile (zero pause)
-                profileMode = 1;
-                overshootYaw = 0f;
-                overshootPitch = 0f;
-            } else {
-                float underScale = -(0.045f + RNG.nextFloat() * 0.055f);
-                float orthoNoise = (RNG.nextFloat() * 2f - 1f) * 0.90f;
-                overshootYaw = Mth.clamp(yawDiff * underScale + orthoNoise * 0.5f, -4.2f, 4.2f);
-                overshootPitch = Mth.clamp(pitchDiff * underScale + orthoNoise, -2.4f, 2.4f);
-                submoveDwellTicks = HumanRhythmEngine.exGaussianTicks(1.5, 0.5, 0.8, 1, 4);
-                submoveTotal = 3 + RNG.nextInt(4);
-                submoveBowYaw = (RNG.nextFloat() * 2f - 1f) * 0.34f;
-                submoveBowPitch = ((RNG.nextFloat() * 2f - 1f) + bowBias * 0.4f) * 0.38f;
-            }
-        } else {
-            overshootYaw = 0f;
-            overshootPitch = 0f;
-        }
-
-        buildOrganicProfile(duration, profileMode);
-        // Bake realistic ballistic endpoint scatter scaled by angular target width (tighter on small blocks)
-        float scatterCap = (float) Math.clamp(angularWidthDeg * 0.048, 0.14, 0.44);
-        if (angularDist > 8f) {
-            endBiasYaw = (RNG.nextFloat() * 2f - 1f) * scatterCap;
-            endBiasPitch = (RNG.nextFloat() * 2f - 1f) * (scatterCap * 0.85f);
-        } else {
-            endBiasYaw = 0f;
-            endBiasPitch = 0f;
-        }
-        // Preserve smooth angular-velocity continuity when transitioning from walking steer into block aim
+        // Initialize spring position at 0 and inherit smooth walking velocity carry when present
+        springOffsetYaw = 0.0;
+        springOffsetPitch = 0.0;
         if (SleekConfig.get().vanillaParity.unwrapYawTurns && Math.hypot(lastTickDeltaYaw, lastTickDeltaPitch) > 0.6f) {
-            blendCarryYaw = Mth.clamp(lastTickDeltaYaw * 0.42f, -3.5f, 3.5f);
-            blendCarryPitch = Mth.clamp(lastTickDeltaPitch * 0.38f, -2.2f, 2.2f);
+            springVelYaw = HumanRhythmEngine.softBound(lastTickDeltaYaw * 0.52, -4.5, 4.5);
+            springVelPitch = HumanRhythmEngine.softBound(lastTickDeltaPitch * 0.46, -2.8, 2.8);
         } else {
-            blendCarryYaw = 0f;
-            blendCarryPitch = 0f;
+            springVelYaw = 0.0;
+            springVelPitch = 0.0;
         }
+
+        springPassedTarget = false;
+        springCorrectivePhase = false;
+        springCorrectDwellTicks = 0;
+        springSettled = false;
+
         ouYaw *= 0.35f;
         ouPitch *= 0.35f;
         ouYawVel *= 0.25f;
         ouPitchVel *= 0.25f;
-        ouDecay = 0.40f + RNG.nextFloat() * 0.26f;
-        ouRestore = 0.20f + RNG.nextFloat() * 0.24f;
+        ouDecay = HumanRhythmEngine.softBoundFloat(0.52f + (float) (RNG.nextGaussian() * 0.07), 0.36f, 0.68f);
+        ouRestore = HumanRhythmEngine.softBoundFloat(0.32f + (float) (RNG.nextGaussian() * 0.06), 0.18f, 0.46f);
         holdTwitchCooldown = HumanRhythmEngine.exGaussianTicks(7.0, 2.5, 3.0, 4, 18);
 
-        totalTicks = duration;
+        minSpringTicks = Math.max(4, Math.min(10, (int) Math.round(plannedTicksCont * 0.48)));
+        maxSpringTicks = Math.max(minSpringTicks + 6, Math.min(36, plannedTicks + 10));
+        totalTicks = plannedTicks;
         elapsedTicks = 0;
         active = true;
     }
@@ -245,10 +232,12 @@ public final class HumanLookController {
         preAimEyeOffsetY = 0.0;
         idleLookActive = false;
         idleLookTicks = 0;
-        submoveActive = false;
-        submoveDwellTicks = 0;
-        submoveTotal = 0;
-        submoveElapsed = 0;
+        springSettled = false;
+        springPassedTarget = false;
+        springCorrectivePhase = false;
+        springCorrectDwellTicks = 0;
+        springVelYaw = 0.0;
+        springVelPitch = 0.0;
     }
 
     /**
@@ -304,29 +293,30 @@ public final class HumanLookController {
 
     public static void applyClickMicroRecoil(LocalPlayer player) {
         if (player == null || active || RotationFreeze.isPinned() || RNG.nextFloat() >= 0.40f) return;
-        long dx = Math.clamp(Math.round(RNG.nextGaussian() * 0.92 + HumanRhythmEngine.getRecoilBiasX()), -2L, 2L);
-        long dy = Math.clamp(Math.round(RNG.nextGaussian() * 0.82 + 0.28), -2L, 2L);
+        // Session-biased recoil in explicit mouse counts (X coupled to -SESSION_DOMINANT_DIR)
+        long dx = HumanRhythmEngine.sampleTruncatedGaussianLong(HumanRhythmEngine.getRecoilBiasCountsX(), 0.92, -2L, 2L);
+        long dy = HumanRhythmEngine.sampleTruncatedGaussianLong(HumanRhythmEngine.getRecoilBiasCountsY(), 0.82, -2L, 2L);
         if (dx == 0L && dy == 0L) return;
         queueExactMouseCounts(player, dx, dy);
     }
 
     /**
      * Gentle physiological 1-2 mouse-count hand drift while continuously holding left-click on a block,
-     * softly pulled back toward {@code anchorPoint} so the crosshair never freezes at 0.000° for 10+ ticks
-     * and never wanders off the block face.
+     * softly pulled back toward the session-biased anchor offset so the crosshair never freezes or
+     * centers synthetically on raw block center.
      */
     public static void applyMiningMicroDrift(LocalPlayer player, Vec3 anchorPoint) {
         if (player == null || anchorPoint == null || active || RotationFreeze.isPinned()) return;
         if (RNG.nextFloat() > 0.30f * HumanRhythmEngine.getJitterScale()) return;
         float[] ideal = computeAngles(player.getEyePosition(), anchorPoint);
-        float errYaw = Mth.wrapDegrees(ideal[0] - player.getYRot());
-        float errPitch = ideal[1] - player.getXRot();
+        float errYaw = Mth.wrapDegrees((ideal[0] + HumanRhythmEngine.getAimEndBiasYawDeg()) - player.getYRot());
+        float errPitch = Mth.clamp(ideal[1] + HumanRhythmEngine.getAimEndBiasPitchDeg(), -90.0f, 90.0f) - player.getXRot();
         float gcd = getMouseGcd();
         float wave = HumanRhythmEngine.nextPosturalWave(0.18f);
-        double wantX = (errYaw * 0.18 + (RNG.nextGaussian() * 0.65 + wave * 0.35) * gcd) / Math.max(1.0e-4f, gcd);
-        double wantY = (errPitch * 0.18 + (RNG.nextGaussian() * 0.58 + wave * 0.28) * gcd) / Math.max(1.0e-4f, gcd);
-        long dx = Math.clamp(Math.round(wantX), -2L, 2L);
-        long dy = Math.clamp(Math.round(wantY), -2L, 2L);
+        double wantX = (errYaw * 0.18 + (wave * 0.35 + HumanRhythmEngine.getRecoilBiasCountsX() * 0.25) * gcd) / Math.max(1.0e-4f, gcd);
+        double wantY = (errPitch * 0.18 + (wave * 0.28 + HumanRhythmEngine.getRecoilBiasCountsY() * 0.20) * gcd) / Math.max(1.0e-4f, gcd);
+        long dx = HumanRhythmEngine.sampleTruncatedGaussianLong(wantX, 0.65, -2L, 2L);
+        long dy = HumanRhythmEngine.sampleTruncatedGaussianLong(wantY, 0.58, -2L, 2L);
         if (dx == 0L && dy == 0L) return;
         queueExactMouseCounts(player, dx, dy);
     }
@@ -342,8 +332,6 @@ public final class HumanLookController {
         lastFlushedCountsMag = 0L;
         lastTickDeltaYaw = 0f;
         lastTickDeltaPitch = 0f;
-        blendCarryYaw = 0f;
-        blendCarryPitch = 0f;
         subTickRateNoise = 0f;
         lastFrameNanos = 0L;
         tickStartNanos = 0L;
@@ -358,7 +346,8 @@ public final class HumanLookController {
         Minecraft mc = Minecraft.getInstance();
         if (mc != null && mc.gui.screen() != null) return;
         float[] ideal = computeAngles(player.getEyePosition(), upcomingPoint);
-        steerSmoothInternal(player, ideal[0], ideal[1], maxYawStep, maxPitchStep);
+        steerSmoothInternal(player, ideal[0] + HumanRhythmEngine.getAimEndBiasYawDeg(),
+                ideal[1] + HumanRhythmEngine.getAimEndBiasPitchDeg(), maxYawStep, maxPitchStep);
     }
 
     /**
@@ -381,28 +370,48 @@ public final class HumanLookController {
         if (dist < getMouseGcd() * 0.5f) return;
 
         // S-curve velocity profile: brisk mid-arc, soft launch/arrival (breaks constant-ratio exponential tails)
-        float norm = Mth.clamp(dist / Math.max(8.0f, maxYawStep * 2.4f), 0.12f, 1.0f);
-        float frac = (0.18f + 0.34f * (float) Math.sin(norm * Math.PI * 0.5)) * (0.82f + RNG.nextFloat() * 0.36f);
-        float stepY = Mth.clamp(dy * frac, -maxYawStep, maxYawStep);
-        float stepP = Mth.clamp(dp * frac, -maxPitchStep, maxPitchStep);
+        double norm = HumanRhythmEngine.softBound(dist / Math.max(8.0, maxYawStep * 2.4), 0.10, 1.0);
+        double frac = (0.18 + 0.34 * Math.sin(norm * Math.PI * 0.5)) * Math.exp(RNG.nextGaussian() * 0.11);
+        float stepY = HumanRhythmEngine.softBoundFloat((float) (dy * frac), -maxYawStep, maxYawStep);
+        float stepP = HumanRhythmEngine.softBoundFloat((float) (dp * frac), -maxPitchStep, maxPitchStep);
 
-        // Coupled orthogonal wrist jitter prevents pure 0-delta pitch or 0-delta yaw lines
+        // Coupled orthogonal wrist jitter in explicit degrees centred on session wrist-bow steer bias
         if (Math.abs(stepY) > 0.7f && Math.abs(stepP) < 0.15f) {
-            stepP += (float) (RNG.nextGaussian() * 0.22 + HumanRhythmEngine.getWristBowBias() * 0.14f);
+            stepP += (float) (RNG.nextGaussian() * 0.22 + HumanRhythmEngine.getWristBowSteerDeg());
         } else if (Math.abs(stepP) > 0.7f && Math.abs(stepY) < 0.15f) {
-            stepY += (float) (RNG.nextGaussian() * 0.24);
+            stepY += (float) (RNG.nextGaussian() * 0.24 + HumanRhythmEngine.getWristBowSteerDeg() * 0.75f);
         }
         applyQuantizedRotation(player, player.getYRot() + stepY, Mth.clamp(player.getXRot() + stepP, -90.0f, 90.0f));
     }
 
     public static int logNormalTicks(double median, double sigma, int min, int max) {
-        double sample = median * Math.exp(RNG.nextGaussian() * sigma);
-        return Math.clamp((int) Math.round(sample), min, max);
+        if (max <= min) return min;
+        double loEdge = Math.max(0.0, min - 0.5);
+        double hiEdge = max + 0.5;
+        for (int i = 0; i < 16; i++) {
+            double cand = median * Math.exp(RNG.nextGaussian() * sigma);
+            if (cand >= loEdge && cand < hiEdge) {
+                return (int) Math.round(cand);
+            }
+        }
+        double cand = median * Math.exp(RNG.nextGaussian() * sigma);
+        return (int) Math.round(HumanRhythmEngine.softBound(cand, Math.max(0.0, min - 0.49), max + 0.49));
     }
 
     public static int exponentialTicks(double mean, int min, int max) {
-        double u = Math.max(1.0e-6, 1.0 - RNG.nextDouble());
-        return Math.clamp((int) Math.round(-mean * Math.log(u)), min, max);
+        if (max <= min) return min;
+        double loEdge = Math.max(0.0, min - 0.5);
+        double hiEdge = max + 0.5;
+        for (int i = 0; i < 16; i++) {
+            double u = Math.max(1.0e-9, 1.0 - RNG.nextDouble());
+            double cand = -mean * Math.log(u);
+            if (cand >= loEdge && cand < hiEdge) {
+                return (int) Math.round(cand);
+            }
+        }
+        double u = Math.max(1.0e-9, 1.0 - RNG.nextDouble());
+        double cand = -mean * Math.log(u);
+        return (int) Math.round(HumanRhythmEngine.softBound(cand, Math.max(0.0, min - 0.49), max + 0.49));
     }
 
     public static void tickIdleOrEating(LocalPlayer player) {
@@ -418,7 +427,7 @@ public final class HumanLookController {
         if (idleLookActive) {
             float dy = Mth.wrapDegrees(idleYawTarget - player.getYRot());
             float dp = idlePitchTarget - player.getXRot();
-            steerSmoothInternal(player, idleYawTarget, Mth.clamp(idlePitchTarget, -75.0f, 75.0f), 4.8f, 3.4f);
+            steerSmoothInternal(player, idleYawTarget, HumanRhythmEngine.softBoundFloat(idlePitchTarget, -75.0f, 75.0f), 4.8f, 3.4f);
             if (--idleLookTicks <= 0 || (Math.abs(dy) < 0.9f && Math.abs(dp) < 0.9f)) {
                 idleLookActive = false;
                 idleGazeCooldown = exponentialTicks(18.0, 8, 52);
@@ -430,9 +439,9 @@ public final class HumanLookController {
             if (holdTwitchCooldown > 0) {
                 holdTwitchCooldown--;
             } else if (!player.isUsingItem()) {
-                holdTwitchCooldown = 7 + RNG.nextInt(16);
-                long jx = Math.clamp(Math.round(RNG.nextGaussian() * 0.85), -2L, 2L);
-                long jy = Math.clamp(Math.round(RNG.nextGaussian() * 0.70), -2L, 2L);
+                holdTwitchCooldown = HumanRhythmEngine.exGaussianTicks(12.0, 3.0, 4.0, 6, 24);
+                long jx = HumanRhythmEngine.sampleTruncatedGaussianLong(HumanRhythmEngine.getRecoilBiasCountsX() * 0.35, 0.85, -2L, 2L);
+                long jy = HumanRhythmEngine.sampleTruncatedGaussianLong(HumanRhythmEngine.getRecoilBiasCountsY() * 0.25, 0.70, -2L, 2L);
                 if (jx != 0L || jy != 0L) {
                     queueExactMouseCounts(player, jx, jy);
                 }
@@ -443,20 +452,20 @@ public final class HumanLookController {
         float gazeRoll = RNG.nextFloat();
         if (gazeRoll < 0.24f) {
             // Brief natural horizon-level check
-            idleYawTarget = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 34.0f;
-            idlePitchTarget = Mth.clamp(-4.0f + RNG.nextFloat() * 16.0f, -65.0f, 65.0f);
+            idleYawTarget = player.getYRot() + HumanRhythmEngine.getAimEndBiasYawDeg() + (float) (RNG.nextGaussian() * 18.0);
+            idlePitchTarget = HumanRhythmEngine.softBoundFloat(4.0f + HumanRhythmEngine.getAimEndBiasPitchDeg() + (float) (RNG.nextGaussian() * 6.0), -65.0f, 65.0f);
             idleLookTicks = HumanRhythmEngine.exGaussianTicks(13.0, 3.0, 4.0, 9, 26);
         } else if (gazeRoll < 0.42f && !player.isUsingItem()) {
             // Subtle brief downward glance (checking footing / build base)
-            idleYawTarget = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 14.0f;
-            idlePitchTarget = Mth.clamp(22.0f + RNG.nextFloat() * 18.0f, -65.0f, 65.0f);
+            idleYawTarget = player.getYRot() + HumanRhythmEngine.getAimEndBiasYawDeg() + (float) (RNG.nextGaussian() * 7.5);
+            idlePitchTarget = HumanRhythmEngine.softBoundFloat(31.0f + HumanRhythmEngine.getAimEndBiasPitchDeg() + (float) (RNG.nextGaussian() * 6.5), -65.0f, 65.0f);
             idleLookTicks = HumanRhythmEngine.exGaussianTicks(10.0, 2.5, 3.0, 7, 20);
         } else {
             boolean wideFidget = RNG.nextFloat() < 0.28f;
-            float yawSpan = wideFidget ? 38.0f : 18.0f;
-            float pitchSpan = wideFidget ? 16.5f : 8.5f;
-            idleYawTarget = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * yawSpan;
-            idlePitchTarget = Mth.clamp(player.getXRot() + (RNG.nextFloat() * 2f - 1f) * pitchSpan, -65.0f, 65.0f);
+            float yawSigma = wideFidget ? 19.0f : 9.5f;
+            float pitchSigma = wideFidget ? 8.0f : 4.2f;
+            idleYawTarget = player.getYRot() + HumanRhythmEngine.getAimEndBiasYawDeg() + (float) (RNG.nextGaussian() * yawSigma);
+            idlePitchTarget = HumanRhythmEngine.softBoundFloat(player.getXRot() + HumanRhythmEngine.getAimEndBiasPitchDeg() + (float) (RNG.nextGaussian() * pitchSigma), -65.0f, 65.0f);
             idleLookTicks = wideFidget
                     ? HumanRhythmEngine.exGaussianTicks(16.0, 3.5, 4.5, 11, 30)
                     : HumanRhythmEngine.exGaussianTicks(11.0, 2.5, 3.0, 7, 22);
@@ -504,7 +513,7 @@ public final class HumanLookController {
     public static boolean isFullySettled(float baseToleranceDeg) {
         Minecraft mc = Minecraft.getInstance();
         if (!active || targetPoint == null || mc.player == null) return false;
-        if (elapsedTicks < totalTicks || submoveDwellTicks > 0 || (submoveActive && submoveElapsed < submoveTotal)) return false;
+        if (!springSettled) return false;
         if (SleekConfig.get().vanillaParity.freezeRotationOnClick) {
             if (pendingCountsX != 0L || pendingCountsY != 0L
                     || tickTotalCountsX != 0L || tickTotalCountsY != 0L
@@ -528,9 +537,8 @@ public final class HumanLookController {
     }
 
     /**
-     * Allows true mid-deceleration clicks on the penultimate swing tick when live rotation
-     * (already flushed at START_CLIENT_TICK before handleKeybinds) is squarely on target,
-     * while tick totalTicks carries genuine follow-through counts into the next tick.
+     * Allows true mid-deceleration clicks on the final corrective deceleration ticks when live rotation
+     * is squarely on target.
      */
     public static boolean isClickWindowReady(float maxTolDeg) {
         if (SleekConfig.get().vanillaParity.freezeRotationOnClick) {
@@ -538,8 +546,9 @@ public final class HumanLookController {
         }
         Minecraft mc = Minecraft.getInstance();
         if (!active || targetPoint == null || mc.player == null) return false;
-        if (submoveDwellTicks > 0 || (submoveActive && submoveElapsed < Math.max(1, submoveTotal - 1))) return false;
-        if (!submoveActive && elapsedTicks < Math.max(1, totalTicks - 1)) return false;
+        if (!springSettled && (!springCorrectivePhase || springCorrectDwellTicks > 0 || elapsedTicks < minSpringTicks)) {
+            return false;
+        }
         if (lastFlushedCountsMag > 10L) return false;
 
         float[] ideal = computeAngles(effectiveAimEye(mc.player), targetPoint);
@@ -549,7 +558,7 @@ public final class HumanLookController {
     }
 
     /**
-     * Smoothly tracks target point across 3–7 organic ticks when the player's eye shifts
+     * Smoothly tracks target point across a brisk damped spring transition when the player's eye shifts
      * (e.g. pressing Shift to sneak on scaffolding right before clicking).
      */
     public static void fastPitchTrack(Vec3 target) {
@@ -559,31 +568,45 @@ public final class HumanLookController {
             aimAt(target);
             return;
         }
+        HumanRhythmEngine.driftLookParams();
         targetPoint = target;
         startYaw = mc.player.getYRot();
         startPitch = mc.player.getXRot();
         float[] ideal = computeAngles(effectiveAimEye(mc.player), target);
-        targetYaw = ideal[0];
-        targetPitch = ideal[1];
+        endBiasYaw = HumanRhythmEngine.getAimEndBiasYawDeg() * 0.65f;
+        endBiasPitch = HumanRhythmEngine.getAimEndBiasPitchDeg() * 0.65f;
+        targetYaw = ideal[0] + endBiasYaw;
+        targetPitch = Mth.clamp(ideal[1] + endBiasPitch, -90.0f, 90.0f);
         float yawDiff = Mth.wrapDegrees(targetYaw - startYaw);
-        plannedDeltaYaw = yawDiff;
         float pitchDiff = targetPitch - startPitch;
         float angularDist = (float) Math.hypot(yawDiff, pitchDiff);
+        plannedDeltaYaw = yawDiff;
+        plannedDeltaPitch = pitchDiff;
+        plannedDistDeg = angularDist;
+
+        springOffsetYaw = 0.0;
+        springOffsetPitch = 0.0;
+        springVelYaw = 0.0;
+        springVelPitch = 0.0;
+        springZeta = HumanRhythmEngine.softBound(HumanRhythmEngine.getHeadDampingRatio() + 0.14, 0.72, 0.88);
+        springOmega = HumanRhythmEngine.softBound(0.75 * HumanRhythmEngine.getHeadSpringOmegaScale(), 0.55, 1.15);
+        springCorrectZeta = 0.94;
+        springCorrectOmega = springOmega * 1.18;
+        springPassedTarget = false;
+        springCorrectivePhase = false;
+        springCorrectDwellTicks = 0;
+        springSettled = false;
+
         int duration = Math.max(3, Math.min(7,
-                Math.round(angularDist / (5.2f + RNG.nextFloat() * 3.8f)) + 1 + RNG.nextInt(3)));
+                (int) Math.round(angularDist / (5.2 + HumanRhythmEngine.nextBeta(2.0, 2.0) * 3.8)) + 2));
+        minSpringTicks = 3;
+        maxSpringTicks = duration + 4;
         totalTicks = duration;
         elapsedTicks = 0;
-        submoveActive = false;
-        submoveDwellTicks = 0;
-        submoveTotal = 0;
-        submoveElapsed = 0;
-        overshootYaw = 0f;
-        overshootPitch = 0f;
-        endBiasYaw = 0f;
-        endBiasPitch = 0f;
         arcYawBow = 0f;
-        arcPitchBow = (angularDist > 2.0f) ? (RNG.nextFloat() * 2f - 1f) * Math.min(1.6f, angularDist * 0.08f) : 0f;
-        buildOrganicProfile(duration, 0);
+        arcPitchBow = (angularDist > 2.0f)
+                ? (float) ((RNG.nextGaussian() * 0.45 + HumanRhythmEngine.getWristBowRatio()) * HumanRhythmEngine.softBound(angularDist * 0.07, 0.2, 1.4))
+                : 0f;
         ouYaw = 0f;
         ouPitch = 0f;
         ouYawVel = 0f;
@@ -597,7 +620,7 @@ public final class HumanLookController {
     public static boolean isAirborneTrackingReady() {
         Minecraft mc = Minecraft.getInstance();
         if (!active || targetPoint == null || mc.player == null) return false;
-        if (elapsedTicks < totalTicks) return false;
+        if (!springSettled && elapsedTicks < totalTicks) return false;
 
         float[] ideal = computeAngles(effectiveAimEye(mc.player), targetPoint);
         float dy = Math.abs(Mth.wrapDegrees(ideal[0] - mc.player.getYRot()));
@@ -665,7 +688,8 @@ public final class HumanLookController {
         // Remaining-tick proportional glide eliminates both mid-tick flat stalls (finishing early)
         // and tick-boundary flush bursts while preserving subtle AR(1) USB polling variance.
         double remainingNanos = Math.max(2_000_000.0, (tickStartNanos + TICK_NANOS) - now);
-        subTickRateNoise = Mth.clamp(subTickRateNoise * 0.72f + (float) (RNG.nextGaussian() * 0.055), -0.14f, 0.14f);
+        subTickRateNoise = HumanRhythmEngine.softBoundFloat(
+                subTickRateNoise * 0.72f + (float) (RNG.nextGaussian() * 0.055), -0.16f, 0.16f);
         double rateMod = (Math.abs(pendingCountsX) + Math.abs(pendingCountsY) >= 4)
                 ? (1.0 + subTickRateNoise)
                 : 1.0;
@@ -692,6 +716,44 @@ public final class HumanLookController {
         return Math.max(Math.min(0L, step), pending);
     }
 
+    /**
+     * Advances the 2D underdamped head-rotation spring (damping zeta drawn per session, drifting)
+     * using 4-substep RK4 integration for rock-solid saccade-then-correct trajectories with 1-2 deg overshoot.
+     */
+    private static void stepUnderdampedSpring(double goalRelYaw, double goalRelPitch, double zeta, double omega) {
+        final int substeps = 4;
+        final double h = 1.0 / substeps;
+        final double k = omega * omega;
+        final double c = 2.0 * zeta * omega;
+        for (int s = 0; s < substeps; s++) {
+            double y0 = springOffsetYaw, vy0 = springVelYaw;
+            double p0 = springOffsetPitch, vp0 = springVelPitch;
+
+            double ay1 = k * (goalRelYaw - y0) - c * vy0;
+            double ap1 = k * (goalRelPitch - p0) - c * vp0;
+
+            double y1 = y0 + 0.5 * h * vy0, vy1 = vy0 + 0.5 * h * ay1;
+            double p1 = p0 + 0.5 * h * vp0, vp1 = vp0 + 0.5 * h * ap1;
+            double ay2 = k * (goalRelYaw - y1) - c * vy1;
+            double ap2 = k * (goalRelPitch - p1) - c * vp1;
+
+            double y2 = y0 + 0.5 * h * vy1, vy2 = vy0 + 0.5 * h * ay2;
+            double p2 = p0 + 0.5 * h * vp1, vp2 = vp0 + 0.5 * h * ap2;
+            double ay3 = k * (goalRelYaw - y2) - c * vy2;
+            double ap3 = k * (goalRelPitch - p2) - c * vp2;
+
+            double y3 = y0 + h * vy2, vy3 = vy0 + h * ay3;
+            double p3 = p0 + h * vp2, vp3 = vp0 + h * ap3;
+            double ay4 = k * (goalRelYaw - y3) - c * vy3;
+            double ap4 = k * (goalRelPitch - p3) - c * vp3;
+
+            springOffsetYaw = y0 + (h / 6.0) * (vy0 + 2.0 * vy1 + 2.0 * vy2 + vy3);
+            springVelYaw = vy0 + (h / 6.0) * (ay1 + 2.0 * ay2 + 2.0 * ay3 + ay4);
+            springOffsetPitch = p0 + (h / 6.0) * (vp0 + 2.0 * vp1 + 2.0 * vp2 + vp3);
+            springVelPitch = vp0 + (h / 6.0) * (ap1 + 2.0 * ap2 + 2.0 * ap3 + ap4);
+        }
+    }
+
     public static void tick(LocalPlayer player) {
         if (!active || targetPoint == null || RotationFreeze.isPinned()) return;
 
@@ -699,79 +761,82 @@ public final class HumanLookController {
         targetYaw = live[0] + endBiasYaw;
         targetPitch = Mth.clamp(live[1] + endBiasPitch, -90.0f, 90.0f);
 
-        if (elapsedTicks < totalTicks) {
+        if (!springSettled) {
             elapsedTicks++;
-            int idx = Math.min(elapsedTicks, posCurve.length - 1);
-            float t = Math.clamp((float) elapsedTicks / totalTicks, 0f, 1f);
-            float eased = posCurve[idx];
-            float bowY = lateralWave[idx] * arcPitchBow;
-            float bowX = lateralWave[idx] * arcYawBow;
 
-            // Primary ballistic saccade lands at (target + overshoot/undershoot offset) when 2-submovement is active
-            // Unwrap continuously around plannedDeltaYaw so turns near ±180° NEVER flip sign mid-swing!
-            float primaryYaw = targetYaw + overshootYaw;
-            float primaryPitch = Mth.clamp(targetPitch + overshootPitch, -90.0f, 90.0f);
-            float liveDrift = Mth.wrapDegrees(primaryYaw - (startYaw + plannedDeltaYaw));
-            float deltaYaw = plannedDeltaYaw + Mth.clamp(liveDrift, -35.0f, 35.0f);
-            float deltaPitch = primaryPitch - startPitch;
-            float prevEased = posCurve[Math.max(0, idx - 1)];
-            float instAngVel = (float) Math.hypot(deltaYaw, deltaPitch) * Math.max(0f, eased - prevEased);
-            // Signal-dependent motor noise (Harris & Wolpert): faster flick velocity produces slightly wider tremor
-            float velNoiseBoost = Mth.clamp(0.55f + instAngVel * 0.065f, 0.55f, 1.65f);
-            float tremorScale = (Math.hypot(deltaYaw, deltaPitch) > 4.5f) ? Math.max(0f, 1f - t * 1.12f) : 0f;
+            // Unwrap live target relative to startYaw around plannedDeltaYaw so ±180° turns never flip
+            float liveDrift = Mth.wrapDegrees(targetYaw - (startYaw + plannedDeltaYaw));
+            double goalRelYaw = plannedDeltaYaw + HumanRhythmEngine.softBound(liveDrift, -35.0, 35.0);
+            double goalRelPitch = targetPitch - startPitch;
 
-            ouYawVel = ouYawVel * ouDecay + (float) (RNG.nextGaussian() * 0.19 * velNoiseBoost) - ouYaw * ouRestore;
-            ouPitchVel = ouPitchVel * ouDecay + (float) (RNG.nextGaussian() * 0.15 * velNoiseBoost) - ouPitch * ouRestore;
-            ouYaw = Mth.clamp(ouYaw + ouYawVel, -0.78f, 0.78f);
-            ouPitch = Mth.clamp(ouPitch + ouPitchVel, -0.58f, 0.58f);
+            if (springCorrectDwellTicks > 0) {
+                // Brief visual-feedback dwell at peak 1-2 deg overshoot before corrective pullback
+                springCorrectDwellTicks--;
+                springVelYaw *= 0.35;
+                springVelPitch *= 0.35;
+            } else {
+                double activeZeta = springCorrectivePhase ? springCorrectZeta : springZeta;
+                double activeOmega = springCorrectivePhase ? springCorrectOmega : springOmega;
+                stepUnderdampedSpring(goalRelYaw, goalRelPitch, activeZeta, activeOmega);
 
-            // Continuous low-frequency postural sway + decaying walk-blend velocity carry on ticks 1..2
-            float postural = HumanRhythmEngine.nextPosturalWave(0.24f) * 0.16f * tremorScale;
-            float carryFade = elapsedTicks <= 2 ? (1f - (elapsedTicks - 1) * 0.55f) * (1f - t) : 0f;
-            float nextYaw = startYaw + deltaYaw * eased + bowX + (ouYaw + postural) * tremorScale + blendCarryYaw * carryFade;
-            float nextPitch = Mth.clamp(startPitch + deltaPitch * eased + bowY + (ouPitch + postural * 0.7f) * tremorScale + blendCarryPitch * carryFade,
+                // Detect crossing target along primary saccade axis -> transition at peak overshoot to corrective phase
+                if (!springCorrectivePhase && plannedDistDeg >= 6.0f) {
+                    double ux = plannedDeltaYaw / Math.max(1.0e-4, plannedDistDeg);
+                    double uz = plannedDeltaPitch / Math.max(1.0e-4, plannedDistDeg);
+                    double alongErr = (springOffsetYaw - goalRelYaw) * ux + (springOffsetPitch - goalRelPitch) * uz;
+                    double alongVel = springVelYaw * ux + springVelPitch * uz;
+                    if (alongErr > 0.25) {
+                        springPassedTarget = true;
+                    }
+                    if (springPassedTarget && alongVel <= 0.0) {
+                        springCorrectivePhase = true;
+                        springCorrectDwellTicks = (plannedDistDeg >= 16.0f && RNG.nextFloat() < 0.55f)
+                                ? HumanRhythmEngine.pinkLogNormalTicks(0.75, 0.45, 0, 2)
+                                : 0;
+                    }
+                }
+            }
+
+            double errYaw = goalRelYaw - springOffsetYaw;
+            double errPitch = goalRelPitch - springOffsetPitch;
+            double errMag = Math.hypot(errYaw, errPitch);
+            double velMag = Math.hypot(springVelYaw, springVelPitch);
+
+            // Smooth bell-shaped wrist bow that vanishes cleanly at start and arrival
+            double progress = HumanRhythmEngine.softBound(
+                    1.0 - (errMag / Math.max(1.0, plannedDistDeg)), 0.0, 1.0);
+            double bowEnv = springCorrectivePhase
+                    ? Math.sin(Math.min(1.0, errMag / Math.max(0.8, 2.2)) * Math.PI * 0.5) * 0.22
+                    : Math.sin(progress * Math.PI);
+            double bowX = arcYawBow * bowEnv;
+            double bowY = arcPitchBow * bowEnv;
+
+            // Signal-dependent motor noise (Harris & Wolpert) + non-absorbing soft-bounded OU tremor
+            double velNoiseBoost = HumanRhythmEngine.softBound(0.55 + velMag * 0.065, 0.52, 1.72);
+            double tremorScale = (plannedDistDeg > 4.5f)
+                    ? Math.min(1.0, (errMag + velMag * 0.35) / Math.max(2.5, plannedDistDeg * 0.40))
+                    : 0.0;
+            ouYawVel = ouYawVel * ouDecay + (float) (RNG.nextGaussian() * 0.16 * velNoiseBoost) - ouYaw * ouRestore;
+            ouPitchVel = ouPitchVel * ouDecay + (float) (RNG.nextGaussian() * 0.13 * velNoiseBoost) - ouPitch * ouRestore;
+            ouYaw = HumanRhythmEngine.softBoundFloat(ouYaw + ouYawVel, -0.78f, 0.78f);
+            ouPitch = HumanRhythmEngine.softBoundFloat(ouPitch + ouPitchVel, -0.58f, 0.58f);
+
+            float postural = HumanRhythmEngine.nextPosturalWave(0.24f) * 0.14f * (float) tremorScale;
+            float nextYaw = (float) (startYaw + springOffsetYaw + bowX + (ouYaw + postural) * tremorScale);
+            float nextPitch = Mth.clamp((float) (startPitch + springOffsetPitch + bowY + (ouPitch + postural * 0.7f) * tremorScale),
                     -90.0f, 90.0f);
 
             applyQuantizedRotation(player, nextYaw, nextPitch);
-            if (elapsedTicks >= totalTicks && submoveTotal > 0) {
-                submoveActive = true;
-                submoveElapsed = 0;
-                double degPerCount = getVanillaSensitivityFactor() * 0.15;
-                submoveStartYaw = (float) (player.getYRot() + pendingCountsX * degPerCount);
-                submoveStartPitch = (float) Math.clamp(player.getXRot() + pendingCountsY * degPerCount, -90.0, 90.0);
-            }
-        } else if (submoveDwellTicks > 0) {
-            // Brief visual-feedback dwell between primary saccade and corrective submovement
-            submoveDwellTicks--;
-            if (submoveDwellTicks == 0) {
-                double degPerCount = getVanillaSensitivityFactor() * 0.15;
-                submoveStartYaw = (float) (player.getYRot() + pendingCountsX * degPerCount);
-                submoveStartPitch = (float) Math.clamp(player.getXRot() + pendingCountsY * degPerCount, -90.0, 90.0);
-            }
-        } else if (submoveActive && submoveElapsed < submoveTotal) {
-            // Distinct 2nd minimum-jerk corrective submovement with gentle lateral wrist bow & signal-dependent tremor
-            submoveElapsed++;
-            float s = Math.clamp((float) submoveElapsed / Math.max(1, submoveTotal), 0f, 1f);
-            float minJerk = s * s * s * (10f + s * (-15f + 6f * s));
-            float bowEnv = 4.0f * s * (1.0f - s);
-            float dy = Mth.wrapDegrees(targetYaw - submoveStartYaw);
-            float dp = targetPitch - submoveStartPitch;
-            float subDist = (float) Math.hypot(dy, dp);
-            float sdn = subDist > 0.6f ? (0.045f * subDist * bowEnv * HumanRhythmEngine.getJitterScale()) : 0f;
-            float jitterYaw = sdn > 0f ? (float) (RNG.nextGaussian() * sdn) : 0f;
-            float jitterPitch = sdn > 0f ? (float) (RNG.nextGaussian() * sdn * 0.85f) : 0f;
-            float nextYaw = submoveStartYaw + dy * minJerk + submoveBowYaw * bowEnv + jitterYaw;
-            float nextPitch = Mth.clamp(submoveStartPitch + dp * minJerk + submoveBowPitch * bowEnv + jitterPitch, -90.0f, 90.0f);
-            applyQuantizedRotation(player, nextYaw, nextPitch);
-            if (submoveElapsed >= submoveTotal) {
-                submoveActive = false;
-                overshootYaw = 0f;
-                overshootPitch = 0f;
-                submoveBowYaw = 0f;
-                submoveBowPitch = 0f;
+
+            double gcd = getMouseGcd();
+            double settleTol = Math.max(0.32, gcd * 1.45);
+            boolean reachedGoal = errMag < settleTol && velMag < 0.38
+                    && (springCorrectivePhase || plannedDistDeg < 10.0f || elapsedTicks >= totalTicks);
+            if ((elapsedTicks >= minSpringTicks && reachedGoal) || elapsedTicks >= maxSpringTicks) {
+                springSettled = true;
             }
         } else {
-            // Soft S-curve micro-tracking + irregular physiological drift around baked face offset
+            // Soft S-curve micro-tracking + session-biased physiological hold drift
             float dy = Mth.wrapDegrees(targetYaw - player.getYRot());
             float dp = targetPitch - player.getXRot();
             float gcd = getMouseGcd();
@@ -783,8 +848,8 @@ public final class HumanLookController {
                     holdTwitchCooldown--;
                 } else {
                     holdTwitchCooldown = exponentialTicks(11.0, 4, 28);
-                    long jx = Math.clamp(Math.round(RNG.nextGaussian() * 0.80), -2L, 2L);
-                    long jy = Math.clamp(Math.round(RNG.nextGaussian() * 0.70), -2L, 2L);
+                    long jx = HumanRhythmEngine.sampleTruncatedGaussianLong(HumanRhythmEngine.getRecoilBiasCountsX() * 0.30, 0.80, -2L, 2L);
+                    long jy = HumanRhythmEngine.sampleTruncatedGaussianLong(HumanRhythmEngine.getRecoilBiasCountsY() * 0.25, 0.70, -2L, 2L);
                     if (jx != 0L || jy != 0L) {
                         double candYaw = (double) player.getYRot() + jx * (double) gcd;
                         double candPitch = Math.clamp((double) player.getXRot() + jy * (double) gcd, -90.0, 90.0);
@@ -881,133 +946,5 @@ public final class HumanLookController {
         float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         float pitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
         return new float[]{yaw, Mth.clamp(pitch, -90.0f, 90.0f)};
-    }
-
-    private static void buildOrganicProfile(int duration, int swingMode) {
-        int n = Math.min(duration, posCurve.length - 1);
-        posCurve[0] = 0f;
-        lateralWave[0] = 0f;
-        if (n <= 0) return;
-
-        // Randomly select among 3 distinct biomechanical velocity families (Sigma-Lognormal, Minimum-Jerk, Beta-Bell)
-        int curveFamily = RNG.nextInt(3);
-        float peakT = 0.24f + RNG.nextFloat() * 0.24f;
-        float riseExp = 0.68f + RNG.nextFloat() * 0.55f;
-        float fallExp = 1.35f + RNG.nextFloat() * 0.95f;
-        double logMu = -0.85 + RNG.nextDouble() * 0.50;
-        double logSigma = 0.48 + RNG.nextDouble() * 0.28;
-
-        float[] rawVel = new float[n + 1];
-        float sum = 0f;
-        int pauseIdx = (n >= 7 && RNG.nextFloat() < 0.22f) ? (2 + RNG.nextInt(Math.max(1, n - 4))) : -1;
-        float arNoise = 0f;
-
-        for (int i = 1; i <= n; i++) {
-            float s = (i - 0.5f) / n;
-            float env;
-            if (curveFamily == 0) {
-                // Plamondon Sigma-Lognormal velocity impulse (fast launch, skewed long settle)
-                double st = Math.max(0.03, s);
-                double z = (Math.log(st) - logMu) / logSigma;
-                env = (float) (Math.exp(-0.5 * z * z) / st);
-            } else if (curveFamily == 1) {
-                // 5th-order Minimum-Jerk derivative 30*s^2*(1-s)^2
-                float rem = 1f - s;
-                env = 30f * s * s * rem * rem;
-            } else {
-                // Asymmetric variable-skew beta bell
-                env = (s < peakT)
-                        ? (float) Math.pow(Math.max(0.02f, s / peakT), riseExp)
-                        : (float) Math.pow(Math.max(0.02f, (1f - s) / Math.max(0.06f, 1f - peakT)), fallExp);
-            }
-            // Colored AR(1) multiplicative motor noise (less white-noise signature than i.i.d. uniform)
-            arNoise = arNoise * 0.45f + (float) (RNG.nextGaussian() * 0.18);
-            float v = Math.max(0.03f, env * Mth.clamp(1.0f + arNoise, 0.52f, 1.55f));
-            if (i == pauseIdx) {
-                v *= 0.22f + RNG.nextFloat() * 0.30f; // subtle mid-drag hesitation
-            }
-            rawVel[i] = v;
-            sum += v;
-        }
-        // Cap single-tick velocity spikes so narrow curves stay silky smooth
-        float velCap = (sum / Math.max(1, n)) * 2.4f;
-        sum = 0f;
-        for (int i = 1; i <= n; i++) {
-            if (rawVel[i] > velCap) rawVel[i] = velCap;
-            sum += rawVel[i];
-        }
-
-        if (swingMode == 3 && n >= 10) {
-            // Two-stroke mousepad lift: stroke 1 (52-72%), 2-4 tick lift plateau, stroke 2 finishes cleanly
-            int liftLen = 2 + RNG.nextInt(3);
-            int stroke1End = Math.max(4, Math.min(n - liftLen - 3, Math.round(n * (0.42f + RNG.nextFloat() * 0.16f))));
-            int liftEnd = stroke1End + liftLen;
-            float stroke1Frac = 0.52f + RNG.nextFloat() * 0.20f;
-            float s1Sum = 0f;
-            for (int i = 1; i <= stroke1End; i++) {
-                float u = (i - 0.5f) / stroke1End;
-                rawVel[i] = Math.max(0.04f, (float) (Math.pow(u, 0.75) * Math.pow(1f - u, 1.35)) * (0.75f + RNG.nextFloat() * 0.50f));
-                s1Sum += rawVel[i];
-            }
-            float s2Sum = 0f;
-            int stroke2Len = n - liftEnd;
-            for (int i = liftEnd + 1; i <= n; i++) {
-                float u = (i - liftEnd - 0.5f) / Math.max(1, stroke2Len);
-                rawVel[i] = Math.max(0.04f, (float) (Math.pow(u, 0.80) * Math.pow(1f - u, 1.45)) * (0.75f + RNG.nextFloat() * 0.50f));
-                s2Sum += rawVel[i];
-            }
-            float acc = 0f;
-            for (int i = 1; i <= n; i++) {
-                if (i <= stroke1End) {
-                    acc += (rawVel[i] / Math.max(1e-4f, s1Sum)) * stroke1Frac;
-                } else if (i > liftEnd) {
-                    acc += (rawVel[i] / Math.max(1e-4f, s2Sum)) * (1f - stroke1Frac);
-                }
-                posCurve[i] = Math.min(1f, acc);
-            }
-        } else if (swingMode == 1 && n >= 6) {
-            // Undershoot + mini wrist-correction: primary swing stops at 0.89..0.95 around split, then finishes
-            int split = Math.max(3, Math.min(n - 2, Math.round(n * (0.64f + RNG.nextFloat() * 0.14f))));
-            float primaryTarget = 0.89f + RNG.nextFloat() * 0.06f;
-            float primarySum = 0f;
-            for (int i = 1; i <= split; i++) primarySum += rawVel[i];
-            float tailSum = 0f;
-            for (int i = split + 1; i <= n; i++) tailSum += rawVel[i];
-            float acc = 0f;
-            for (int i = 1; i <= n; i++) {
-                if (i <= split) {
-                    acc += (rawVel[i] / Math.max(1e-4f, primarySum)) * primaryTarget;
-                } else {
-                    acc += (rawVel[i] / Math.max(1e-4f, tailSum)) * (1f - primaryTarget);
-                }
-                posCurve[i] = Math.min(1f, acc);
-            }
-        } else {
-            float acc = 0f;
-            for (int i = 1; i <= n; i++) {
-                acc += rawVel[i] / Math.max(1e-4f, sum);
-                posCurve[i] = Math.min(1f, acc);
-            }
-        }
-        posCurve[n] = 1f;
-
-        // Asymmetric lateral wrist bow with subtle jitter (vanishes cleanly at endpoints)
-        float bowA = 0.75f + RNG.nextFloat() * 0.75f;
-        float bowB = 1.05f + RNG.nextFloat() * 1.15f;
-        float bowPeak = 0f;
-        float[] tmpBow = new float[n + 1];
-        float jitterWalk = 0f;
-        for (int i = 1; i < n; i++) {
-            float s = (float) i / n;
-            jitterWalk = jitterWalk * 0.55f + (RNG.nextFloat() * 2f - 1f) * 0.22f;
-            float base = (float) (Math.pow(s, bowA) * Math.pow(1f - s, bowB));
-            float val = Math.max(0f, base * (1f + jitterWalk));
-            tmpBow[i] = val;
-            if (val > bowPeak) bowPeak = val;
-        }
-        for (int i = 1; i < n; i++) {
-            lateralWave[i] = bowPeak > 1e-4f ? (tmpBow[i] / bowPeak) : 0f;
-        }
-        lateralWave[n] = 0f;
     }
 }

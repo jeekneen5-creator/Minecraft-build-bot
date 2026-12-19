@@ -3026,11 +3026,10 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         SleekConfig cfg = SleekConfig.get();
         SleekConfig.VanillaParityConfig vp = cfg.vanillaParity;
         double speedScale = 0.85 + (1.0 - cfg.buildSpeed) * 0.55;
-        double pace = HumanRhythmEngine.getPaceMultiplier();
 
         if (!isPlacement) {
             HumanRhythmEngine.recordAction(false);
-            return HumanRhythmEngine.exGaussianTicks(3.6 * pace, 0.85, 1.3, 2, 10);
+            return HumanRhythmEngine.exGaussianTicks(3.6, 0.85, 1.3, 2, 10);
         }
 
         HumanRhythmEngine.recordAction(true);
@@ -3044,12 +3043,12 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
             int minT = Math.max(2, vp.minScaffoldClickDelayTicks);
             int maxT = Math.max(minT, vp.maxScaffoldClickDelayTicks);
             double span = Math.max(1.0, maxT - minT);
-            double mu = (minT + span * 0.38 + heightCaution) * speedScale * pace;
+            double mu = (minT + span * 0.38 + heightCaution) * speedScale;
             double sigma = Math.max(0.75, span * 0.22);
             double tau = Math.max(1.1, span * 0.36);
             baseTicks = HumanRhythmEngine.exGaussianTicks(mu, sigma, tau, minT, maxT + 6);
         } else {
-            double mu = (3.4 + (1.0 - cfg.buildSpeed) * 3.8 + heightCaution) * pace;
+            double mu = 3.4 + (1.0 - cfg.buildSpeed) * 3.8 + heightCaution;
             baseTicks = HumanRhythmEngine.exGaussianTicks(mu, 0.95, 1.5, 3, 14);
         }
 

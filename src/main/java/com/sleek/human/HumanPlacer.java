@@ -663,6 +663,24 @@ public final class HumanPlacer {
         return lastPauseReason;
     }
 
+    public static void clearLastPauseReason() {
+        lastPauseReason = "";
+    }
+
+    public static void recordPauseReason(String message) {
+        String clean = message == null ? "" : message.replaceAll("§.", "").trim();
+        String shortReason = clean
+                .replaceFirst("^\\[Sleek\\]\\s*", "")
+                .replaceFirst("(?i)^(?:Builder\\s+|Digger\\s+|Emergency\\s+)?Paused\\s*(?:[—\\-:]\\s*)?", "")
+                .replaceAll("^\\(|\\)$", "")
+                .replaceFirst("!$", "")
+                .trim();
+        lastPauseReason = shortReason;
+        if (!clean.isEmpty()) {
+            SleekClient.LOGGER.info("{}", clean);
+        }
+    }
+
     public static BlockPos getCurrentTargetPos() {
         return activeAction != null ? activeAction.targetPos() : null;
     }
@@ -3559,12 +3577,11 @@ public final class HumanPlacer {
         if (--blocksUntilFocusShift <= 0) {
             blocksUntilFocusShift = HumanLookController.exponentialTicks(55.0, 22, 120);
             preferredVantageDist = 1.85 + RNG.nextDouble() * 1.40;
-            float fatigueFactor = 1.0f + Math.min(0.22f, (float) sessionBuildTicks / 54000.0f);
-            focusPaceMult = (0.86f + RNG.nextFloat() * 0.48f) * fatigueFactor;
+            // Focus-shift pace fluctuation only; session fatigue & 1/f pace are applied once inside exGaussianTicks
+            focusPaceMult = HumanRhythmEngine.softBoundFloat((float) Math.exp(RNG.nextGaussian() * 0.13), 0.78f, 1.38f);
         }
 
-        double rhythmPace = HumanRhythmEngine.getPaceMultiplier();
-        double baseMu = (1.9 + (1.0 - cfg.buildSpeed) * 5.6) * focusPaceMult * rhythmPace;
+        double baseMu = (1.9 + (1.0 - cfg.buildSpeed) * 5.6) * focusPaceMult;
         if (consecutiveBurst >= 2) baseMu *= 0.74;
         else if (!inFlow) baseMu *= 1.24;
         double sigma = Math.max(0.65, baseMu * 0.20);
@@ -5428,17 +5445,7 @@ public final class HumanPlacer {
 
     private static void pauseWithNotice(Minecraft mc, String message) {
         SleekClient.setPaused(true);
-        String clean = message == null ? "" : message.replaceAll("§.", "").trim();
-        String shortReason = clean
-                .replaceFirst("^\\[Sleek\\]\\s*", "")
-                .replaceFirst("(?i)^(?:Builder\\s+|Emergency\\s+)?Paused\\s*(?:[—\\-:]\\s*)?", "")
-                .replaceAll("^\\(|\\)$", "")
-                .replaceFirst("!$", "")
-                .trim();
-        lastPauseReason = shortReason;
-        if (!clean.isEmpty()) {
-            SleekClient.LOGGER.info("{}", clean);
-        }
+        recordPauseReason(message);
         clearActiveAim(mc);
         HumanNavigator.stop(mc);
         ScaffoldController.pause(mc);

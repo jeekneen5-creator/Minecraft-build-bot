@@ -2166,7 +2166,7 @@ public final class SurvivalSupplyManager {
     }
 
     private static int humanUiDelayTicks(int fastMin, int fastMax, float pauseChance, int pauseMin, int pauseMax) {
-        float speedScale = (1.22f - SleekConfig.get().buildSpeed * 0.48f) * HumanRhythmEngine.getPaceMultiplier();
+        float speedScale = 1.22f - SleekConfig.get().buildSpeed * 0.48f;
         float r = RNG.nextFloat();
         if (r < pauseChance * 0.25f) {
             return HumanRhythmEngine.exGaussianTicks((pauseMax + 2) * speedScale, 2.2, 3.8, pauseMin, pauseMax + 14);

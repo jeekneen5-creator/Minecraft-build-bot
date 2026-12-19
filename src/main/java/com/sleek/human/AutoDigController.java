@@ -134,6 +134,7 @@ public final class AutoDigController {
     public static void start(boolean buildAfterwards) {
         if (!BlueprintManager.hasPlacement()) return;
         HumanPlacer.stop();
+        HumanPlacer.clearLastPauseReason();
         SleekClient.setPaused(false);
         running = true;
         chainToBuild = buildAfterwards;
@@ -196,6 +197,7 @@ public final class AutoDigController {
 
     private static void pauseDigWithNotice(Minecraft mc, String message) {
         SleekClient.setPaused(true);
+        HumanPlacer.recordPauseReason(message);
         HumanPlacer.releaseAttackKey(mc);
         HumanNavigator.stop(mc);
         HumanLookController.clear();
@@ -246,7 +248,10 @@ public final class AutoDigController {
             lastKnownHealth = player.getHealth();
             return;
         }
-        wasPausedLastTick = false;
+        if (wasPausedLastTick) {
+            wasPausedLastTick = false;
+            HumanPlacer.clearLastPauseReason();
+        }
 
         // Main-account health / damage guard
         float hp = player.getHealth();
@@ -280,12 +285,14 @@ public final class AutoDigController {
 
         // Staff / server safety guards (server teleports, titles/prompts, unexpected face blocks, nearby players)
         if (cfg.pauseOnTeleport) {
+            StaffSafetyGuard.evaluatePendingTeleportSync(player);
             String serverTp = StaffSafetyGuard.consumeTeleportAlert();
             if (serverTp != null) {
                 pauseDigWithNotice(mc, serverTp.replace("[Sleek] Paused", "[Sleek] Digger paused"));
                 return;
             }
         } else {
+            StaffSafetyGuard.evaluatePendingTeleportSync(player);
             StaffSafetyGuard.consumeTeleportAlert();
         }
 
@@ -770,7 +777,7 @@ public final class AutoDigController {
         else consecutiveBurst = 0;
         HumanRhythmEngine.recordAction(inFlow);
 
-        double baseMu = (1.6 + (1.0 - cfg.buildSpeed) * 4.4) * HumanRhythmEngine.getPaceMultiplier();
+        double baseMu = 1.6 + (1.0 - cfg.buildSpeed) * 4.4;
         if (consecutiveBurst >= 3) baseMu *= 0.78;
         int delay = HumanRhythmEngine.exGaussianTicks(baseMu, Math.max(0.55, baseMu * 0.22), Math.max(0.85, baseMu * 0.34), 1, 18);
 
@@ -1062,13 +1069,13 @@ public final class AutoDigController {
 
             double biasOx = (face == Direction.EAST) ? box.maxX
                     : (face == Direction.WEST) ? box.minX
-                    : Mth.clamp(cx + HumanRhythmEngine.approachBiasedOffset(appX, 0.28), box.minX + 0.08, box.maxX - 0.08);
+                    : HumanRhythmEngine.softBound(cx + HumanRhythmEngine.approachBiasedOffset(appX, Math.min(0.28, spanX)), box.minX + 0.08, box.maxX - 0.08);
             double biasOy = (face == Direction.UP) ? box.maxY
                     : (face == Direction.DOWN) ? box.minY
-                    : Mth.clamp(cy + HumanRhythmEngine.approachBiasedOffset(appY, 0.28), box.minY + 0.08, box.maxY - 0.08);
+                    : HumanRhythmEngine.softBound(cy + HumanRhythmEngine.approachBiasedOffset(appY, Math.min(0.28, spanY)), box.minY + 0.08, box.maxY - 0.08);
             double biasOz = (face == Direction.SOUTH) ? box.maxZ
                     : (face == Direction.NORTH) ? box.minZ
-                    : Mth.clamp(cz + HumanRhythmEngine.approachBiasedOffset(appZ, 0.28), box.minZ + 0.08, box.maxZ - 0.08);
+                    : HumanRhythmEngine.softBound(cz + HumanRhythmEngine.approachBiasedOffset(appZ, Math.min(0.28, spanZ)), box.minZ + 0.08, box.maxZ - 0.08);
 
             // Probe natural approach-biased point first, then center & 4 inset corners if partially occluded
             double[][] probes = {
