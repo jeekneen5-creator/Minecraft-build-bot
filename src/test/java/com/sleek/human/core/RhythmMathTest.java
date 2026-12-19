@@ -111,19 +111,30 @@ class RhythmMathTest {
         RhythmMath rm = new RhythmMath(new Random(99L));
         double halfSpan = 0.28;
         double posSum = 0.0;
+        double zeroSum = 0.0;
         double negSum = 0.0;
         int n = 2000;
         for (int i = 0; i < n; i++) {
             double p = rm.approachBiasedOffset(+2.0, halfSpan);
+            double z = rm.approachBiasedOffset(0.0, halfSpan);
             double q = rm.approachBiasedOffset(-2.0, halfSpan);
             assertTrue(p > -halfSpan && p < halfSpan);
+            assertTrue(z > -halfSpan && z < halfSpan);
             assertTrue(q > -halfSpan && q < halfSpan);
             posSum += p;
+            zeroSum += z;
             negSum += q;
         }
-        assertTrue(posSum / n > 0.0, "Positive approach delta should bias mean offset positive");
-        assertTrue(negSum / n < -0.05, "Negative approach delta should bias mean offset negative");
-        assertTrue(posSum / n > negSum / n + 0.07, "Entry bias separation should be strongly positive");
+        double posMean = posSum / n;
+        double zeroMean = zeroSum / n;
+        double negMean = negSum / n;
+        // Compare against zero-approach baseline because session noise center (IDX_FACE_NOISE_CENTER_B) sits near -0.060b
+        assertTrue(posMean > zeroMean + 0.03,
+                "Positive approach delta should shift mean above baseline: pos=" + posMean + ", zero=" + zeroMean);
+        assertTrue(negMean < zeroMean - 0.03,
+                "Negative approach delta should shift mean below baseline: neg=" + negMean + ", zero=" + zeroMean);
+        assertTrue(posMean - negMean > 0.07,
+                "Entry bias separation should be strongly positive: sep=" + (posMean - negMean));
         assertEquals(0.0, rm.approachBiasedOffset(1.0, 0.0), 1e-9);
     }
 }
