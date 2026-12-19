@@ -1295,6 +1295,7 @@ public final class HumanPlacer {
                                     activeAction.targetPos().toShortString());
                         }
                     }
+                    BlockPos brokenPos = activeAction.targetPos();
                     clearActiveAim(mc);
                     lastProgressTick = localTick;
                     lastBlacklistClearTick = localTick - 140;
@@ -1302,7 +1303,7 @@ public final class HumanPlacer {
                     ScaffoldController.notifyBlueprintProgress();
                     SurvivalSupplyManager.notifyBuildProgress();
                     invalidateReachableCache();
-                    BlueprintManager.recordBreakEcho(activeAction.targetPos(), currentWorld);
+                    BlueprintManager.recordBreakEcho(brokenPos, currentWorld);
                     BlueprintManager.markStatsDirty();
                     cooldownTicks = 4 + RNG.nextInt(4);
                     return;
