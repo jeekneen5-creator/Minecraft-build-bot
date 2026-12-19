@@ -1838,7 +1838,8 @@ public final class HumanPlacer {
                         BlueprintManager.markStatsDirty();
 
                         if (cfg.microMistakes && !onScaffold && accidentalMisplacePos == null
-                                && localTick >= nextAllowedMistakeTick && RNG.nextFloat() < 0.018f
+                                && localTick >= nextAllowedMistakeTick
+                                && RNG.nextFloat() < HumanRhythmEngine.getMisplaceMistakeProb()
                                 && tryQueueSafeMicroMistake(player, level, placedAt, placedState, placedItem)) {
                             strafeRowDir = null;
                             strafeRowStreak = 0;
@@ -3737,16 +3738,17 @@ public final class HumanPlacer {
         boolean onScaffoldNow = mc != null && mc.level != null && mc.player != null
                 && isStandingOnScaffolding(mc.level, mc.player);
         boolean intentionalBreak = false;
+        float pauseScale = HumanRhythmEngine.getPauseScale();
         if (!onScaffoldNow && localTick >= nextLongAfkTick) {
-            nextLongAfkTick = localTick + HumanLookController.exponentialTicks(15000.0, 6000, 32000);
-            nextMedPauseTick = localTick + HumanLookController.exponentialTicks(3800.0, 1400, 9600);
-            nextShortPauseTick = localTick + HumanLookController.exponentialTicks(950.0, 360, 2400);
+            nextLongAfkTick = localTick + HumanLookController.exponentialTicks(15000.0 / pauseScale, 6000, 32000);
+            nextMedPauseTick = localTick + HumanLookController.exponentialTicks(3800.0 / pauseScale, 1400, 9600);
+            nextShortPauseTick = localTick + HumanLookController.exponentialTicks(950.0 / pauseScale, 360, 2400);
             sessionBuildTicks = 0;
             consecutiveBurst = 0;
             boolean multiMinAfk = RNG.nextFloat() < 0.35f;
             int afkTicks = multiMinAfk
-                    ? HumanLookController.logNormalTicks(3400.0, 0.35, 1800, 5600)
-                    : HumanLookController.logNormalTicks(1450.0, 0.38, 700, 3000);
+                    ? HumanLookController.logNormalTicks(3400.0 * pauseScale, 0.35, 1800, 5600)
+                    : HumanLookController.logNormalTicks(1450.0 * pauseScale, 0.38, 700, 3000);
             if (multiMinAfk) HumanRhythmEngine.resetSessionFatigue();
             else HumanRhythmEngine.recordRestTicks(afkTicks);
             delay += afkTicks;
@@ -3756,10 +3758,10 @@ public final class HumanPlacer {
             statusText = multiMinAfk ? "AFK BREAK" : "INSPECTING";
             if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
         } else if (!onScaffoldNow && localTick >= nextMedPauseTick) {
-            nextMedPauseTick = localTick + HumanLookController.exponentialTicks(3800.0, 1400, 9600);
-            nextShortPauseTick = localTick + HumanLookController.exponentialTicks(950.0, 360, 2400);
+            nextMedPauseTick = localTick + HumanLookController.exponentialTicks(3800.0 / pauseScale, 1400, 9600);
+            nextShortPauseTick = localTick + HumanLookController.exponentialTicks(950.0 / pauseScale, 360, 2400);
             consecutiveBurst = 0;
-            int medPause = HumanLookController.logNormalTicks(210.0, 0.42, 95, 480);
+            int medPause = HumanLookController.logNormalTicks(210.0 * pauseScale, 0.42, 95, 480);
             HumanRhythmEngine.recordRestTicks(medPause);
             delay += medPause;
             intentionalBreak = true;
@@ -3777,23 +3779,23 @@ public final class HumanPlacer {
                 HumanLookController.aimAt(lookPt);
             }
         } else if (localTick >= nextShortPauseTick) {
-            nextShortPauseTick = localTick + HumanLookController.exponentialTicks(950.0, 360, 2400);
+            nextShortPauseTick = localTick + HumanLookController.exponentialTicks(950.0 / pauseScale, 360, 2400);
             consecutiveBurst = 0;
-            int shortPause = HumanLookController.logNormalTicks(55.0, 0.42, 24, 130);
+            int shortPause = HumanLookController.logNormalTicks(55.0 * pauseScale, 0.42, 24, 130);
             HumanRhythmEngine.recordRestTicks(shortPause);
             delay += shortPause;
             intentionalBreak = true;
             statusText = "INSPECTING";
             if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
         } else if (--blocksUntilMicroBreak <= 0) {
-            blocksUntilMicroBreak = HumanLookController.exponentialTicks(12.0, 5, 28);
+            blocksUntilMicroBreak = HumanLookController.exponentialTicks(12.0 / pauseScale, 5, 28);
             consecutiveBurst = 0;
-            int microBreak = HumanRhythmEngine.exGaussianTicks(7.5, 2.2, 3.8, 4, 22);
+            int microBreak = HumanRhythmEngine.exGaussianTicks(7.5 * pauseScale, 2.2, 3.8, 4, 22);
             HumanRhythmEngine.recordRestTicks(microBreak);
             delay += microBreak;
             intentionalBreak = true;
-        } else if (RNG.nextFloat() < cfg.pauseChance * 0.045f) {
-            int glancePause = HumanRhythmEngine.exGaussianTicks(16.0, 4.5, 8.5, 9, 46);
+        } else if (RNG.nextFloat() < cfg.pauseChance * 0.045f * pauseScale) {
+            int glancePause = HumanRhythmEngine.exGaussianTicks(16.0 * pauseScale, 4.5, 8.5, 9, 46);
             HumanRhythmEngine.recordRestTicks(glancePause);
             delay += glancePause;
             intentionalBreak = true;

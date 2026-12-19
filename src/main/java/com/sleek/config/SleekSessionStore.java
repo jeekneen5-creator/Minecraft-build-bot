@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.sleek.SleekClient;
 import com.sleek.blueprint.BlueprintManager;
+import com.sleek.human.HumanRhythmEngine;
 import com.sleek.survival.SurvivalSupplyManager;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
@@ -55,6 +56,7 @@ public final class SleekSessionStore {
         public Integer originZ = null;
         public String rotation = "NONE";
         public boolean hiddenByUser = false;
+        public Long personaSeed = null;
         public Map<String, List<int[]>> taggedChestsByDim = new HashMap<>();
         public Map<String, List<int[]>> taggedWaterByDim = new HashMap<>();
         public Map<String, Map<String, Map<String, Integer>>> chestMemoryByDim = new HashMap<>();
@@ -228,8 +230,21 @@ public final class SleekSessionStore {
      * walking or building.
      */
     public static void onWorldJoined(Minecraft mc) {
-        WorldSession s = getSavedSession(mc);
-        if (s == null || mc == null || mc.level == null) return;
+        if (mc == null || mc.level == null) return;
+        String key = getWorldKey(mc);
+        WorldSession s = key != null ? root.worlds.get(key) : null;
+        if (SleekConfig.get().persistPersonaPerServer && key != null) {
+            if (s == null) {
+                s = new WorldSession();
+                root.worlds.put(key, s);
+            }
+            if (s.personaSeed == null) {
+                s.personaSeed = new java.security.SecureRandom().nextLong();
+                writeDisk();
+            }
+            HumanRhythmEngine.applyPersonaSeed(s.personaSeed);
+        }
+        if (s == null) return;
 
         suppressSave = true;
         try {

@@ -541,7 +541,7 @@ public final class EnderPearlEscapeController {
         if (res.consumesAction()) {
             mc.options.keyShift.setDown(false);
             HumanRhythmEngine.recordAction(false);
-            StaffSafetyGuard.allowExpectedPearlTeleport(5000L);
+            StaffSafetyGuard.allowExpectedPearlTeleport(5000L, launchPosition);
             expectedPearlEffectUntilMs = System.currentTimeMillis() + 5000L;
             pearlSelfDamageConsumed = false;
             nextAllowedEscapeTick = localTick + HumanRhythmEngine.exponentialTicks(220.0, 160, 340);

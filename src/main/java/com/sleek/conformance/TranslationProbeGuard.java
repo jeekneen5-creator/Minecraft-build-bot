@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.sleek.SleekClient;
 import com.sleek.config.SleekConfig;
+import com.sleek.conformance.core.ProbeFilterMath;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
 import net.minecraft.client.Minecraft;
@@ -15,7 +16,6 @@ import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -34,40 +34,6 @@ public final class TranslationProbeGuard {
     private static volatile Set<String> cachedModIds = null;
     private static volatile Set<String> cachedVanillaKeys = null;
     private static volatile boolean vanillaKeysLoadAttempted = false;
-
-    private static final String[] KNOWN_MOD_PREFIXES = {
-            "fabric.", "fabric-", "modmenu.", "sodium.", "iris.", "lithium.", "ferritecore.",
-            "entityculling.", "immediatelyfast.", "cloth-config", "text.autoconfig.",
-            "text.cloth-config.", "key.fabric", "key.modmenu", "key.iris", "key.sodium",
-            "key.category.fabric", "key.category.modmenu", "key.category.iris", "key.category.sodium",
-            "category.fabric", "category.modmenu", "category.iris", "category.sodium",
-            "options.iris.", "options.sodium.", "gui.modmenu."
-    };
-
-    private static final String[] VANILLA_KEY_PREFIXES = {
-            "advancements.", "attribute.", "biome.minecraft.", "block.minecraft.", "book.",
-            "build.", "chat.", "color.", "commands.", "compliance.", "connect.", "container.",
-            "controls.", "createWorld.", "death.", "debug.", "demo.", "dialog.", "difficulty.",
-            "disconnect.", "effect.minecraft.", "enchantment.minecraft.", "entity.minecraft.",
-            "filled_map.", "flat_world_preset.", "gameMode.", "gamerule.", "generator.", "gui.",
-            "instrument.", "inventory.", "item.minecraft.", "itemGroup.", "jigsaw_block.",
-            "jukebox_song.", "lanServer.", "language.", "mco.", "menu.", "merchant.", "mount.",
-            "multiplayer.", "narrator.", "options.", "pack.", "painting.", "parsing.", "potion.",
-            "realms.", "recipe.", "record.", "resourcePack.", "screenshot.", "selectServer.",
-            "selectWorld.", "sign.", "sleep.", "soundCategory.", "spectatorMenu.", "stat.",
-            "structure_block.", "subtitles.", "telemetry.", "test_block.", "tile.", "title.",
-            "translation.", "trim_material.", "trim_pattern.", "upgrade.", "worldgen.",
-            "addServer.", "argument.", "biome.", "block.", "effect.", "enchantment.", "entity.",
-            "item.", "key.attack", "key.back", "key.chat", "key.command", "key.drop", "key.forward",
-            "key.fullscreen", "key.hotbar.", "key.inventory", "key.jump", "key.left",
-            "key.loadToolbarActivator", "key.mouse.", "key.pickItem", "key.playerlist",
-            "key.quickActions", "key.right", "key.saveToolbarActivator", "key.screenshot",
-            "key.smoothCamera", "key.sneak", "key.socialInteractions", "key.spectatorHotbar",
-            "key.spectatorOutlines", "key.sprint", "key.swapOffhand", "key.togglePerspective",
-            "key.use", "key.advancements", "key.categories.gameplay", "key.categories.inventory",
-            "key.categories.creative", "key.categories.movement", "key.categories.misc",
-            "key.categories.multiplayer", "key.categories.ui", "key.keyboard.", "key.category.minecraft."
-    };
 
     private TranslationProbeGuard() {}
 
@@ -112,75 +78,17 @@ public final class TranslationProbeGuard {
         if (key == null || key.isEmpty() || !isScopeActive()) return false;
         SleekConfig.VanillaParityConfig vp = SleekConfig.get().vanillaParity;
         if (!vp.suppressModTranslationsInProbes) return false;
-
-        // Always suppress Sleek's own prefixes and user-configured prefixes
-        if (key.startsWith("key.sleek.") || key.startsWith("sleek.") || key.startsWith("key.category.sleek.")) {
-            return true;
-        }
-        List<String> prefixes = vp.suppressedTranslationPrefixes;
-        if (prefixes != null) {
-            for (int i = 0, n = prefixes.size(); i < n; i++) {
-                String p = prefixes.get(i);
-                if (p != null && !p.isEmpty() && key.startsWith(p)) {
-                    return true;
-                }
-            }
-        }
-
-        // When claiming "vanilla" brand, suppress ALL non-vanilla Fabric/mod keys so probes cannot prove brand spoofing
-        if (vp.spoofVanillaBrand && vp.suppressAllNonVanillaTranslationsInProbes) {
-            return isNonVanillaModKey(key);
-        }
-        return false;
-    }
-
-    private static boolean isNonVanillaModKey(String key) {
-        String lower = key.toLowerCase(Locale.ROOT);
-        for (String prefix : KNOWN_MOD_PREFIXES) {
-            if (lower.startsWith(prefix)) return true;
-        }
-
-        // Check dynamically against every loaded non-vanilla Fabric mod ID
-        Set<String> modIds = getLoadedNonVanillaModIds();
-        for (String modId : modIds) {
-            if (lower.startsWith(modId + ".")
-                    || lower.startsWith("key." + modId + ".")
-                    || lower.startsWith("key.category." + modId + ".")
-                    || lower.startsWith("category." + modId + ".")
-                    || lower.startsWith("block." + modId + ".")
-                    || lower.startsWith("item." + modId + ".")
-                    || lower.startsWith("entity." + modId + ".")
-                    || lower.startsWith("biome." + modId + ".")
-                    || lower.startsWith("effect." + modId + ".")
-                    || lower.startsWith("enchantment." + modId + ".")
-                    || lower.startsWith("screen." + modId + ".")
-                    || lower.startsWith("gui." + modId + ".")
-                    || lower.startsWith("options." + modId + ".")
-                    || lower.startsWith("text." + modId + ".")
-                    || lower.startsWith("config." + modId + ".")
-                    || lower.contains("." + modId + ".")) {
-                return true;
-            }
-        }
-
-        // Allow genuine vanilla keys present in the installed client's en_us.json (covers new MC 26.3+ keys)
-        Set<String> vanillaKeys = getVanillaTranslationKeys();
-        if (vanillaKeys != null && vanillaKeys.contains(key)) {
-            return false;
-        }
-
-        // Fall back to prefix matching (or suppress unknown keys when vanilla en_us.json could not be loaded)
-        for (String vpfx : VANILLA_KEY_PREFIXES) {
-            if (key.startsWith(vpfx)) {
-                // Double-check namespace for dotted vanilla prefixes like block.<modid>. or item.<modid>.
-                if (vpfx.equals("block.") || vpfx.equals("item.") || vpfx.equals("entity.")
-                        || vpfx.equals("biome.") || vpfx.equals("effect.") || vpfx.equals("enchantment.")) {
-                    return !key.startsWith(vpfx + "minecraft.");
-                }
-                return false;
-            }
-        }
-        return vanillaKeys == null;
+        boolean checkNonVanilla = vp.spoofVanillaBrand && vp.suppressAllNonVanillaTranslationsInProbes;
+        Set<String> modIds = checkNonVanilla ? getLoadedNonVanillaModIds() : null;
+        Set<String> vanillaKeys = checkNonVanilla ? getVanillaTranslationKeys() : null;
+        return ProbeFilterMath.shouldSuppressTranslationKey(
+                key,
+                true,
+                vp.spoofVanillaBrand,
+                vp.suppressAllNonVanillaTranslationsInProbes,
+                vp.suppressedTranslationPrefixes,
+                modIds,
+                vanillaKeys);
     }
 
     private static Set<String> getVanillaTranslationKeys() {

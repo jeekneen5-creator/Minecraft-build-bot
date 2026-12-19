@@ -118,6 +118,16 @@ public final class LookTrajectoryMath {
     }
 
     /**
+     * Returns true once normalized elapsed tick progress {@code [0, 1]} reaches {@code releasePhase}
+     * so single-count micro-adjustments emit smoothly inside the 50ms frame window at high refresh
+     * rates instead of clustering at {@code START_CLIENT_TICK}.
+     */
+    public static boolean isSingleCountReleaseReady(double tickProgress, double releasePhase) {
+        double clampedPhase = Math.max(0.05, Math.min(0.95, releasePhase));
+        return tickProgress >= clampedPhase;
+    }
+
+    /**
      * Computes clamped saccade progress in [0, 1] without tanh compression so the half-sine
      * wrist-bow envelope starts cleanly at 0.0 on tick 1 and reaches 0.0 at target arrival.
      */

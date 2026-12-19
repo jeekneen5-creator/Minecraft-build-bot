@@ -168,4 +168,19 @@ class LookTrajectoryMathTest {
                 "Positive orthoNudgeBias should skew +1 nudges higher: pos=" + posCountPositiveBias
                         + ", neg=" + posCountNegativeBias);
     }
+
+    @Test
+    void singleCountReleaseReadyClampsPhaseAndGatesProgress() {
+        assertFalse(LookTrajectoryMath.isSingleCountReleaseReady(0.20, 0.50));
+        assertTrue(LookTrajectoryMath.isSingleCountReleaseReady(0.50, 0.50));
+        assertTrue(LookTrajectoryMath.isSingleCountReleaseReady(0.85, 0.50));
+
+        // Phase below 0.05 clamps up to 0.05
+        assertFalse(LookTrajectoryMath.isSingleCountReleaseReady(0.04, 0.0));
+        assertTrue(LookTrajectoryMath.isSingleCountReleaseReady(0.05, 0.0));
+
+        // Phase above 0.95 clamps down to 0.95
+        assertFalse(LookTrajectoryMath.isSingleCountReleaseReady(0.94, 1.2));
+        assertTrue(LookTrajectoryMath.isSingleCountReleaseReady(0.95, 1.2));
+    }
 }

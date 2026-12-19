@@ -40,6 +40,14 @@ public final class HumanRhythmEngine {
         ENGINE.resetSessionPersonality();
     }
 
+    /**
+     * Applies a persistent per-server/main-account persona seed so handedness, wrist-bow sign,
+     * recoil direction, and baseline anchors remain consistent across reconnects.
+     */
+    public static synchronized void applyPersonaSeed(long personaSeed) {
+        ENGINE.resetSessionPersonality(personaSeed);
+    }
+
     // -------------------------------------------------------------------------
     // Core smooth math & statistical samplers (delegated to RhythmMath)
     // -------------------------------------------------------------------------
@@ -266,5 +274,21 @@ public final class HumanRhythmEngine {
 
     public static float getOrthoNudgeProb() {
         return ENGINE.getOrthoNudgeProb();
+    }
+
+    public static float getMisplaceMistakeProb() {
+        return ENGINE.getMisplaceMistakeProb();
+    }
+
+    public static float getHotbarSlipProb(boolean nearSlot) {
+        return ENGINE.getHotbarSlipProb(nearSlot);
+    }
+
+    public static float getScrollOvershootProb() {
+        return ENGINE.getScrollOvershootProb();
+    }
+
+    public static float getPauseScale() {
+        return ENGINE.getPauseScale();
     }
 }

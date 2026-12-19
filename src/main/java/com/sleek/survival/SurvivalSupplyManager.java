@@ -646,6 +646,10 @@ public final class SurvivalSupplyManager {
     }
 
     public static void stop(Minecraft mc) {
+        stop(mc, true);
+    }
+
+    public static void stop(Minecraft mc, boolean closeContainer) {
         boolean wasActive = (phase != Phase.IDLE);
         if (wasActive && mc != null && mc.options != null) {
             if (phase == Phase.EATING) {
@@ -654,7 +658,7 @@ public final class SurvivalSupplyManager {
             mc.options.keyJump.setDown(false);
             mc.options.keyShift.setDown(false);
         }
-        if (wasActive && mc != null && mc.player != null
+        if (closeContainer && wasActive && mc != null && mc.player != null
                 && (mc.player.containerMenu != mc.player.inventoryMenu || mc.gui.screen() instanceof InventoryScreen)) {
             mc.player.closeContainer();
         }
@@ -1184,6 +1188,13 @@ public final class SurvivalSupplyManager {
         }
 
         if (phase == Phase.IDLE) return;
+
+        if (GuiCursorMotion.wasUserTakenOver()
+                && SleekConfig.get().pauseOnManualInput
+                && (phase == Phase.SORTING_HOTBAR || phase == Phase.LOOT_CHEST || phase == Phase.CLOSE_CHEST)) {
+            yieldToManualCursorTakeover(mc);
+            return;
+        }
 
         // Guarantee ZERO movement keys while sorting hotbar!
         if (phase == Phase.SORTING_HOTBAR) {
@@ -2191,6 +2202,20 @@ public final class SurvivalSupplyManager {
     private static int lastUnavailableDelayedContainerId = -1;
     private static int lastUnavailableDelayedSlot = -1;
 
+    private static void yieldToManualCursorTakeover(Minecraft mc) {
+        lastMoveUsedGlide = false;
+        lastUnavailableDelayedContainerId = -1;
+        lastUnavailableDelayedSlot = -1;
+        stop(mc, false);
+        com.sleek.SleekClient.setPaused(true);
+        if (mc != null && mc.player != null && mc.gui != null && mc.gui.hud != null) {
+            mc.gui.hud.setOverlayMessage(
+                    Component.literal("§e[Sleek] Paused (manual mouse movement)"),
+                    false
+            );
+        }
+    }
+
     private static boolean ensureCursorHovered(Minecraft mc, AbstractContainerMenu menu, int targetSlot, float pauseChance) {
         if (!SleekConfig.get().guiCursorGlide) {
             lastMoveUsedGlide = false;
@@ -2198,8 +2223,26 @@ public final class SurvivalSupplyManager {
             lastUnavailableDelayedSlot = -1;
             return true;
         }
+        if (GuiCursorMotion.wasUserTakenOver()) {
+            lastMoveUsedGlide = false;
+            lastUnavailableDelayedContainerId = -1;
+            lastUnavailableDelayedSlot = -1;
+            if (SleekConfig.get().pauseOnManualInput) {
+                yieldToManualCursorTakeover(mc);
+            }
+            return false;
+        }
         int moveTicks = computeFittsMoveTicks(menu, targetSlot, pauseChance, false);
         GuiCursorMotion.HoverState state = GuiCursorMotion.ensureSlotHover(mc, menu, targetSlot, moveTicks);
+        if (GuiCursorMotion.wasUserTakenOver()) {
+            lastMoveUsedGlide = false;
+            lastUnavailableDelayedContainerId = -1;
+            lastUnavailableDelayedSlot = -1;
+            if (SleekConfig.get().pauseOnManualInput) {
+                yieldToManualCursorTakeover(mc);
+            }
+            return false;
+        }
         if (state == GuiCursorMotion.HoverState.GLIDE_STARTED) {
             lastMoveUsedGlide = true;
             lastUnavailableDelayedContainerId = -1;

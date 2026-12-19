@@ -74,6 +74,7 @@ public final class HumanLookController {
     private static double carryY = 0.0;
     private static long lastFrameNanos = 0L;
     private static long tickStartNanos = 0L;
+    private static double singleCountReleasePhase = 0.5;
     private static int idleGazeCooldown = 12;
     private static float idleYawTarget = 0f;
     private static float idlePitchTarget = 0f;
@@ -286,6 +287,7 @@ public final class HumanLookController {
         long now = System.nanoTime();
         if (pendingCountsX == 0L && pendingCountsY == 0L) {
             tickStartNanos = now;
+            singleCountReleasePhase = 0.14 + RNG.nextDouble() * 0.70;
         }
         pendingCountsX += countsX;
         pendingCountsY += countsY;
@@ -373,6 +375,7 @@ public final class HumanLookController {
         subTickRateNoise = 0f;
         lastFrameNanos = 0L;
         tickStartNanos = 0L;
+        singleCountReleasePhase = 0.5;
         deferredClickRecoilPending = false;
     }
 
@@ -758,12 +761,24 @@ public final class HumanLookController {
         double rateMod = (Math.abs(pendingCountsX) + Math.abs(pendingCountsY) >= 4)
                 ? (1.0 + subTickRateNoise)
                 : 1.0;
-        double stepFrac = Math.clamp((dtNanos / remainingNanos) * rateMod, 0.0, maxFrameStepFrac);
-        carryX += pendingCountsX * stepFrac;
-        carryY += pendingCountsY * stepFrac;
-
-        long stepX = clampTowardPending((long) carryX, pendingCountsX);
-        long stepY = clampTowardPending((long) carryY, pendingCountsY);
+        long stepX;
+        long stepY;
+        if (Math.abs(pendingCountsX) + Math.abs(pendingCountsY) == 1L) {
+            double tickProgress = Math.clamp(elapsedInTickNanos / TICK_NANOS, 0.0, 1.0);
+            if (!LookTrajectoryMath.isSingleCountReleaseReady(tickProgress, singleCountReleasePhase)) {
+                return;
+            }
+            carryX = 0.0;
+            carryY = 0.0;
+            stepX = pendingCountsX;
+            stepY = pendingCountsY;
+        } else {
+            double stepFrac = Math.clamp((dtNanos / remainingNanos) * rateMod, 0.0, maxFrameStepFrac);
+            carryX += pendingCountsX * stepFrac;
+            carryY += pendingCountsY * stepFrac;
+            stepX = clampTowardPending((long) carryX, pendingCountsX);
+            stepY = clampTowardPending((long) carryY, pendingCountsY);
+        }
 
         if (stepX != 0L || stepY != 0L) {
             carryX -= stepX;
@@ -963,6 +978,7 @@ public final class HumanLookController {
         long now = System.nanoTime();
         if (pendingCountsX == 0L && pendingCountsY == 0L) {
             tickStartNanos = now;
+            singleCountReleasePhase = 0.14 + RNG.nextDouble() * 0.70;
         }
         pendingCountsX += countsX;
         pendingCountsY += countsY;

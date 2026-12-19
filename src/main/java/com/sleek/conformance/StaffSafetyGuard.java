@@ -2,6 +2,7 @@ package com.sleek.conformance;
 
 import com.sleek.SleekClient;
 import com.sleek.config.SleekConfig;
+import com.sleek.conformance.core.SafetyGuardMath;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.AbstractClientPlayer;
@@ -16,13 +17,13 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.text.Normalizer;
+import java.lang.reflect.Modifier;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.regex.Pattern;
 
 /**
  * Monitors inbound server events that commonly signal moderator intervention, verification prompts,
@@ -33,7 +34,13 @@ import java.util.regex.Pattern;
  * - Unexpected solid blocks suddenly placed right in front of the player's eyes
  */
 public final class StaffSafetyGuard {
-    private record PendingSyncCheck(Vec3 prePos, float preYRot, float preXRot, long capturedAtMs) {}
+    private record PendingSyncCheck(
+            Vec3 prePos,
+            float preYRot,
+            float preXRot,
+            long capturedAtMs,
+            boolean pearlExpected,
+            Vec3 pearlOrigin) {}
 
     private static final AtomicReference<String> pendingTeleportNotice = new AtomicReference<>(null);
     private static final AtomicReference<String> pendingPromptNotice = new AtomicReference<>(null);
@@ -41,33 +48,9 @@ public final class StaffSafetyGuard {
     private static final AtomicReference<PendingSyncCheck> pendingSyncCheck = new AtomicReference<>(null);
     private static final ConcurrentHashMap<BlockPos, Long> ownRecentPlacedUntilMs = new ConcurrentHashMap<>();
     private static final Set<String> LOGGED_REFLECTION_MISSES = ConcurrentHashMap.newKeySet();
-    private static volatile String cachedMentionNameLower = null;
-    private static volatile Pattern cachedMentionPattern = null;
     private static volatile long lastWorldJoinOrSessionResetMs = 0L;
     private static volatile long expectedPearlTeleportUntilMs = 0L;
-
-    private static final String[] PROMPT_KEYWORDS = {
-            "captcha", "verify your", "verify you", "verify that", "/verify", "verification",
-            "afk check", "macro check", "bot check",
-            "are you there", "are you afk", "you are frozen", "you have been frozen",
-            "screenshare", "screen share", "staff check", "mod check", "type the code",
-            "enter the code", "solve the captcha", "respond within", "do not log out"
-    };
-
-    private static final String[] DM_OR_STAFF_MARKERS = {
-            "whispers to you", "-> you]", "-> me]", "[msg]", "[pm]", "[whisper]",
-            "[staff]", "[mod]", "[moderator]", "[admin]", "[helper]", "[sr.mod]", "[owner]"
-    };
-
-    private static final String[] BENIGN_BROADCAST_PATTERNS = {
-            "has made the advancement", "has completed the challenge", "has reached the goal",
-            "welcome back", "welcome to ", "joined the game", "left the game",
-            "was slain by", "was shot by", "was blown up by", "was killed by",
-            "fell from a high place", "hit the ground too hard", "drowned", "tried to swim in lava",
-            "burned to death", "went up in flames", "starved to death", "suffocated in a wall",
-            "discovered the floor was lava", "experienced kinetic energy", "froze to death",
-            "withered away", "fell out of the world", "voted for the server", "is now sleeping"
-    };
+    private static volatile Vec3 expectedPearlOrigin = null;
 
     private StaffSafetyGuard() {}
 
@@ -91,6 +74,7 @@ public final class StaffSafetyGuard {
         pendingObstructionNotice.set(null);
         pendingSyncCheck.set(null);
         expectedPearlTeleportUntilMs = 0L;
+        expectedPearlOrigin = null;
     }
 
     /**
@@ -104,7 +88,12 @@ public final class StaffSafetyGuard {
     }
 
     public static void allowExpectedPearlTeleport(long durationMs) {
+        allowExpectedPearlTeleport(durationMs, null);
+    }
+
+    public static void allowExpectedPearlTeleport(long durationMs, Vec3 originPos) {
         expectedPearlTeleportUntilMs = System.currentTimeMillis() + Math.max(0L, durationMs);
+        expectedPearlOrigin = originPos;
     }
 
     public static void recordOwnPlacedPos(BlockPos pos) {
@@ -141,13 +130,24 @@ public final class StaffSafetyGuard {
         double moved = player.position().distanceTo(chk.prePos());
         float dYaw = Math.abs(net.minecraft.util.Mth.wrapDegrees(player.getYRot() - chk.preYRot()));
         float dPitch = Math.abs(player.getXRot() - chk.preXRot());
-        if (moved >= 0.75 || dYaw >= 22.0f || dPitch >= 22.0f) {
-            pendingTeleportNotice.compareAndSet(null,
-                    String.format(Locale.US, "§e[Sleek] Paused — server teleport/sync (%.1fb)!", moved));
-        } else {
+        if (!SafetyGuardMath.shouldFlagTeleport(moved, dYaw, dPitch)) {
             com.sleek.SleekClient.debugLog("[Sleek] Ignored harmless server micro-resync ({}b, dYaw={})",
                     String.format(Locale.US, "%.2f", moved), String.format(Locale.US, "%.1f", dYaw));
+            return;
         }
+        if (chk.pearlExpected()) {
+            expectedPearlTeleportUntilMs = 0L;
+            expectedPearlOrigin = null;
+            boolean originOk = chk.pearlOrigin() == null
+                    || player.position().distanceTo(chk.pearlOrigin()) <= SafetyGuardMath.PEARL_MAX_MOVE_BLOCKS;
+            if (originOk && SafetyGuardMath.isPlausiblePearlTeleport(moved, dYaw, dPitch)) {
+                com.sleek.SleekClient.debugLog("[Sleek] Accepted expected ender pearl teleport ({}b)",
+                        String.format(Locale.US, "%.2f", moved));
+                return;
+            }
+        }
+        pendingTeleportNotice.compareAndSet(null,
+                String.format(Locale.US, "§e[Sleek] Paused — server teleport/sync (%.1fb)!", moved));
     }
 
     /**
@@ -167,17 +167,16 @@ public final class StaffSafetyGuard {
 
         // 1. Server-forced teleport / position sync (snapshots pre-packet pos/rot on client thread FIFO before vanilla applies it)
         if (cfg.pauseOnTeleport && simple.contains("PlayerPosition")) {
-            if (now <= expectedPearlTeleportUntilMs) {
-                expectedPearlTeleportUntilMs = 0L;
-                return;
-            }
+            final boolean pearlExpected = now <= expectedPearlTeleportUntilMs;
+            final Vec3 pearlOrigin = pearlExpected ? expectedPearlOrigin : null;
             Minecraft mc = Minecraft.getInstance();
             if (mc != null) {
                 mc.execute(() -> {
                     LocalPlayer p = mc.player;
                     if (p != null) {
                         pendingSyncCheck.compareAndSet(null,
-                                new PendingSyncCheck(p.position(), p.getYRot(), p.getXRot(), System.currentTimeMillis()));
+                                new PendingSyncCheck(p.position(), p.getYRot(), p.getXRot(),
+                                        System.currentTimeMillis(), pearlExpected, pearlOrigin));
                     }
                 });
             }
@@ -196,9 +195,11 @@ public final class StaffSafetyGuard {
         if (simple.contains("SetTitleText") || simple.contains("SetSubtitleText")) {
             String text = extractPacketText(packet);
             if (text != null && !text.isBlank()
-                    && (containsPromptKeyword(text) || containsDirectOrStaffMarker(text) || mentionsLocalPlayer(text))) {
+                    && (SafetyGuardMath.containsPromptKeyword(text)
+                    || SafetyGuardMath.containsDirectOrStaffMarker(text)
+                    || mentionsLocalPlayer(text))) {
                 pendingPromptNotice.compareAndSet(null,
-                        "§e[Sleek] Paused — server title alert: " + abbreviate(text, 44));
+                        "§e[Sleek] Paused — server title alert: " + SafetyGuardMath.abbreviate(text, 44));
             }
             return;
         }
@@ -206,9 +207,9 @@ public final class StaffSafetyGuard {
         // 4. Actionbar text (only pause on staff/captcha/AFK/freeze keywords so normal SMP HUDs don't false-trigger)
         if (simple.contains("SetActionBarText")) {
             String text = extractPacketText(packet);
-            if (text != null && containsPromptKeyword(text)) {
+            if (text != null && SafetyGuardMath.containsPromptKeyword(text)) {
                 pendingPromptNotice.compareAndSet(null,
-                        "§e[Sleek] Paused — actionbar prompt: " + abbreviate(text, 44));
+                        "§e[Sleek] Paused — actionbar prompt: " + SafetyGuardMath.abbreviate(text, 44));
             }
             return;
         }
@@ -221,16 +222,18 @@ public final class StaffSafetyGuard {
             if (text.startsWith("[Sleek]")) return;
 
             if (isOverlay) {
-                if (containsPromptKeyword(text)) {
+                if (SafetyGuardMath.containsPromptKeyword(text)) {
                     pendingPromptNotice.compareAndSet(null,
-                            "§e[Sleek] Paused — overlay prompt: " + abbreviate(text, 44));
+                            "§e[Sleek] Paused — overlay prompt: " + SafetyGuardMath.abbreviate(text, 44));
                 }
                 return;
             }
 
-            if (containsPromptKeyword(text) || containsDirectOrStaffMarker(text) || mentionsLocalPlayer(text)) {
+            if (SafetyGuardMath.containsPromptKeyword(text)
+                    || SafetyGuardMath.containsDirectOrStaffMarker(text)
+                    || mentionsLocalPlayer(text)) {
                 pendingPromptNotice.compareAndSet(null,
-                        "§e[Sleek] Paused — chat/staff prompt: " + abbreviate(text, 44));
+                        "§e[Sleek] Paused — chat/staff prompt: " + SafetyGuardMath.abbreviate(text, 44));
             }
         }
     }
@@ -314,51 +317,11 @@ public final class StaffSafetyGuard {
         return nearest;
     }
 
-    private static boolean containsPromptKeyword(String text) {
-        String lower = stripFormatting(text).toLowerCase(Locale.ROOT);
-        for (String kw : PROMPT_KEYWORDS) {
-            if (lower.contains(kw)) return true;
-        }
-        return false;
-    }
-
-    private static boolean containsDirectOrStaffMarker(String text) {
-        String lower = stripFormatting(text).toLowerCase(Locale.ROOT);
-        for (String m : DM_OR_STAFF_MARKERS) {
-            if (lower.contains(m)) return true;
-        }
-        return false;
-    }
-
-    private static boolean isBenignBroadcast(String lowerClean) {
-        for (String p : BENIGN_BROADCAST_PATTERNS) {
-            if (lowerClean.contains(p)) return true;
-        }
-        return false;
-    }
-
     private static boolean mentionsLocalPlayer(String text) {
         try {
             Minecraft mc = Minecraft.getInstance();
             if (mc == null || mc.player == null) return false;
-            String myName = mc.player.getName().getString();
-            if (myName == null || myName.length() < 3) return false;
-            String clean = stripFormatting(text).toLowerCase(Locale.ROOT);
-            String lowerName = myName.toLowerCase(Locale.ROOT);
-            // Avoid matching our own outgoing chat prefix "<MyName> ..."
-            if (clean.startsWith("<" + lowerName + ">") || clean.startsWith(lowerName + ":")) {
-                return false;
-            }
-            if (isBenignBroadcast(clean)) {
-                return false;
-            }
-            Pattern pattern = cachedMentionPattern;
-            if (pattern == null || !lowerName.equals(cachedMentionNameLower)) {
-                pattern = Pattern.compile("(?<![a-z0-9_])" + Pattern.quote(lowerName) + "(?![a-z0-9_])");
-                cachedMentionNameLower = lowerName;
-                cachedMentionPattern = pattern;
-            }
-            return pattern.matcher(clean).find();
+            return SafetyGuardMath.mentionsName(text, mc.player.getName().getString());
         } catch (Throwable ignored) {
             return false;
         }
@@ -415,6 +378,22 @@ public final class StaffSafetyGuard {
             logReflectionMissOnce("body-err:" + packet.getClass().getName(),
                     "Failed extracting body().content() on {}: {}", packet.getClass().getName(), t.getMessage());
         }
+        // Fallback: inspect declared Component fields directly if accessor names changed across MC versions
+        try {
+            for (Field field : packet.getClass().getDeclaredFields()) {
+                if (Modifier.isStatic(field.getModifiers())) continue;
+                if (!Component.class.isAssignableFrom(field.getType())) continue;
+                if (!field.trySetAccessible()) continue;
+                Object val = field.get(packet);
+                if (val instanceof Component comp) {
+                    String s = comp.getString();
+                    if (s != null && !s.isEmpty()) return s;
+                }
+            }
+        } catch (Throwable t) {
+            logReflectionMissOnce("field-err:" + packet.getClass().getName(),
+                    "Failed scanning Component fields on {}: {}", packet.getClass().getName(), t.getMessage());
+        }
         logReflectionMissOnce("text-miss:" + packet.getClass().getName(),
                 "Could not extract text from chat/title packet {}; verify MC accessor names.", packet.getClass().getName());
         return null;
@@ -424,16 +403,5 @@ public final class StaffSafetyGuard {
         if (LOGGED_REFLECTION_MISSES.add(key)) {
             SleekClient.LOGGER.warn("[StaffSafetyGuard] " + message, args);
         }
-    }
-
-    private static String stripFormatting(String s) {
-        if (s == null) return "";
-        String plain = s.replaceAll("§[0-9a-fk-orA-FK-OR]", "");
-        return Normalizer.normalize(plain, Normalizer.Form.NFKC).trim();
-    }
-
-    private static String abbreviate(String s, int maxLen) {
-        String clean = stripFormatting(s).replace('\n', ' ');
-        return clean.length() <= maxLen ? clean : (clean.substring(0, maxLen - 1) + "…");
     }
 }

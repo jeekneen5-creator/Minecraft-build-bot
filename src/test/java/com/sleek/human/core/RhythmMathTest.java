@@ -290,4 +290,68 @@ class RhythmMathTest {
         assertTrue(pos > 60 && neg > 60,
                 "Expected balanced positive/negative face noise centers across sessions, got pos=" + pos + ", neg=" + neg);
     }
+
+    @Test
+    void latentCoupledErrorAndPauseRatesRespectBoundsAndMonotonicity() {
+        float misplaceCalm = RhythmMath.computeMisplaceMistakeProb(-2.0, +2.0, 0.0);
+        float misplaceTired = RhythmMath.computeMisplaceMistakeProb(+2.0, -2.0, 0.25);
+        assertTrue(misplaceTired > misplaceCalm);
+        assertTrue(misplaceCalm >= 0.007f && misplaceTired <= 0.038f);
+
+        float slipNearCalm = RhythmMath.computeHotbarSlipProb(true, -2.0, +2.0, 0.0);
+        float slipFarCalm = RhythmMath.computeHotbarSlipProb(false, -2.0, +2.0, 0.0);
+        float slipNearTired = RhythmMath.computeHotbarSlipProb(true, +2.0, -2.0, 0.25);
+        assertTrue(slipNearCalm > slipFarCalm);
+        assertTrue(slipNearTired > slipNearCalm);
+        assertTrue(slipFarCalm >= 0.005f && slipNearTired <= 0.035f);
+
+        float scrollCalm = RhythmMath.computeScrollOvershootProb(-2.0, +2.0, 0.0);
+        float scrollTired = RhythmMath.computeScrollOvershootProb(+2.0, -2.0, 0.25);
+        assertTrue(scrollTired > scrollCalm);
+        assertTrue(scrollCalm >= 0.012f && scrollTired <= 0.068f);
+
+        float pauseEnergetic = RhythmMath.computePauseScale(+2.0, +1.5, 0.0);
+        float pauseFatigued = RhythmMath.computePauseScale(-2.0, -1.5, 0.25);
+        assertTrue(pauseFatigued > pauseEnergetic);
+        assertTrue(pauseEnergetic >= 0.72f && pauseFatigued <= 1.55f);
+    }
+
+    @Test
+    void seededPersonaResetIsDeterministicAcrossAllAnchors() {
+        RhythmMath a = new RhythmMath(new Random(111L));
+        RhythmMath b = new RhythmMath(new Random(999L));
+
+        a.resetSessionPersonality(424242L);
+        b.resetSessionPersonality(424242L);
+
+        assertEquals(a.getDominantDir(), b.getDominantDir(), 1e-6f);
+        for (int i = 0; i < RhythmMath.NUM_ANCHORS; i++) {
+            assertEquals(a.composeAnchor(i), b.composeAnchor(i), 1e-12,
+                    "Anchor " + i + " should match for identical persona seed");
+        }
+        assertEquals(a.getMisplaceMistakeProb(), b.getMisplaceMistakeProb(), 1e-7f);
+        assertEquals(a.getPauseScale(), b.getPauseScale(), 1e-7f);
+
+        b.resetSessionPersonality(424243L);
+        boolean anyDiff = false;
+        for (int i = 0; i < RhythmMath.NUM_ANCHORS; i++) {
+            if (Math.abs(a.composeAnchor(i) - b.composeAnchor(i)) > 1e-9) {
+                anyDiff = true;
+                break;
+            }
+        }
+        assertTrue(anyDiff, "Different persona seeds must produce distinct anchor profiles");
+    }
+
+    @Test
+    void shortRestTicksDriftLatentsSafelyWithinBounds() {
+        RhythmMath rm = new RhythmMath(new Random(31337L));
+        for (int i = 0; i < 60; i++) {
+            rm.recordRestTicks(15);
+            assertTrue(Float.isFinite(rm.getPauseScale()));
+            assertTrue(rm.getPauseScale() >= 0.72f && rm.getPauseScale() <= 1.55f);
+            assertTrue(Float.isFinite(rm.getMisplaceMistakeProb()));
+            assertTrue(rm.getMisplaceMistakeProb() >= 0.007f && rm.getMisplaceMistakeProb() <= 0.038f);
+        }
+    }
 }

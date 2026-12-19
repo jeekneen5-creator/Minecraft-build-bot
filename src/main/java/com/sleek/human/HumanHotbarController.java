@@ -77,8 +77,8 @@ public final class HumanHotbarController {
             int absDist = Math.abs(chosenDist);
 
             // Occasional harmless ±1 number-key slip followed by natural ex-Gaussian visual recovery
-            // (gated by SleekConfig.microMistakes and tuned to realistic ~1.3-1.8% experienced-builder frequency)
-            float slipChance = targetSlot <= 4 ? 0.018f : 0.013f;
+            // (gated by SleekConfig.microMistakes and modulated by arousal/steadiness/fatigue latents)
+            float slipChance = HumanRhythmEngine.getHotbarSlipProb(targetSlot <= 4);
             if (SleekConfig.get().microMistakes && RNG.nextFloat() < slipChance) {
                 int delta = RNG.nextBoolean() ? 1 : -1;
                 int adj = Math.clamp(targetSlot + delta, 0, 8);
@@ -164,7 +164,8 @@ public final class HumanHotbarController {
         int notches = briskMulti ? 2 : 1;
         int next = Math.floorMod(cur + dir * notches, 9);
 
-        if (SleekConfig.get().microMistakes && absRem == 1 && scrollStepsTaken >= 2 && RNG.nextFloat() < 0.032f) {
+        if (SleekConfig.get().microMistakes && absRem == 1 && scrollStepsTaken >= 2
+                && RNG.nextFloat() < HumanRhythmEngine.getScrollOvershootProb()) {
             int overSlot = Math.floorMod(targetSlot + dir, 9);
             if (overSlot != cur && isSafeTempPreviewSlot(inv.getItem(overSlot))) {
                 inv.setSelectedSlot(overSlot);

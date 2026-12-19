@@ -2,6 +2,7 @@ package com.sleek.conformance;
 
 import com.sleek.SleekClient;
 import com.sleek.config.SleekConfig;
+import com.sleek.conformance.core.ProbeFilterMath;
 import net.minecraft.client.ClientBrandRetriever;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
@@ -84,17 +85,19 @@ public final class BrandChannelFilter {
             return FilterOutcome.ALLOW;
         }
 
+        boolean isRegistration = ProbeFilterMath.isRegistrationChannel(id.getNamespace(), id.getPath());
+
         // In honest Fabric mode (spoofVanillaBrand == false), only strip Sleek's own namespace
         // so standard Fabric API channels stay consistent with the "fabric" client brand.
         if (!vp.spoofVanillaBrand) {
-            if ("sleek".equals(id.getNamespace())) {
+            if (isRegistration) {
+                return stripNamespaceFromRegistration(payload, "sleek", vp.traceMode);
+            }
+            if (ProbeFilterMath.shouldDropCustomPayload(false, id.getNamespace(), id.toString(), null)) {
                 if (vp.traceMode) {
                     SleekClient.LOGGER.info("[ChannelFilter] Dropped sleek custom payload {}", id);
                 }
                 return FilterOutcome.DROP;
-            }
-            if ("minecraft".equals(id.getNamespace()) && ("register".equals(id.getPath()) || "unregister".equals(id.getPath()))) {
-                return stripNamespaceFromRegistration(payload, "sleek", vp.traceMode);
             }
             return FilterOutcome.ALLOW;
         }
@@ -102,7 +105,7 @@ public final class BrandChannelFilter {
         List<String> whitelist = vp.registerChannelWhitelist;
         String idStr = id.toString();
 
-        if ("minecraft".equals(id.getNamespace()) && ("register".equals(id.getPath()) || "unregister".equals(id.getPath()))) {
+        if (isRegistration) {
             if (whitelist == null || whitelist.isEmpty()) {
                 if (vp.traceMode) {
                     SleekClient.LOGGER.info("[ChannelFilter] Dropped {} (vanilla empty whitelist)", idStr);
@@ -119,13 +122,11 @@ public final class BrandChannelFilter {
             return new FilterOutcome(false, filtered);
         }
 
-        if (!"minecraft".equals(id.getNamespace())) {
-            if (whitelist == null || !whitelist.contains(idStr)) {
-                if (vp.traceMode) {
-                    SleekClient.LOGGER.info("[ChannelFilter] Dropped non-vanilla custom payload {}", idStr);
-                }
-                return FilterOutcome.DROP;
+        if (ProbeFilterMath.shouldDropCustomPayload(true, id.getNamespace(), idStr, whitelist)) {
+            if (vp.traceMode) {
+                SleekClient.LOGGER.info("[ChannelFilter] Dropped non-vanilla custom payload {}", idStr);
             }
+            return FilterOutcome.DROP;
         }
         return FilterOutcome.ALLOW;
     }
@@ -146,10 +147,10 @@ public final class BrandChannelFilter {
             boolean removedAny = false;
             for (Object item : rawList) {
                 if (item instanceof Identifier chan) {
-                    if (blockedNamespace.equals(chan.getNamespace())) {
-                        removedAny = true;
-                    } else {
+                    if (ProbeFilterMath.shouldKeepRegisteredChannel(chan.toString(), chan.getNamespace(), false, blockedNamespace, null)) {
                         kept.add(chan);
+                    } else {
+                        removedAny = true;
                     }
                 }
             }
@@ -181,7 +182,8 @@ public final class BrandChannelFilter {
             if (!(raw instanceof List<?> rawList)) return null;
             List<Identifier> kept = new ArrayList<>();
             for (Object item : rawList) {
-                if (item instanceof Identifier chan && whitelist.contains(chan.toString())) {
+                if (item instanceof Identifier chan
+                        && ProbeFilterMath.shouldKeepRegisteredChannel(chan.toString(), chan.getNamespace(), true, null, whitelist)) {
                     kept.add(chan);
                 }
             }

@@ -37,6 +37,7 @@ public class SleekConfig {
     public boolean naturalFlowPlacement = true; // Allow mid-deceleration & soft-motion clicks instead of 100% dead-stop freezes
     public boolean strafeRowBuilding = true; // Smoothly strafe & hold-click along straight flat same-material rows
     public boolean guiCursorGlide = true;    // Glide cursor smoothly across chest & inventory slots with Fitts' Law curves
+    public boolean persistPersonaPerServer = true; // Keep consistent handedness & biomechanics across reconnects to the same server
 
     // --- Survival & Chests ---
     public boolean useBambooScaffolding = true;
