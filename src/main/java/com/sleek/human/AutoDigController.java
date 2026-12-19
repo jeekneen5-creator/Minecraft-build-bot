@@ -51,7 +51,7 @@ import java.util.Set;
  */
 public final class AutoDigController {
     private static final Random RNG = new Random();
-    private static final long WALK_PLANNER_BUDGET_NANOS = 4_000_000L;
+    private static final long WALK_PLANNER_BUDGET_NANOS = 6_000_000L;
 
     private record DigTarget(
             BlockPos pos,
@@ -848,9 +848,13 @@ public final class AutoDigController {
      */
     private static boolean is3x3PlaneSafe(ClientLevel level, LocalPlayer player, BlockPos center,
                                           Direction face, boolean allowBoundarySpill) {
+        return is3x3PlaneSafe(level, HumanNavigator.getPlayerFeetPos(player).below(), center, face, allowBoundarySpill);
+    }
+
+    private static boolean is3x3PlaneSafe(ClientLevel level, BlockPos feetUnder, BlockPos center,
+                                          Direction face, boolean allowBoundarySpill) {
         int[] b = getDigBounds();
         if (b == null) return false;
-        BlockPos feetUnder = HumanNavigator.getPlayerFeetPos(player).below();
 
         for (int u = -1; u <= 1; u++) {
             for (int v = -1; v <= 1; v++) {
@@ -1120,76 +1124,189 @@ public final class AutoDigController {
 
     // ---------------- Navigation to Next Excavation Spot ----------------
 
+    private static boolean hasVisibleDigFaceFrom(ClientLevel level, LocalPlayer player, Vec3 eye,
+                                                 BlockPos feetUnder, BlockPos pos, BlockState state,
+                                                 double maxReach, boolean use3x3) {
+        VoxelShape shape = state.getShape(level, pos);
+        AABB box = shape.isEmpty() ? new AABB(0, 0, 0, 1, 1, 1) : shape.bounds();
+        double cx = (box.minX + box.maxX) * 0.5;
+        double cy = (box.minY + box.maxY) * 0.5;
+        double cz = (box.minZ + box.maxZ) * 0.5;
+        double spanX = Math.max(0.0, (box.maxX - box.minX) * 0.5 - 0.14);
+        double spanY = Math.max(0.0, (box.maxY - box.minY) * 0.5 - 0.14);
+        double spanZ = Math.max(0.0, (box.maxZ - box.minZ) * 0.5 - 0.14);
+        double[][] probes = {{0.0, 0.0}, {-0.65, -0.65}, {0.65, 0.65}};
+
+        for (Direction face : Direction.values()) {
+            Vec3 faceNormal = new Vec3(face.getStepX(), face.getStepY(), face.getStepZ());
+            Vec3 faceCenter = new Vec3(
+                    pos.getX() + cx + face.getStepX() * (box.maxX - box.minX) * 0.5,
+                    pos.getY() + cy + face.getStepY() * (box.maxY - box.minY) * 0.5,
+                    pos.getZ() + cz + face.getStepZ() * (box.maxZ - box.minZ) * 0.5
+            );
+            if (eye.subtract(faceCenter).dot(faceNormal) <= 0.02) continue;
+            if (use3x3 && !is3x3PlaneSafe(level, feetUnder, pos, face, true)) continue;
+
+            for (double[] uv : probes) {
+                double ox, oy, oz;
+                if (face.getAxis() == Direction.Axis.X) {
+                    ox = (face == Direction.EAST) ? box.maxX : box.minX;
+                    oy = cy + uv[0] * spanY;
+                    oz = cz + uv[1] * spanZ;
+                } else if (face.getAxis() == Direction.Axis.Y) {
+                    ox = cx + uv[0] * spanX;
+                    oy = (face == Direction.UP) ? box.maxY : box.minY;
+                    oz = cz + uv[1] * spanZ;
+                } else {
+                    ox = cx + uv[0] * spanX;
+                    oy = cy + uv[1] * spanY;
+                    oz = (face == Direction.SOUTH) ? box.maxZ : box.minZ;
+                }
+                Vec3 pt = new Vec3(pos.getX() + ox, pos.getY() + oy, pos.getZ() + oz);
+                if (!ReachCheck.isPointWithinFaceReach(eye, pt, pos, state, level, face, maxReach)) continue;
+                Vec3 end = pt.add(pt.subtract(eye).normalize().scale(0.18));
+                BlockHitResult clip = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+                if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(pos) && clip.getDirection() == face) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private static boolean tryWalkToNextDigSpot(LocalPlayer player, ClientLevel level, SleekConfig cfg) {
         int[] b = getDigBounds();
         if (b == null) return false;
 
         long deadline = System.nanoTime() + WALK_PLANNER_BUDGET_NANOS;
         BlockPos startFeet = HumanNavigator.getPlayerFeetPos(player);
-        Set<BlockPos> reachable = HumanNavigator.floodWalkableArea(level, startFeet, 450);
+        double reach = ReachCheck.getBreakReach(4.2);
+        double safeStandReach = Math.max(2.15, reach - 0.12);
+        int reachCeil = (int) Math.ceil(reach) + 1;
+        boolean use3x3 = cfg.dig3x3Mode;
+
+        Set<BlockPos> reachable = HumanNavigator.floodWalkableArea(level, startFeet, 800);
+        boolean floodComplete = !HumanNavigator.didLastFloodTimeOut() && reachable.size() < 800;
 
         record StandCandidate(BlockPos standSpot, BlockPos targetPos, double score) {}
         List<StandCandidate> reachableCands = new ArrayList<>();
-        List<StandCandidate> fallbackCands = new ArrayList<>();
-        Set<BlockPos> seenSpots = new HashSet<>();
-        boolean floodComplete = !HumanNavigator.didLastFloodTimeOut() && reachable.size() < 450;
 
-        // Prefer exposed excavation blocks from top-down that sit near reachable walkable floor tiles
-        for (int y = b[4]; y >= b[1]; y--) {
+        // Phase 1: Inverted flood scan — iterate reachable walkable tiles near the dig bounding box first.
+        // Eliminates seenSpots poisoning and top-down starvation on large/tall schematics.
+        List<BlockPos> localSpots = new ArrayList<>();
+        for (BlockPos spot : reachable) {
+            if (spot.equals(startFeet)) continue;
+            if (spot.getX() < b[0] - reachCeil || spot.getX() > b[3] + reachCeil) continue;
+            if (spot.getZ() < b[2] - reachCeil || spot.getZ() > b[5] + reachCeil) continue;
+            if (spot.getY() < b[1] - 4 || spot.getY() > b[4] + 2) continue;
+            Long badUntil = badStandUntilTick.get(spot);
+            if (badUntil != null && localTick < badUntil) continue;
+            if (HumanNavigator.isAdjacentToLava(level, spot)) continue;
+            localSpots.add(spot);
+        }
+        localSpots.sort(Comparator.comparingDouble(s -> startFeet.distSqr(s)));
+
+        for (BlockPos spot : localSpots) {
             if (System.nanoTime() > deadline) break;
-            for (int x = b[0]; x <= b[3]; x++) {
-                for (int z = b[2]; z <= b[5]; z++) {
-                    BlockPos pos = new BlockPos(x, y, z);
-                    if (isSkipped(pos) || !level.isLoaded(pos)) continue;
-                    BlockState st = level.getBlockState(pos);
-                    if (!needsExcavation(level, pos, st) || touchesLava(level, pos)) continue;
-                    if (!hasAnyOpenNeighbor(level, pos)) continue;
+            Vec3 simEye = new Vec3(spot.getX() + 0.5, spot.getY() + 1.62, spot.getZ() + 0.5);
+            BlockPos spotFeetUnder = spot.below();
 
-                    // Probe walkable stand spots within 1..3 blocks horizontally & -2..+1 vertically
-                    for (int dy = -2; dy <= 1; dy++) {
-                        for (int dx = -3; dx <= 3; dx++) {
-                            for (int dz = -3; dz <= 3; dz++) {
-                                if (dx == 0 && dz == 0 && dy == 0) continue;
-                                if (dx * dx + dz * dz > 10) continue;
-                                BlockPos spot = new BlockPos(x + dx, y + dy, z + dz);
-                                if (spot.equals(startFeet) || !seenSpots.add(spot)) continue;
-                                Long badUntil = badStandUntilTick.get(spot);
-                                if (badUntil != null && localTick < badUntil) continue;
-                                boolean inReachable = reachable.contains(spot);
-                                if (!inReachable) {
-                                    if (floodComplete || fallbackCands.size() >= 32 || !HumanNavigator.isWalkableSpot(level, spot)) {
-                                        continue;
-                                    }
+            int minX = Math.max(b[0], spot.getX() - reachCeil);
+            int maxX = Math.min(b[3], spot.getX() + reachCeil);
+            int minY = Math.max(b[1], spot.getY() - 2);
+            int maxY = Math.min(b[4], spot.getY() + 4);
+            int minZ = Math.max(b[2], spot.getZ() - reachCeil);
+            int maxZ = Math.min(b[5], spot.getZ() + reachCeil);
+
+            BlockPos bestBlock = null;
+            for (int y = maxY; y >= minY && bestBlock == null; y--) {
+                for (int x = minX; x <= maxX && bestBlock == null; x++) {
+                    for (int z = minZ; z <= maxZ; z++) {
+                        BlockPos pos = new BlockPos(x, y, z);
+                        if (isSkipped(pos) || !level.isLoaded(pos)) continue;
+                        BlockState st = level.getBlockState(pos);
+                        if (!needsExcavation(level, pos, st) || touchesLava(level, pos)) continue;
+                        if (pos.equals(spotFeetUnder) && isUnsafeFloorDrop(level, pos)) continue;
+                        if (ReachCheck.closestFaceDist(simEye, level, pos) > safeStandReach) continue;
+                        if (!hasVisibleDigFaceFrom(level, player, simEye, spotFeetUnder, pos, st, reach, use3x3)) continue;
+                        bestBlock = pos;
+                        break;
+                    }
+                }
+            }
+
+            if (bestBlock != null) {
+                double walkDist = Math.sqrt(startFeet.distSqr(spot));
+                double score = (b[4] - bestBlock.getY()) * 3.0 + walkDist * 1.35;
+                if (lastDugPos != null) {
+                    score += Math.sqrt(bestBlock.distSqr(lastDugPos)) * 0.45;
+                }
+                reachableCands.add(new StandCandidate(spot.immutable(), bestBlock.immutable(), score));
+                if (reachableCands.size() >= 48) break;
+            }
+        }
+
+        // Phase 2: Beyond-flood fallback when the player is far from the dig bounds (uses long-range horizon A*)
+        List<StandCandidate> fallbackCands = new ArrayList<>();
+        if (reachableCands.isEmpty() && !floodComplete) {
+            Set<BlockPos> seenFallback = new HashSet<>();
+            int anchorY = Mth.clamp(startFeet.getY(), b[1], b[4]);
+            List<Integer> yOrder = new ArrayList<>(b[4] - b[1] + 1);
+            for (int y = b[4]; y >= b[1]; y--) yOrder.add(y);
+            yOrder.sort(Comparator.comparingInt(y -> Math.abs(y - anchorY)));
+
+            long fallbackDeadline = System.nanoTime() + WALK_PLANNER_BUDGET_NANOS;
+            for (int y : yOrder) {
+                if (System.nanoTime() > fallbackDeadline || fallbackCands.size() >= 32) break;
+                for (int x = b[0]; x <= b[3]; x++) {
+                    if (System.nanoTime() > fallbackDeadline || fallbackCands.size() >= 32) break;
+                    for (int z = b[2]; z <= b[5]; z++) {
+                        BlockPos pos = new BlockPos(x, y, z);
+                        if (isSkipped(pos) || !level.isLoaded(pos)) continue;
+                        BlockState st = level.getBlockState(pos);
+                        if (!needsExcavation(level, pos, st) || touchesLava(level, pos)) continue;
+                        if (!hasAnyOpenNeighbor(level, pos)) continue;
+
+                        for (int dy = -4; dy <= 2; dy++) {
+                            for (int dx = -3; dx <= 3; dx++) {
+                                for (int dz = -3; dz <= 3; dz++) {
+                                    if (dx == 0 && dz == 0 && dy == 0) continue;
+                                    if (dx * dx + dz * dz > 10) continue;
+                                    BlockPos spot = new BlockPos(x + dx, y + dy, z + dz);
+                                    if (spot.equals(startFeet) || seenFallback.contains(spot)) continue;
+                                    Long badUntil = badStandUntilTick.get(spot);
+                                    if (badUntil != null && localTick < badUntil) continue;
+                                    if (!HumanNavigator.isWalkableSpot(level, spot)) continue;
+                                    if (HumanNavigator.isAdjacentToLava(level, spot)) continue;
+
+                                    BlockPos spotFeetUnder = spot.below();
+                                    if (pos.equals(spotFeetUnder) && isUnsafeFloorDrop(level, pos)) continue;
+                                    Vec3 simEye = new Vec3(spot.getX() + 0.5, spot.getY() + 1.62, spot.getZ() + 0.5);
+                                    if (ReachCheck.closestFaceDist(simEye, level, pos) > safeStandReach) continue;
+                                    if (!hasVisibleDigFaceFrom(level, player, simEye, spotFeetUnder, pos, st, reach, use3x3)) continue;
+
+                                    // Only record spot AFTER it passes reach, walkability, and LOS checks!
+                                    seenFallback.add(spot.immutable());
+                                    double walkDist = Math.sqrt(startFeet.distSqr(spot));
+                                    double score = (b[4] - y) * 2.5 + walkDist * 1.4;
+                                    fallbackCands.add(new StandCandidate(spot.immutable(), pos.immutable(), score));
+                                    if (fallbackCands.size() >= 32) break;
                                 }
-                                if (HumanNavigator.isAdjacentToLava(level, spot)) continue;
-
-                                Vec3 simEye = new Vec3(spot.getX() + 0.5, spot.getY() + 1.62, spot.getZ() + 0.5);
-                                double reach = ReachCheck.getBreakReach(4.2);
-                                if (simEye.distanceToSqr(x + 0.5, y + 0.5, z + 0.5) > reach * reach) continue;
-
-                                double walkDist = Math.sqrt(startFeet.distSqr(spot));
-                                double score = (b[4] - y) * 3.5 + walkDist * 1.4;
-                                if (inReachable) {
-                                    reachableCands.add(new StandCandidate(spot.immutable(), pos.immutable(), score));
-                                } else {
-                                    fallbackCands.add(new StandCandidate(spot.immutable(), pos.immutable(), score + 100.0));
-                                }
+                                if (fallbackCands.size() >= 32) break;
                             }
+                            if (fallbackCands.size() >= 32) break;
                         }
                     }
-                    if (reachableCands.size() >= 64) break;
                 }
-                if (reachableCands.size() >= 64 || System.nanoTime() > deadline) break;
             }
-            if (reachableCands.size() >= 64) break;
         }
 
         List<StandCandidate> cands = !reachableCands.isEmpty() ? reachableCands : fallbackCands;
         cands.sort(Comparator.comparingDouble(StandCandidate::score));
-        int attempts = Math.min(8, cands.size());
+        int attempts = Math.min(10, cands.size());
         for (int i = 0; i < attempts; i++) {
             StandCandidate cand = cands.get(i);
-            if (HumanNavigator.navigateTo(level, player, cand.standSpot())) {
+            if (HumanNavigator.navigateToPrecise(level, player, cand.standSpot())) {
                 walkingToSpot = cand.standSpot();
                 walkingForTarget = cand.targetPos();
                 return true;
@@ -1217,7 +1334,7 @@ public final class AutoDigController {
                 for (int z = b[2]; z <= b[5]; z++) {
                     BlockPos pos = new BlockPos(x, y, z);
                     if (!level.isLoaded(pos)) continue;
-                    if (needsExcavation(level, pos, level.getBlockState(pos))) {
+                    if (needsExcavation(level, pos, level.getBlockState(pos)) && !touchesLava(level, pos)) {
                         return true;
                     }
                 }
@@ -1240,7 +1357,7 @@ public final class AutoDigController {
                 for (int z = b[2]; z <= b[5]; z++) {
                     BlockPos pos = new BlockPos(x, y, z);
                     if (!level.isLoaded(pos)) continue;
-                    if (needsExcavation(level, pos, level.getBlockState(pos))) {
+                    if (needsExcavation(level, pos, level.getBlockState(pos)) && !touchesLava(level, pos)) {
                         rem++;
                     }
                 }

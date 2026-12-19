@@ -677,9 +677,8 @@ public final class WaterClutchController {
                     && fluidHit.getBlockPos().equals(placedWaterPos)
                     && ReachCheck.isPointWithinFaceReach(eye, fluidHit.getLocation(), placedWaterPos,
                     level.getBlockState(placedWaterPos), level, fluidHit.getDirection(), scoopReach)) {
-                BlockHitResult solidHit = (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) ? bhr : null;
                 InteractionResult res = HumanPlacer.performLegitUseItemOn(
-                        mc, player, solidHit, true, true, ClickArbiter.Source.WATER_CLUTCH);
+                        mc, player, fluidHit, true, true, ClickArbiter.Source.WATER_CLUTCH);
                 if (res.consumesAction()) {
                     HumanRhythmEngine.recordAction(false);
                     clickCooldown = HumanRhythmEngine.exGaussianTicks(4.6, 1.0, 1.6, 3, 10);

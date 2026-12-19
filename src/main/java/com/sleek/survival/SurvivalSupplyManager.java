@@ -23,6 +23,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.monster.Shulker;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.projectile.ProjectileUtil;
@@ -1043,7 +1044,7 @@ public final class SurvivalSupplyManager {
         waterBucketsBeforeRefill = countItemInInventory(inv, Items.WATER_BUCKET);
         BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
         if (!standSpot.equals(feetNow)) {
-            if (!HumanNavigator.navigateTo(level, player, standSpot)) {
+            if (!HumanNavigator.navigateToPrecise(level, player, standSpot)) {
                 stop(mc);
                 return false;
             }
@@ -2200,20 +2201,20 @@ public final class SurvivalSupplyManager {
                 BlockPos refined = findStandingSpotForWater(mc.level, player, targetWaterSource);
                 if (refined != null) {
                     standSpot = refined;
-                    HumanNavigator.navigateTo(mc.level, player, standSpot);
+                    HumanNavigator.navigateToPrecise(mc.level, player, standSpot);
                 }
             }
             if (!HumanNavigator.tick(mc)) return;
             walkFailed = HumanNavigator.didLastWalkFail();
         }
-        Vec3 waterAim = new Vec3(targetWaterSource.getX() + 0.5, targetWaterSource.getY() + 0.80, targetWaterSource.getZ() + 0.5);
-        double dSq = player.getEyePosition().distanceToSqr(waterAim);
         double waterReach = ReachCheck.getPlaceReach(REACH);
-        if (dSq > (waterReach + 0.25) * (waterReach + 0.25)) {
-            // Arrived near distant target (e.g. long-range horizon trek) -> refine exact edge spot once more
+        double faceDist = ReachCheck.closestFaceDist(player.getEyePosition(), mc.level, targetWaterSource);
+        if (faceDist > waterReach - 0.10) {
+            // Arrived slightly outside scoop reach (or near distant target) -> refine exact edge spot once more
             BlockPos refined = mc.level.isLoaded(targetWaterSource)
                     ? findStandingSpotForWater(mc.level, player, targetWaterSource) : null;
-            if (refined != null && !refined.equals(standSpot) && HumanNavigator.navigateTo(mc.level, player, refined)) {
+            if (refined != null && (!refined.equals(standSpot) || !HumanNavigator.getPlayerFeetPos(player).equals(refined))
+                    && HumanNavigator.navigateToPrecise(mc.level, player, refined)) {
                 standSpot = refined;
                 return;
             }
@@ -2237,7 +2238,7 @@ public final class SurvivalSupplyManager {
         } else if (!StationaryGate.isPlacementReady(player, false)) {
             HumanNavigator.applyIceBrakeIfSliding(mc, player, false, false);
         }
-        if (targetWaterSource == null || !level.getFluidState(targetWaterSource).isSource() || phaseTicks > 65) {
+        if (targetWaterSource == null || !level.getFluidState(targetWaterSource).isSource() || phaseTicks > 90) {
             stop(mc);
             return;
         }
@@ -2280,22 +2281,22 @@ public final class SurvivalSupplyManager {
             return;
         }
 
-        if (!aimStarted || (phaseTicks > 0 && phaseTicks % 24 == 0 && settleTicks == 0)) {
+        if (!aimStarted || !HumanLookController.isActive()) {
+            double jitter = aimStarted ? 0.12 : 0.20;
             Vec3 aim = new Vec3(
-                    targetWaterSource.getX() + 0.5 + (RNG.nextDouble() - 0.5) * 0.22,
+                    targetWaterSource.getX() + 0.5 + (RNG.nextDouble() - 0.5) * jitter,
                     targetWaterSource.getY() + 0.80,
-                    targetWaterSource.getZ() + 0.5 + (RNG.nextDouble() - 0.5) * 0.22
+                    targetWaterSource.getZ() + 0.5 + (RNG.nextDouble() - 0.5) * jitter
             );
             HumanLookController.aimAt(aim);
             aimStarted = true;
             settleTicks = 0;
         }
 
-        HumanLookController.tick(player);
-
+        // Check look readiness BEFORE ticking HumanLookController so hold-twitch doesn't queue counts on click tick
         boolean lookReady = (player.isInWater() || !player.onGround())
                 ? HumanLookController.isAirborneTrackingReady()
-                : HumanLookController.isFullySettled();
+                : HumanLookController.isFullySettled(2.5f);
         if (lookReady) {
             Vec3 eye = player.getEyePosition();
             Vec3 lookVec = player.getViewVector(1.0f);
@@ -2303,43 +2304,49 @@ public final class SurvivalSupplyManager {
             BlockHitResult fluidHit = level.clip(new ClipContext(
                     eye, eye.add(lookVec.scale(scoopReach)), ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player
             ));
-            if (fluidHit.getType() == HitResult.Type.BLOCK
-                    && fluidHit.getBlockPos().equals(targetWaterSource)
-                    && ReachCheck.isPointWithinFaceReach(eye, fluidHit.getLocation(), targetWaterSource,
-                    level.getBlockState(targetWaterSource), level, fluidHit.getDirection(), scoopReach)) {
+            BlockPos hitPos = fluidHit.getType() == HitResult.Type.BLOCK ? fluidHit.getBlockPos() : null;
+            boolean validPoolSource = hitPos != null
+                    && level.getFluidState(hitPos).isSource()
+                    && (hitPos.equals(targetWaterSource)
+                        || (hitPos.distManhattan(targetWaterSource) <= 2 && isInfiniteWaterSource(level, hitPos)))
+                    && ReachCheck.isPointWithinFaceReach(eye, fluidHit.getLocation(), hitPos,
+                    level.getBlockState(hitPos), level, fluidHit.getDirection(), scoopReach);
+            if (validPoolSource) {
                 int neededSettle = player.isInWater() ? 1 : 2;
                 boolean stationaryReady = player.isInWater() || StationaryGate.isPlacementReady(player, false);
                 if (!stationaryReady && !player.isInWater()) {
                     HumanNavigator.applyIceBrakeIfSliding(mc, player, false, false);
                 }
                 if (stationaryReady && ++settleTicks >= neededSettle) {
-                    BlockHitResult solidHit = (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) ? bhr : null;
-                    HumanPlacer.performLegitUseItemOn(mc, player, solidHit, true, true, ClickArbiter.Source.SURVIVAL_SUPPLY);
-                    settleTicks = 0;
-                    actionCooldown = 4 + RNG.nextInt(4);
-                    int nowFilled = countItemInInventory(inv, Items.WATER_BUCKET);
-                    if (nowFilled > waterBucketsBeforeRefill || !inv.getItem(emptySlot).is(Items.BUCKET)) {
-                        int desiredWater = getDesiredWaterBucketsTotal(player, level);
-                        int nextEmpty = (nowFilled < desiredWater) ? findScoopableHotbarBucketSlot(inv) : -1;
-                        if (nextEmpty >= 0) {
-                            refillBucketSlot = nextEmpty;
-                            waterBucketsBeforeRefill = nowFilled;
-                            phaseTicks = 0;
-                            return;
-                        }
-                        phase = Phase.IDLE;
-                        targetWaterSource = null;
-                        standSpot = null;
-                        refillBucketSlot = -1;
-                        lastRestockAttemptTick = localTick - 80;
-                        HumanLookController.clear();
+                    // Pass fluidHit (already reach-verified) instead of mc.hitResult, which hits the
+                    // solid pool floor/wall behind the water and often exceeds strict 3.0-block reach.
+                    InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                            mc, player, fluidHit, true, true, ClickArbiter.Source.SURVIVAL_SUPPLY);
+                    if (res.consumesAction()) {
+                        settleTicks = 0;
+                        actionCooldown = 4 + RNG.nextInt(4);
+                        return;
                     }
                 }
+                return;
             } else {
-                aimStarted = false;
+                // If we ended up outside reach, step closer instead of endlessly re-aiming
+                if (ReachCheck.closestFaceDist(eye, level, targetWaterSource) > scoopReach - 0.05) {
+                    BlockPos refined = findStandingSpotForWater(level, player, targetWaterSource);
+                    if (refined != null && HumanNavigator.navigateToPrecise(level, player, refined)) {
+                        standSpot = refined;
+                        phase = Phase.WALK_TO_WATER;
+                        phaseTicks = 0;
+                        aimStarted = false;
+                        settleTicks = 0;
+                        return;
+                    }
+                }
+                HumanLookController.clear();
                 settleTicks = 0;
             }
         }
+        HumanLookController.tick(player);
     }
 
     private static BlockPos[] findBestTaggedWaterSource(ClientLevel level, LocalPlayer player) {
@@ -2384,14 +2391,19 @@ public final class SurvivalSupplyManager {
 
                     Vec3 eye = new Vec3(stand.getX() + 0.5, stand.getY() + EYE_HEIGHT, stand.getZ() + 0.5);
                     Vec3 center = new Vec3(waterPos.getX() + 0.5, waterPos.getY() + 0.80, waterPos.getZ() + 0.5);
-                    double maxWaterReach = Math.min(3.85, ReachCheck.getPlaceReach(3.85));
-                    if (eye.distanceToSqr(center) > maxWaterReach * maxWaterReach) continue;
+                    double fullWaterReach = Math.min(3.85, ReachCheck.getPlaceReach(3.85));
+                    double safeWaterReach = Math.max(2.0, fullWaterReach - 0.15);
+                    if (eye.distanceToSqr(center) > safeWaterReach * safeWaterReach) continue;
 
                     BlockHitResult clip = level.clip(new ClipContext(
                             eye, center.add(center.subtract(eye).normalize().scale(0.15)),
                             ClipContext.Block.OUTLINE, ClipContext.Fluid.SOURCE_ONLY, player
                     ));
                     if (clip.getType() != HitResult.Type.BLOCK || !clip.getBlockPos().equals(waterPos)) continue;
+                    if (!ReachCheck.isPointWithinFaceReach(eye, clip.getLocation(), waterPos,
+                            level.getBlockState(waterPos), level, clip.getDirection(), fullWaterReach)) {
+                        continue;
+                    }
 
                     double dSq = player.position().distanceToSqr(stand.getX() + 0.5, stand.getY(), stand.getZ() + 0.5)
                             + (shallowWet ? 25.0 : 0.0);
