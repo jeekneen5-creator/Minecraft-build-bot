@@ -72,10 +72,13 @@ public class SleekDashboardScreen extends Screen {
     private float displayBuildProgress = 0f;
 
     private boolean playingBootSplash = false;
+    private boolean firstRenderFrame = true;
+    private boolean bootPrewarmed = false;
     private float bootTime = 0f;
     private int bootTypedLetters = 0;
     private boolean bootPlayedDockSound = false;
     private float currentUiAlpha = 1f;
+    private float cachedBrandWordWidth = -1f;
 
     private final Map<String, Float> toggleAnim = new HashMap<>();
     private final Map<String, Float> toggleVel = new HashMap<>();
@@ -133,6 +136,8 @@ public class SleekDashboardScreen extends Screen {
             this.currentUiAlpha = 0f;
         }
         BlueprintLibrary.refresh();
+        this.lastFrameNanos = System.nanoTime();
+        this.firstRenderFrame = true;
     }
 
     @Override
@@ -189,7 +194,13 @@ public class SleekDashboardScreen extends Screen {
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
         long now = System.nanoTime();
-        float dt = Math.min(0.05f, Math.max(0.0001f, (now - lastFrameNanos) / 1_000_000_000f));
+        float dt;
+        if (firstRenderFrame) {
+            firstRenderFrame = false;
+            dt = 1f / 60f;
+        } else {
+            dt = Math.min(0.05f, Math.max(0.0001f, (now - lastFrameNanos) / 1_000_000_000f));
+        }
         lastFrameNanos = now;
 
         animTime += dt;
@@ -230,12 +241,21 @@ public class SleekDashboardScreen extends Screen {
         SleekTheme.drawShimmerBar(g, winX + 12, winY, winW - 24, 2,
                 displayTabAccent, shimmerRight, animTime, easedOpen);
 
-        // Compute UI fade-in alpha (0 while blank & typing, fades in as SLEEK docks top-left)
+        // Compute UI fade-in alpha (0 while blank, typing & gliding; fades in right after SLEEK docks top-left
+        // so first-launch tab layout / texture / preview initialization never hitches mid-flight!)
         float uiAlpha = easedOpen;
         if (playingBootSplash) {
             bootTime += dt;
-            float fadeStart = 1.72f;
-            float fadeDuration = 0.62f;
+            if (!bootPrewarmed) {
+                bootPrewarmed = true;
+                cachedBrandWordWidth = this.font.width(BRAND_WORD);
+                BlueprintManager.hasPlacement();
+                BlueprintManager.getProgress();
+                BlueprintManager.getLastError();
+                AutoDigController.isSessionActive();
+            }
+            float fadeStart = 1.98f;
+            float fadeDuration = 0.56f;
             float fadeRaw = Math.clamp((bootTime - fadeStart) / fadeDuration, 0f, 1f);
             uiAlpha = easedOpen * SleekTheme.easeOutCubic(fadeRaw);
             if (bootTime >= fadeStart + fadeDuration + 0.05f) {
@@ -353,13 +373,16 @@ public class SleekDashboardScreen extends Screen {
         float moveRaw = Math.clamp((bootTime - moveStart) / moveDuration, 0f, 1f);
         float moveEase = SleekTheme.easeInOutCubic(moveRaw);
 
-        if (moveRaw >= 0.96f && !bootPlayedDockSound) {
+        if (moveRaw >= 1.0f && !bootPlayedDockSound) {
             bootPlayedDockSound = true;
             SleekTheme.playClickSound(this.minecraft, 0.84f);
         }
 
         float startScale = 3.2f;
-        float fullWordW = this.font.width(BRAND_WORD);
+        if (cachedBrandWordWidth < 0f) {
+            cachedBrandWordWidth = this.font.width(BRAND_WORD);
+        }
+        float fullWordW = cachedBrandWordWidth;
         float wordH = 8f;
 
         float startX = winX + (winW - fullWordW * startScale) * 0.5f;
@@ -369,9 +392,9 @@ public class SleekDashboardScreen extends Screen {
         float targetX = winX + 26f;
         float targetY = winY + 17f;
 
-        float curScale = startScale + (1.0f - startScale) * moveEase;
-        float curX = startX + (targetX - startX) * moveEase;
-        float curY = startY + (targetY - startY) * moveEase;
+        float curScale = (moveRaw >= 1.0f) ? 1.0f : (startScale + (1.0f - startScale) * moveEase);
+        float curX = (moveRaw >= 1.0f) ? targetX : (startX + (targetX - startX) * moveEase);
+        float curY = (moveRaw >= 1.0f) ? targetY : (startY + (targetY - startY) * moveEase);
 
         // Soft ambient cyan halo behind the large centered word that fades out as it glides to top-left
         float glowFade = (1f - moveEase) * windowAlpha * Math.min(1f, bootTypedLetters / 2f);

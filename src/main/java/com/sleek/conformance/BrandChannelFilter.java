@@ -18,7 +18,9 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 
 public final class BrandChannelFilter {
     public record FilterOutcome(boolean drop, Packet<?> replacement) {
@@ -32,6 +34,7 @@ public final class BrandChannelFilter {
     }
 
     private static final Map<Connection, ConnState> STATES = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final Set<String> LOGGED_STRIP_ERRORS = ConcurrentHashMap.newKeySet();
 
     private BrandChannelFilter() {}
 
@@ -131,7 +134,14 @@ public final class BrandChannelFilter {
         try {
             Method channelsAccessor = payload.getClass().getMethod("channels");
             Object raw = channelsAccessor.invoke(payload);
-            if (!(raw instanceof List<?> rawList)) return FilterOutcome.ALLOW;
+            if (!(raw instanceof List<?> rawList)) {
+                String key = payload.getClass().getName() + ":non-list";
+                if (LOGGED_STRIP_ERRORS.add(key)) {
+                    SleekClient.LOGGER.warn("[ChannelFilter] Expected List from {}.channels(), got {}; dropping fail-closed.",
+                            payload.getClass().getName(), raw == null ? "null" : raw.getClass().getName());
+                }
+                return FilterOutcome.DROP;
+            }
             List<Identifier> kept = new ArrayList<>();
             boolean removedAny = false;
             for (Object item : rawList) {
@@ -155,7 +165,12 @@ public final class BrandChannelFilter {
             CustomPacketPayload rebuilt = (CustomPacketPayload) ctor.newInstance(payload.type(), kept);
             return new FilterOutcome(false, new ServerboundCustomPayloadPacket(rebuilt));
         } catch (Throwable t) {
-            return FilterOutcome.ALLOW;
+            String key = payload.getClass().getName() + ":" + t.getClass().getName();
+            if (LOGGED_STRIP_ERRORS.add(key)) {
+                SleekClient.LOGGER.warn("[ChannelFilter] Failed to strip '{}' from {} ({}); dropping fail-closed.",
+                        blockedNamespace, payload.getClass().getName(), t.getMessage());
+            }
+            return FilterOutcome.DROP;
         }
     }
 

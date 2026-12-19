@@ -1,22 +1,27 @@
 package com.sleek.conformance;
 
+import com.sleek.SleekClient;
 import com.sleek.config.SleekConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.Packet;
 import net.minecraft.network.protocol.game.ClientboundBlockUpdatePacket;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 import java.lang.reflect.Method;
 import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 /**
  * Monitors inbound server events that commonly signal moderator intervention, verification prompts,
@@ -34,6 +39,9 @@ public final class StaffSafetyGuard {
     private static final AtomicReference<String> pendingObstructionNotice = new AtomicReference<>(null);
     private static final AtomicReference<PendingSyncCheck> pendingSyncCheck = new AtomicReference<>(null);
     private static final ConcurrentHashMap<BlockPos, Long> ownRecentPlacedUntilMs = new ConcurrentHashMap<>();
+    private static final Set<String> LOGGED_REFLECTION_MISSES = ConcurrentHashMap.newKeySet();
+    private static volatile String cachedMentionNameLower = null;
+    private static volatile Pattern cachedMentionPattern = null;
     private static volatile long lastWorldJoinOrSessionResetMs = 0L;
     private static volatile long expectedPearlTeleportUntilMs = 0L;
 
@@ -51,14 +59,36 @@ public final class StaffSafetyGuard {
 
     private StaffSafetyGuard() {}
 
+    /**
+     * Full reset for world join, disconnect, or dimension change.
+     * Starts the 2.5s grace window so login teleports and welcome titles do not false-trigger.
+     */
     public static void reset() {
+        clearPendingAlerts();
+        ownRecentPlacedUntilMs.clear();
+        lastWorldJoinOrSessionResetMs = System.currentTimeMillis();
+    }
+
+    /**
+     * Clears queued safety alerts when pausing without restarting the world-join grace window,
+     * so resuming quickly still catches teleports and staff prompts immediately.
+     */
+    public static void clearPendingAlerts() {
         pendingTeleportNotice.set(null);
         pendingPromptNotice.set(null);
         pendingObstructionNotice.set(null);
         pendingSyncCheck.set(null);
-        ownRecentPlacedUntilMs.clear();
-        lastWorldJoinOrSessionResetMs = System.currentTimeMillis();
         expectedPearlTeleportUntilMs = 0L;
+    }
+
+    /**
+     * Plays a brief audible UI alert when safety monitoring pauses automation.
+     */
+    public static void playPauseAlertSound(Minecraft mc) {
+        if (mc == null) return;
+        try {
+            mc.getSoundManager().play(SimpleSoundInstance.forUI(SoundEvents.EXPERIENCE_ORB_PICKUP, 0.72f, 0.55f));
+        } catch (Throwable ignored) {}
     }
 
     public static void allowExpectedPearlTeleport(long durationMs) {
@@ -299,7 +329,13 @@ public final class StaffSafetyGuard {
             if (clean.startsWith("<" + lowerName + ">") || clean.startsWith(lowerName + ":")) {
                 return false;
             }
-            return clean.contains(lowerName);
+            Pattern pattern = cachedMentionPattern;
+            if (pattern == null || !lowerName.equals(cachedMentionNameLower)) {
+                pattern = Pattern.compile("(?<![a-z0-9_])" + Pattern.quote(lowerName) + "(?![a-z0-9_])");
+                cachedMentionNameLower = lowerName;
+                cachedMentionPattern = pattern;
+            }
+            return pattern.matcher(clean).find();
         } catch (Throwable ignored) {
             return false;
         }
@@ -311,8 +347,15 @@ public final class StaffSafetyGuard {
                 Method m = packet.getClass().getMethod(methodName);
                 Object res = m.invoke(packet);
                 if (res instanceof Boolean b) return b;
-            } catch (Throwable ignored) {}
+            } catch (NoSuchMethodException ignored) {
+                // Try next known accessor name
+            } catch (Throwable t) {
+                logReflectionMissOnce("overlay-err:" + packet.getClass().getName() + ":" + methodName,
+                        "Failed invoking {}() on {}: {}", methodName, packet.getClass().getName(), t.getMessage());
+            }
         }
+        logReflectionMissOnce("overlay-miss:" + packet.getClass().getName(),
+                "No overlay/isOverlay accessor found on {}; treating as non-overlay chat.", packet.getClass().getName());
         return false;
     }
 
@@ -327,7 +370,12 @@ public final class StaffSafetyGuard {
                 if (val instanceof String s && !s.isEmpty()) {
                     return s;
                 }
-            } catch (Throwable ignored) {}
+            } catch (NoSuchMethodException ignored) {
+                // Try next known accessor name
+            } catch (Throwable t) {
+                logReflectionMissOnce("text-err:" + packet.getClass().getName() + ":" + methodName,
+                        "Failed invoking {}() on {}: {}", methodName, packet.getClass().getName(), t.getMessage());
+            }
         }
         // Fallback for PlayerChatPacket signed body content
         try {
@@ -338,8 +386,21 @@ public final class StaffSafetyGuard {
                 Object content = contentMethod.invoke(body);
                 if (content instanceof String s && !s.isEmpty()) return s;
             }
-        } catch (Throwable ignored) {}
+        } catch (NoSuchMethodException ignored) {
+            // Packet has no body() record accessor
+        } catch (Throwable t) {
+            logReflectionMissOnce("body-err:" + packet.getClass().getName(),
+                    "Failed extracting body().content() on {}: {}", packet.getClass().getName(), t.getMessage());
+        }
+        logReflectionMissOnce("text-miss:" + packet.getClass().getName(),
+                "Could not extract text from chat/title packet {}; verify MC accessor names.", packet.getClass().getName());
         return null;
+    }
+
+    private static void logReflectionMissOnce(String key, String message, Object... args) {
+        if (LOGGED_REFLECTION_MISSES.add(key)) {
+            SleekClient.LOGGER.warn("[StaffSafetyGuard] " + message, args);
+        }
     }
 
     private static String stripFormatting(String s) {

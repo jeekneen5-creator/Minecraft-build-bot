@@ -184,6 +184,7 @@ public final class ScaffoldController {
     private static int scaffoldStreakCount = 0;
     private static int nextScaffoldBreathAt = 6;
     private static int settleTicks = 0;
+    private static int tempStackSettleTarget = 2;
     private static int baseSneakTicks = 0;
     private static boolean selfTileSneakCommitted = false;
     private static int stackNoHitTicks = 0;
@@ -6722,6 +6723,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
             HumanLookController.aimAt(hit.getLocation());
             aimStarted = true;
             settleTicks = 0;
+            tempStackSettleTarget = HumanRhythmEngine.exGaussianTicks(2.1, 0.55, 0.75, 1, 4);
             stackNoHitTicks = 0;
         }
 
@@ -6735,12 +6737,13 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
             if (bhr != null) {
                 stackNoHitTicks = 0;
                 boolean stationaryReady = player.isInWater() || StationaryGate.isPlacementReady(player, standingOnTower || needSneak);
-                if (stationaryReady && ++settleTicks >= 2) {
+                if (stationaryReady && ++settleTicks >= tempStackSettleTarget) {
                     InteractionResult res = HumanPlacer.performLegitUseItemOn(
                             mc, player, bhr, false, false, ClickArbiter.Source.SCAFFOLD);
                     if (res.consumesAction()) {
                         clickCooldown = scaffoldPacedCooldown(true);
                         settleTicks = 0;
+                        tempStackSettleTarget = HumanRhythmEngine.exGaussianTicks(2.1, 0.55, 0.75, 1, 4);
                     }
                 }
             } else if (++stackNoHitTicks >= 10) {

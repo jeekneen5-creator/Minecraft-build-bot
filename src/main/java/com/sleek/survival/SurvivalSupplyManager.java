@@ -145,7 +145,11 @@ public final class SurvivalSupplyManager {
     private static int settleTicks = 0;
     private static boolean aimStarted = false;
     private static int chestOpenAttemptIndex = 0;
-    private static final float SESSION_DRAG_SWAP_PROB = RNG.nextBoolean() ? 0.78f : 0.22f;
+    private static float sessionDragSwapProb = RNG.nextBoolean() ? 0.78f : 0.22f;
+
+    public static void resetSessionPersonality() {
+        sessionDragSwapProb = RNG.nextBoolean() ? 0.78f : 0.22f;
+    }
     private static int lootNoChangeTicks = 0;
     private static long lootPrevFingerprint = 0L;
     private static long cachedTagRefreshMs = 0L;
@@ -1290,7 +1294,7 @@ public final class SurvivalSupplyManager {
                 tidyBagFromSlot = -1;
                 tidyBagToSlot = -1;
                 tidyStage = 0;
-                useManualPickupSwap = !player.hasInfiniteMaterials() && RNG.nextFloat() < SESSION_DRAG_SWAP_PROB;
+                useManualPickupSwap = !player.hasInfiniteMaterials() && RNG.nextFloat() < sessionDragSwapProb;
                 dragSlipEmptySlot = -1;
                 sortWasIntentionalAbort = false;
                 sortAbortedCheck = SleekConfig.get().microMistakes && !player.hasInfiniteMaterials() && RNG.nextFloat() < 0.08f;

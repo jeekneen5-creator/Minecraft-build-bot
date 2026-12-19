@@ -1,11 +1,18 @@
 package com.sleek.conformance;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.sleek.SleekClient;
 import com.sleek.config.SleekConfig;
 import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -25,6 +32,8 @@ public final class TranslationProbeGuard {
     private static final ThreadLocal<Integer> SCOPE_DEPTH = ThreadLocal.withInitial(() -> 0);
 
     private static volatile Set<String> cachedModIds = null;
+    private static volatile Set<String> cachedVanillaKeys = null;
+    private static volatile boolean vanillaKeysLoadAttempted = false;
 
     private static final String[] KNOWN_MOD_PREFIXES = {
             "fabric.", "fabric-", "modmenu.", "sodium.", "iris.", "lithium.", "ferritecore.",
@@ -154,7 +163,13 @@ public final class TranslationProbeGuard {
             }
         }
 
-        // If key doesn't match any known vanilla translation/keybind root, suppress conservatively in vanilla-spoof mode
+        // Allow genuine vanilla keys present in the installed client's en_us.json (covers new MC 26.3+ keys)
+        Set<String> vanillaKeys = getVanillaTranslationKeys();
+        if (vanillaKeys != null && vanillaKeys.contains(key)) {
+            return false;
+        }
+
+        // Fall back to prefix matching (or suppress unknown keys when vanilla en_us.json could not be loaded)
         for (String vpfx : VANILLA_KEY_PREFIXES) {
             if (key.startsWith(vpfx)) {
                 // Double-check namespace for dotted vanilla prefixes like block.<modid>. or item.<modid>.
@@ -165,7 +180,40 @@ public final class TranslationProbeGuard {
                 return false;
             }
         }
-        return true;
+        return vanillaKeys == null;
+    }
+
+    private static Set<String> getVanillaTranslationKeys() {
+        Set<String> keys = cachedVanillaKeys;
+        if (keys != null) return keys;
+        if (vanillaKeysLoadAttempted) return null;
+        synchronized (TranslationProbeGuard.class) {
+            if (cachedVanillaKeys != null) return cachedVanillaKeys;
+            if (vanillaKeysLoadAttempted) return null;
+            vanillaKeysLoadAttempted = true;
+            try (InputStream in = Minecraft.class.getResourceAsStream("/assets/minecraft/lang/en_us.json")) {
+                if (in == null) {
+                    SleekClient.debugLog("[TranslationProbeGuard] Could not locate vanilla en_us.json; using prefix fallback.");
+                    return null;
+                }
+                try (InputStreamReader reader = new InputStreamReader(in, StandardCharsets.UTF_8)) {
+                    JsonElement parsed = JsonParser.parseReader(reader);
+                    if (parsed != null && parsed.isJsonObject()) {
+                        JsonObject obj = parsed.getAsJsonObject();
+                        Set<String> collected = new HashSet<>(obj.size());
+                        for (String k : obj.keySet()) {
+                            collected.add(k);
+                        }
+                        Set<String> unmodifiable = Collections.unmodifiableSet(collected);
+                        cachedVanillaKeys = unmodifiable;
+                        return unmodifiable;
+                    }
+                }
+            } catch (Throwable t) {
+                SleekClient.debugLog("[TranslationProbeGuard] Failed reading vanilla en_us.json ({}); using prefix fallback.", t.getMessage());
+            }
+            return null;
+        }
     }
 
     private static Set<String> getLoadedNonVanillaModIds() {

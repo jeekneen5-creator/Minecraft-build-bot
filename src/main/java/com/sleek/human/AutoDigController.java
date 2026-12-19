@@ -209,7 +209,8 @@ public final class AutoDigController {
         postBreakReleaseLag = 0;
         lastObservedPlayerPos = null;
         lastObservedTimeMs = 0L;
-        StaffSafetyGuard.reset();
+        StaffSafetyGuard.clearPendingAlerts();
+        StaffSafetyGuard.playPauseAlertSound(mc);
         if (mc != null && mc.gui != null && mc.gui.hud != null && message != null) {
             mc.gui.hud.setOverlayMessage(Component.literal(message), false);
         }

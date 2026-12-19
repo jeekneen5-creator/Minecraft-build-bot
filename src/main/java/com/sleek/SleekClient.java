@@ -21,6 +21,7 @@ import com.sleek.human.EnderPearlEscapeController;
 import com.sleek.human.GuiCursorMotion;
 import com.sleek.human.HumanLookController;
 import com.sleek.human.HumanPlacer;
+import com.sleek.human.HumanRhythmEngine;
 import com.sleek.human.ManualInputGuard;
 import com.sleek.human.WaterClutchController;
 import com.sleek.human.XpBottleRepairController;
@@ -100,6 +101,8 @@ public class SleekClient implements ClientModInitializer {
             MaterialTracker.invalidateCache();
             ScaffoldController.clearPlacedHistory();
             SurvivalSupplyManager.clearAllDimensions();
+            SurvivalSupplyManager.resetSessionPersonality();
+            HumanRhythmEngine.resetSessionPersonality();
             paused = false;
             lastDimension = null;
             activeWorldKey = null;

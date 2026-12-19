@@ -418,9 +418,10 @@ public final class WaterClutchController {
 
         // Pre-aim progressively downward as we step off the ledge so impact never needs a sudden snap
         float moveYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float targetLeapPitch = 60.0f + RNG.nextFloat() * 11.0f;
-        HumanLookController.steerSmooth(player, moveYaw, targetLeapPitch,
-                10.5f + RNG.nextFloat() * 5.5f, 12.0f + RNG.nextFloat() * 6.0f);
+        float targetLeapPitch = HumanRhythmEngine.softBoundFloat(65.5f + (float) (RNG.nextGaussian() * 2.8), 58.0f, 73.5f);
+        float yawSpeed = HumanRhythmEngine.softBoundFloat(13.2f + (float) (RNG.nextGaussian() * 1.6), 9.5f, 17.5f);
+        float pitchSpeed = HumanRhythmEngine.softBoundFloat(15.0f + (float) (RNG.nextGaussian() * 1.8), 11.0f, 19.5f);
+        HumanLookController.steerSmooth(player, moveYaw, targetLeapPitch, yawSpeed, pitchSpeed);
 
         float relAngle = Mth.wrapDegrees(moveYaw - player.getYRot());
         double relRad = Math.toRadians(relAngle);

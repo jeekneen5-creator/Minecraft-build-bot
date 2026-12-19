@@ -1340,6 +1340,7 @@ public final class HumanPlacer {
                         // Brief 1-tick accidental left-click tap (not held, zero block break)
                         HumanLookController.clearPendingCounts();
                         RotationFreeze.pin(player.getYRot(), player.getXRot());
+                        lastInteractionClickTick = localTick;
                         KeyMapping.click(KeyMappingHelper.getBoundKeyOf(mc.options.keyAttack));
                     }
                     nextAllowedWrongTapTick = localTick + HumanRhythmEngine.exponentialTicks(900.0, 480, 1750);
@@ -1375,6 +1376,7 @@ public final class HumanPlacer {
                         // Queue vanilla keyAttack -> Minecraft.handleKeybinds() executes startAttack() on MISS natively!
                         HumanLookController.clearPendingCounts();
                         RotationFreeze.pin(player.getYRot(), player.getXRot());
+                        lastInteractionClickTick = localTick;
                         KeyMapping.click(KeyMappingHelper.getBoundKeyOf(mc.options.keyAttack));
                     }
                     nextAllowedMissSwingTick = localTick + HumanRhythmEngine.exponentialTicks(640.0, 320, 1280);
@@ -1683,7 +1685,7 @@ public final class HumanPlacer {
                                 skippedUntilTick.put(activeAction.targetPos(), localTick + 50);
                                 clearActiveAim(mc);
                             } else {
-                                cooldownTicks = 4;
+                                cooldownTicks = HumanRhythmEngine.exGaussianTicks(3.8, 0.9, 1.2, 2, 7);
                             }
                             return;
                         }
@@ -5547,7 +5549,8 @@ public final class HumanPlacer {
         walkingToSpot = null;
         lastObservedPlayerPos = null;
         lastObservedTimeMs = 0L;
-        StaffSafetyGuard.reset();
+        StaffSafetyGuard.clearPendingAlerts();
+        StaffSafetyGuard.playPauseAlertSound(mc);
         if (mc != null && mc.gui != null && mc.gui.hud != null && message != null) {
             mc.gui.hud.setOverlayMessage(Component.literal(message), false);
         }

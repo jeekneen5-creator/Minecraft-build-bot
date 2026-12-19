@@ -34,79 +34,16 @@ public final class HumanRhythmEngine {
     // -------------------------------------------------------------------------
     // Per-session drawn anchors (every session draws >24 independent continuous
     // traits; live working values undergo slow bounded OU drift in-session).
+    // Re-drawn cleanly on disconnect via resetSessionPersonality().
     // -------------------------------------------------------------------------
-    private static final double SESSION_DOMINANT_DIR = RNG.nextBoolean() ? 1.0 : -1.0; // dimensionless sign {-1, +1}
-
-    private static final double ANCHOR_HANDEDNESS_ASYM = nextLogNormalRaw(0.068, 0.22); // dimensionless speed ratio delta
-    private static final double ANCHOR_BOW_RATIO = softBound(RNG.nextGaussian() * 0.11, -0.26, 0.26); // dimensionless ratio
-    private static final double ANCHOR_BOW_DEG_PER_UNIT = nextLogNormalRaw(0.14, 0.18); // deg per unit bow ratio
-    private static final double ANCHOR_PACE_BIAS = softBound(RNG.nextGaussian() * 0.045, -0.10, 0.10); // dimensionless pace offset
-    private static final double ANCHOR_SCROLL_PREF_BIAS = softBound(RNG.nextGaussian() * 0.08, -0.18, 0.18);
-    private static final double ANCHOR_SPRINT_JUMP_HABIT = 0.56 + nextBetaRaw(2.4, 2.0) * 0.34; // probability in (0.56, 0.90)
-    private static final double ANCHOR_TOGGLE_SPRINT_PROB = 0.22 + nextBetaRaw(1.8, 1.8) * 0.56;
-
-    // Click recoil bias in raw mouse counts: X strictly coupled to -SESSION_DOMINANT_DIR
-    private static final double ANCHOR_RECOIL_MAG_X_COUNTS = nextLogNormalRaw(0.24, 0.22); // counts
-    private static final double ANCHOR_RECOIL_Y_COUNTS = nextLogNormalRaw(0.26, 0.20);     // counts (+downward)
-
-    // Flow warm-up: per-session ceiling & warm-up length (in actions)
-    private static final double ANCHOR_WARMUP_CEILING = nextLogNormalRaw(0.092, 0.18);
-    private static final double ANCHOR_WARMUP_LENGTH = nextLogNormalRaw(6.5, 0.28);
-
-    // Post-error slowing: per-session ceiling, error magnitude, and decay length
-    private static final double ANCHOR_ERROR_CEILING = nextLogNormalRaw(0.29, 0.18);
-    private static final double ANCHOR_ERROR_MAGNITUDE = nextLogNormalRaw(0.16, 0.22);
-    private static final double ANCHOR_ERROR_DECAY_ACTIONS = nextLogNormalRaw(1.85, 0.20);
-
-    // Fatigue: per-session slope (drifts within session), ceiling, and rest-recovery tau (ticks)
-    private static final double ANCHOR_FATIGUE_SLOPE = nextLogNormalRaw(0.00055, 0.28);
-    private static final double ANCHOR_FATIGUE_CEILING = nextLogNormalRaw(0.275, 0.20);
-    private static final double ANCHOR_REST_RECOVERY_TAU = nextLogNormalRaw(5600.0, 0.22);
-
-    // Volatility OU: per-session draw-dependent soft bounds, mean, reversion, and shock sigma
-    private static final double ANCHOR_VOL_MEAN = nextLogNormalRaw(1.0, 0.045);
-    private static final double ANCHOR_VOL_LO_OFFSET = nextLogNormalRaw(0.22, 0.16);
-    private static final double ANCHOR_VOL_HI_OFFSET = nextLogNormalRaw(0.32, 0.16);
-    private static final double ANCHOR_VOL_THETA = nextLogNormalRaw(0.14, 0.18);
-    private static final double ANCHOR_VOL_SIGMA = nextLogNormalRaw(0.065, 0.16);
-
-    // Material switch costs: per-session simple & complex multipliers
-    private static final double ANCHOR_SWITCH_SIMPLE_SCALE = nextLogNormalRaw(1.0, 0.18);
-    private static final double ANCHOR_SWITCH_COMPLEX_SCALE = nextLogNormalRaw(1.0, 0.20);
-
-    // Head rotation underdamped spring: per-session damping ratio zeta & natural frequency scale
-    private static final double ANCHOR_HEAD_DAMPING = softBound(0.64 + RNG.nextGaussian() * 0.045, 0.54, 0.74);
-    private static final double ANCHOR_HEAD_OMEGA_SCALE = nextLogNormalRaw(1.0, 0.12);
-    private static final double ANCHOR_AIM_END_BIAS_YAW_DEG = -SESSION_DOMINANT_DIR * nextLogNormalRaw(0.09, 0.30);
-    private static final double ANCHOR_AIM_END_BIAS_PITCH_DEG = softBound(0.04 + RNG.nextGaussian() * 0.07, -0.18, 0.22);
-
-    // Path selection: per-session waypoint perturbation, lateral bias, backtrack prob, route temperature & noise
-    private static final double ANCHOR_WP_PERTURB_SCALE = nextLogNormalRaw(0.135, 0.22); // blocks
-    private static final double ANCHOR_WP_LATERAL_BIAS = softBound(SESSION_DOMINANT_DIR * 0.024 + RNG.nextGaussian() * 0.016, -0.065, 0.065); // blocks
-    private static final double ANCHOR_BACKTRACK_PROB = nextLogNormalRaw(0.045, 0.28);
-    private static final double ANCHOR_ROUTE_TEMP = nextLogNormalRaw(0.38, 0.25);
-    private static final double ANCHOR_ROUTE_NOISE_SCALE = nextLogNormalRaw(0.30, 0.20);
-    private static final double ANCHOR_WALK_YAW_BIAS_DEG = softBound(SESSION_DOMINANT_DIR * 0.18 + RNG.nextGaussian() * 0.14, -0.55, 0.55);
-    private static final double ANCHOR_WALK_PITCH_BIAS_DEG = softBound(0.25 + RNG.nextGaussian() * 0.35, -0.90, 1.40);
+    private static double sessionDominantDir = 1.0; // dimensionless sign {-1, +1}
 
     // Approach face offset: entry Beta(2.2, 3.4) concentration drift & noise centre around -0.06b
     private static final double ENTRY_BETA_ALPHA_BASE = 2.2;
     private static final double ENTRY_BETA_BETA_BASE = 3.4; // exact mean = 2.2 / 5.6 = 0.392857
-    private static final double ANCHOR_ENTRY_CONC_SCALE = nextLogNormalRaw(1.0, 0.12);
-    private static final double ANCHOR_FACE_NOISE_CENTER_B = softBound(-0.06 + RNG.nextGaussian() * 0.012, -0.095, -0.025); // centred on -0.06b
-
-    // Hotkey slot 4 rounding-corrected continuous median (ticks): preserves 34.4%/58.0%/7.6% 0/1/2 mix under Math.round
-    private static final double ANCHOR_SLOT4_MEDIAN_TICKS = nextLogNormalRaw(0.6354, 0.06);
-    private static final double ANCHOR_SLOT4_SIGMA = nextLogNormalRaw(0.5984, 0.05);
-    private static final double ANCHOR_HOME_MEDIAN_TICKS = nextLogNormalRaw(0.340, 0.06);
-    private static final double ANCHOR_HOME_SIGMA = nextLogNormalRaw(0.500, 0.05);
-
-    // Job 1: Power-law overshoot anchors (replacing OVERSHOOT_GAIN; 43 anchors total)
-    private static final double ANCHOR_OVERSHOOT_BASE = softBound(nextLogNormalRaw(0.060, 0.30), 0.035, 0.095);
-    private static final double ANCHOR_OVERSHOOT_GROWTH = softBound(nextLogNormalRaw(1.30, 0.09), 1.05, 1.45);
 
     // -------------------------------------------------------------------------
-    // Job 1: Shared latent factor consolidation (exact 3 slow bounded OU latents
+    // Shared latent factor consolidation (exact 3 slow bounded OU latents
     // + independent per-anchor residual OU; 65-80% latent / 20-35% residual split)
     // -------------------------------------------------------------------------
     private static final int LAT_VITALITY = RhythmMath.LAT_VITALITY;    // high = faster, fewer errors, tighter aim
@@ -117,16 +54,8 @@ public final class HumanRhythmEngine {
     private static final double LATENT_BOUNDED_SD = RhythmMath.LATENT_BOUNDED_SD;
 
     // Slow OU reversion rates drawn once per session strictly inside [0.008, 0.025]
-    private static final double[] LATENT_THETA = new double[]{
-            0.009 + RNG.nextDouble() * 0.006, // VITALITY:   [0.009, 0.015]
-            0.015 + RNG.nextDouble() * 0.009, // AROUSAL:    [0.015, 0.024]
-            0.011 + RNG.nextDouble() * 0.008  // STEADINESS: [0.011, 0.019]
-    };
-    private static final double[] rawLatents = new double[]{
-            RNG.nextGaussian(),
-            RNG.nextGaussian(),
-            RNG.nextGaussian()
-    };
+    private static final double[] LATENT_THETA = new double[NUM_LATENTS];
+    private static final double[] rawLatents = new double[NUM_LATENTS];
 
     // Anchor indices (41 pre-existing anchors + OVERSHOOT_BASE + OVERSHOOT_GROWTH = 43 total)
     private static final int IDX_HANDEDNESS_ASYM = 0;
@@ -217,130 +146,207 @@ public final class HumanRhythmEngine {
     // Continuous non-saturating dynamical motor states (double precision eliminates float32 boundary repeats)
     private static double flowWarmth = 0.0;
     private static double fatigueLevel = 0.0;
-    private static double volatilityScale = ANCHOR_VOL_MEAN;
+    private static double volatilityScale = 1.0;
     private static double postErrorSlowdown = 0.0;
-    private static double posturalPhase = RNG.nextDouble() * Math.PI * 2.0;
+    private static double posturalPhase = 0.0;
 
     static {
-        // Initialize every anchor's session base, signed normalized latent loadings, and independent residual OU.
-        // Fixed sign rules: 0 = Rademacher(p=0.5), -1 = strictly negative, +1 = strictly positive.
-        // Shared per-session sign ties for coupled biomechanical pairs (Job 2 items 7 & 8)
+        resetSessionPersonality();
+    }
+
+    /**
+     * Draws a fresh set of per-session biomechanical anchors, latent OU factors, pink-noise
+     * history, and motor states so reconnecting to a new server never reuses the previous
+     * session's exact handedness, bow bias, recoil sign, or pacing signature.
+     */
+    public static synchronized void resetSessionPersonality() {
+        sessionDominantDir = RNG.nextBoolean() ? 1.0 : -1.0;
+
+        LATENT_THETA[LAT_VITALITY] = 0.009 + RNG.nextDouble() * 0.006;   // [0.009, 0.015]
+        LATENT_THETA[LAT_AROUSAL] = 0.015 + RNG.nextDouble() * 0.009;    // [0.015, 0.024]
+        LATENT_THETA[LAT_STEADINESS] = 0.011 + RNG.nextDouble() * 0.008; // [0.011, 0.019]
+        for (int i = 0; i < NUM_LATENTS; i++) {
+            rawLatents[i] = RNG.nextGaussian();
+        }
+
+        double handednessAsym = nextLogNormalRaw(0.068, 0.22);
+        double bowRatio = softBound(RNG.nextGaussian() * 0.11, -0.26, 0.26);
+        double bowDegPerUnit = nextLogNormalRaw(0.14, 0.18);
+        double paceBias = softBound(RNG.nextGaussian() * 0.045, -0.10, 0.10);
+        double scrollPrefBias = softBound(RNG.nextGaussian() * 0.08, -0.18, 0.18);
+        double sprintJumpHabit = 0.56 + nextBetaRaw(2.4, 2.0) * 0.34;
+        double toggleSprintProb = 0.22 + nextBetaRaw(1.8, 1.8) * 0.56;
+
+        double recoilMagXCounts = nextLogNormalRaw(0.24, 0.22);
+        double recoilYCounts = nextLogNormalRaw(0.26, 0.20);
+
+        double warmUpCeiling = nextLogNormalRaw(0.092, 0.18);
+        double warmUpLength = nextLogNormalRaw(6.5, 0.28);
+
+        double errorCeiling = nextLogNormalRaw(0.29, 0.18);
+        double errorMagnitude = nextLogNormalRaw(0.16, 0.22);
+        double errorDecayActions = nextLogNormalRaw(1.85, 0.20);
+
+        double fatigueSlope = nextLogNormalRaw(0.00055, 0.28);
+        double fatigueCeiling = nextLogNormalRaw(0.275, 0.20);
+        double restRecoveryTau = nextLogNormalRaw(5600.0, 0.22);
+
+        double volMean = nextLogNormalRaw(1.0, 0.045);
+        double volLoOffset = nextLogNormalRaw(0.22, 0.16);
+        double volHiOffset = nextLogNormalRaw(0.32, 0.16);
+        double volTheta = nextLogNormalRaw(0.14, 0.18);
+        double volSigma = nextLogNormalRaw(0.065, 0.16);
+
+        double switchSimpleScale = nextLogNormalRaw(1.0, 0.18);
+        double switchComplexScale = nextLogNormalRaw(1.0, 0.20);
+
+        double headDamping = softBound(0.64 + RNG.nextGaussian() * 0.045, 0.54, 0.74);
+        double headOmegaScale = nextLogNormalRaw(1.0, 0.12);
+        double aimEndBiasYawDeg = -sessionDominantDir * nextLogNormalRaw(0.09, 0.30);
+        double aimEndBiasPitchDeg = softBound(0.04 + RNG.nextGaussian() * 0.07, -0.18, 0.22);
+
+        double wpPerturbScale = nextLogNormalRaw(0.135, 0.22);
+        double wpLateralBias = softBound(sessionDominantDir * 0.024 + RNG.nextGaussian() * 0.016, -0.065, 0.065);
+        double backtrackProb = nextLogNormalRaw(0.045, 0.28);
+        double routeTemp = nextLogNormalRaw(0.38, 0.25);
+        double routeNoiseScale = nextLogNormalRaw(0.30, 0.20);
+        double walkYawBiasDeg = softBound(sessionDominantDir * 0.18 + RNG.nextGaussian() * 0.14, -0.55, 0.55);
+        double walkPitchBiasDeg = softBound(0.25 + RNG.nextGaussian() * 0.35, -0.90, 1.40);
+
+        double entryConcScale = nextLogNormalRaw(1.0, 0.12);
+        double faceNoiseCenterB = softBound(-0.06 + RNG.nextGaussian() * 0.012, -0.095, -0.025);
+
+        double slot4MedianTicks = nextLogNormalRaw(0.6354, 0.06);
+        double slot4Sigma = nextLogNormalRaw(0.5984, 0.05);
+        double homeMedianTicks = nextLogNormalRaw(0.340, 0.06);
+        double homeSigma = nextLogNormalRaw(0.500, 0.05);
+
+        double overshootBase = softBound(nextLogNormalRaw(0.060, 0.30), 0.035, 0.095);
+        double overshootGrowth = softBound(nextLogNormalRaw(1.30, 0.09), 1.05, 1.45);
+
+        // Shared per-session sign ties for coupled biomechanical pairs
         int bowSteadinessSign = RNG.nextBoolean() ? 1 : -1;
         int recoilArousalSign = RNG.nextBoolean() ? 1 : -1;
 
-        initAnchor(IDX_HANDEDNESS_ASYM, ANCHOR_HANDEDNESS_ASYM,
+        for (int i = 0; i < NUM_ANCHORS; i++) {
+            for (int j = 0; j < NUM_LATENTS; j++) {
+                ANCHOR_NORM_LOADINGS[i][j] = 0.0;
+                ANCHOR_LOADINGS[i][j] = 0.0;
+            }
+        }
+
+        initAnchor(IDX_HANDEDNESS_ASYM, handednessAsym,
                 new int[]{LAT_STEADINESS, LAT_AROUSAL}, new int[]{0, 0}, 0.085, 0.045, false, 0.0, 0.0);
-        // Item 8: BOW_DEG_PER_UNIT carries STEADINESS at full magnitude (1.00); BOW_RATIO loads |0.30|
-        // on STEADINESS with the same sign (+0.70 Rademacher on AROUSAL so total magnitude = 1.00).
-        initAnchorWeighted(IDX_BOW_RATIO, ANCHOR_BOW_RATIO,
+        initAnchorWeighted(IDX_BOW_RATIO, bowRatio,
                 new int[]{LAT_STEADINESS, LAT_AROUSAL}, new double[]{0.30, 0.70},
                 new int[]{bowSteadinessSign, 0}, 0.140, 0.045, true, -0.32, 0.32);
-        initAnchor(IDX_BOW_DEG_PER_UNIT, ANCHOR_BOW_DEG_PER_UNIT,
+        initAnchor(IDX_BOW_DEG_PER_UNIT, bowDegPerUnit,
                 new int[]{LAT_STEADINESS}, new int[]{bowSteadinessSign}, 0.085, 0.045, false, 0.0, 0.0);
-        initAnchor(IDX_PACE_BIAS, ANCHOR_PACE_BIAS,
+        initAnchor(IDX_PACE_BIAS, paceBias,
                 new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.160, 0.025, true, -0.14, 0.14);
-        initAnchor(IDX_SCROLL_PREF_BIAS, ANCHOR_SCROLL_PREF_BIAS,
+        initAnchor(IDX_SCROLL_PREF_BIAS, scrollPrefBias,
                 new int[]{LAT_AROUSAL, LAT_VITALITY}, new int[]{0, 0}, 0.140, 0.025, true, -0.24, 0.24);
-        initAnchor(IDX_SPRINT_JUMP_HABIT, ANCHOR_SPRINT_JUMP_HABIT,
+        initAnchor(IDX_SPRINT_JUMP_HABIT, sprintJumpHabit,
                 new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.065, 0.025, true, 0.45, 0.94);
-        initAnchor(IDX_TOGGLE_SPRINT_PROB, ANCHOR_TOGGLE_SPRINT_PROB,
+        initAnchor(IDX_TOGGLE_SPRINT_PROB, toggleSprintProb,
                 new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.095, 0.025, true, 0.12, 0.88);
 
-        // Item 7: RECOIL_MAG_X_COUNTS and RECOIL_Y_COUNTS share the same per-session AROUSAL sign
-        initAnchor(IDX_RECOIL_MAG_X_COUNTS, ANCHOR_RECOIL_MAG_X_COUNTS,
+        initAnchor(IDX_RECOIL_MAG_X_COUNTS, recoilMagXCounts,
                 new int[]{LAT_STEADINESS, LAT_AROUSAL}, new int[]{0, recoilArousalSign}, 0.100, 0.050, false, 0.0, 0.0);
-        initAnchor(IDX_RECOIL_Y_COUNTS, ANCHOR_RECOIL_Y_COUNTS,
+        initAnchor(IDX_RECOIL_Y_COUNTS, recoilYCounts,
                 new int[]{LAT_STEADINESS, LAT_AROUSAL}, new int[]{0, recoilArousalSign}, 0.100, 0.050, false, 0.0, 0.0);
 
-        initAnchor(IDX_WARMUP_CEILING, ANCHOR_WARMUP_CEILING,
+        initAnchor(IDX_WARMUP_CEILING, warmUpCeiling,
                 new int[]{LAT_VITALITY}, new int[]{0}, 0.090, 0.030, false, 0.0, 0.0);
-        initAnchor(IDX_WARMUP_LENGTH, ANCHOR_WARMUP_LENGTH,
+        initAnchor(IDX_WARMUP_LENGTH, warmUpLength,
                 new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.105, 0.030, false, 0.0, 0.0);
 
-        initAnchor(IDX_ERROR_CEILING, ANCHOR_ERROR_CEILING,
+        initAnchor(IDX_ERROR_CEILING, errorCeiling,
                 new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.090, 0.030, false, 0.0, 0.0);
-        // Item 9: ERROR_MAGNITUDE loads strictly positively on AROUSAL (arousal buys speed at cost of accuracy)
-        initAnchor(IDX_ERROR_MAGNITUDE, ANCHOR_ERROR_MAGNITUDE,
+        initAnchor(IDX_ERROR_MAGNITUDE, errorMagnitude,
                 new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, +1}, 0.105, 0.030, false, 0.0, 0.0);
-        initAnchor(IDX_ERROR_DECAY_ACTIONS, ANCHOR_ERROR_DECAY_ACTIONS,
+        initAnchor(IDX_ERROR_DECAY_ACTIONS, errorDecayActions,
                 new int[]{LAT_VITALITY}, new int[]{0}, 0.090, 0.030, false, 0.0, 0.0);
 
-        // Physically constrained: fatigue parameters load strictly negatively on VITALITY
-        initAnchor(IDX_FATIGUE_SLOPE, ANCHOR_FATIGUE_SLOPE,
+        initAnchor(IDX_FATIGUE_SLOPE, fatigueSlope,
                 new int[]{LAT_VITALITY}, new int[]{-1}, 0.160, 0.025, false, 0.0, 0.0);
-        initAnchor(IDX_FATIGUE_CEILING, ANCHOR_FATIGUE_CEILING,
+        initAnchor(IDX_FATIGUE_CEILING, fatigueCeiling,
                 new int[]{LAT_VITALITY}, new int[]{-1}, 0.090, 0.025, false, 0.0, 0.0);
-        initAnchor(IDX_REST_RECOVERY_TAU, ANCHOR_REST_RECOVERY_TAU,
+        initAnchor(IDX_REST_RECOVERY_TAU, restRecoveryTau,
                 new int[]{LAT_VITALITY}, new int[]{-1}, 0.095, 0.025, false, 0.0, 0.0);
 
-        initAnchor(IDX_VOL_MEAN, ANCHOR_VOL_MEAN,
+        initAnchor(IDX_VOL_MEAN, volMean,
                 new int[]{LAT_AROUSAL, LAT_VITALITY}, new int[]{0, 0}, 0.048, 0.030, false, 0.0, 0.0);
-        initAnchor(IDX_VOL_LO_OFFSET, ANCHOR_VOL_LO_OFFSET,
+        initAnchor(IDX_VOL_LO_OFFSET, volLoOffset,
                 new int[]{LAT_AROUSAL}, new int[]{0}, 0.085, 0.030, false, 0.0, 0.0);
-        initAnchor(IDX_VOL_HI_OFFSET, ANCHOR_VOL_HI_OFFSET,
+        initAnchor(IDX_VOL_HI_OFFSET, volHiOffset,
                 new int[]{LAT_AROUSAL}, new int[]{0}, 0.085, 0.030, false, 0.0, 0.0);
-        initAnchor(IDX_VOL_THETA, ANCHOR_VOL_THETA,
+        initAnchor(IDX_VOL_THETA, volTheta,
                 new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{0, 0}, 0.085, 0.030, false, 0.0, 0.0);
-        initAnchor(IDX_VOL_SIGMA, ANCHOR_VOL_SIGMA,
+        initAnchor(IDX_VOL_SIGMA, volSigma,
                 new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{0, 0}, 0.085, 0.030, false, 0.0, 0.0);
 
-        initAnchor(IDX_SWITCH_SIMPLE_SCALE, ANCHOR_SWITCH_SIMPLE_SCALE,
+        initAnchor(IDX_SWITCH_SIMPLE_SCALE, switchSimpleScale,
                 new int[]{LAT_AROUSAL, LAT_VITALITY}, new int[]{0, 0}, 0.095, 0.030, false, 0.0, 0.0);
-        initAnchor(IDX_SWITCH_COMPLEX_SCALE, ANCHOR_SWITCH_COMPLEX_SCALE,
+        initAnchor(IDX_SWITCH_COMPLEX_SCALE, switchComplexScale,
                 new int[]{LAT_AROUSAL, LAT_VITALITY}, new int[]{0, 0}, 0.095, 0.030, false, 0.0, 0.0);
 
-        // Physically constrained: steadiness increases head damping (reduces overshoot)
-        initAnchor(IDX_HEAD_DAMPING, ANCHOR_HEAD_DAMPING,
+        initAnchor(IDX_HEAD_DAMPING, headDamping,
                 new int[]{LAT_STEADINESS, LAT_AROUSAL}, new int[]{+1, 0}, 0.060, 0.055, true, 0.50, 0.78);
-        initAnchor(IDX_HEAD_OMEGA_SCALE, ANCHOR_HEAD_OMEGA_SCALE,
+        initAnchor(IDX_HEAD_OMEGA_SCALE, headOmegaScale,
                 new int[]{LAT_AROUSAL, LAT_VITALITY}, new int[]{0, 0}, 0.075, 0.050, false, 0.0, 0.0);
-        initAnchor(IDX_AIM_END_BIAS_YAW_DEG, ANCHOR_AIM_END_BIAS_YAW_DEG,
+        initAnchor(IDX_AIM_END_BIAS_YAW_DEG, aimEndBiasYawDeg,
                 new int[]{LAT_STEADINESS, LAT_VITALITY}, new int[]{0, 0}, 0.130, 0.050, true, -0.32, 0.32);
-        initAnchor(IDX_AIM_END_BIAS_PITCH_DEG, ANCHOR_AIM_END_BIAS_PITCH_DEG,
+        initAnchor(IDX_AIM_END_BIAS_PITCH_DEG, aimEndBiasPitchDeg,
                 new int[]{LAT_STEADINESS, LAT_VITALITY}, new int[]{0, 0}, 0.130, 0.050, true, -0.26, 0.30);
 
-        // Item 6: WP_PERTURB_SCALE loads strictly negatively on STEADINESS (steadier motor control -> less wobble)
-        initAnchor(IDX_WP_PERTURB_SCALE, ANCHOR_WP_PERTURB_SCALE,
+        initAnchor(IDX_WP_PERTURB_SCALE, wpPerturbScale,
                 new int[]{LAT_STEADINESS, LAT_AROUSAL}, new int[]{-1, 0}, 0.105, 0.055, false, 0.0, 0.0);
-        initAnchor(IDX_WP_LATERAL_BIAS, ANCHOR_WP_LATERAL_BIAS,
+        initAnchor(IDX_WP_LATERAL_BIAS, wpLateralBias,
                 new int[]{LAT_STEADINESS}, new int[]{0}, 0.140, 0.050, true, -0.085, 0.085);
-        initAnchor(IDX_BACKTRACK_PROB, ANCHOR_BACKTRACK_PROB,
+        initAnchor(IDX_BACKTRACK_PROB, backtrackProb,
                 new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{0, 0}, 0.105, 0.055, true, 0.008, 0.12);
-        initAnchor(IDX_ROUTE_TEMP, ANCHOR_ROUTE_TEMP,
+        initAnchor(IDX_ROUTE_TEMP, routeTemp,
                 new int[]{LAT_AROUSAL, LAT_VITALITY}, new int[]{0, 0}, 0.115, 0.055, false, 0.0, 0.0);
-        initAnchor(IDX_ROUTE_NOISE_SCALE, ANCHOR_ROUTE_NOISE_SCALE,
+        initAnchor(IDX_ROUTE_NOISE_SCALE, routeNoiseScale,
                 new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{0, 0}, 0.105, 0.055, false, 0.0, 0.0);
-        initAnchor(IDX_WALK_YAW_BIAS_DEG, ANCHOR_WALK_YAW_BIAS_DEG,
+        initAnchor(IDX_WALK_YAW_BIAS_DEG, walkYawBiasDeg,
                 new int[]{LAT_STEADINESS}, new int[]{0}, 0.140, 0.050, true, -0.80, 0.80);
-        initAnchor(IDX_WALK_PITCH_BIAS_DEG, ANCHOR_WALK_PITCH_BIAS_DEG,
+        initAnchor(IDX_WALK_PITCH_BIAS_DEG, walkPitchBiasDeg,
                 new int[]{LAT_STEADINESS}, new int[]{0}, 0.140, 0.050, true, -1.20, 1.80);
 
-        initAnchor(IDX_ENTRY_CONC_SCALE, ANCHOR_ENTRY_CONC_SCALE,
+        initAnchor(IDX_ENTRY_CONC_SCALE, entryConcScale,
                 new int[]{LAT_STEADINESS, LAT_VITALITY}, new int[]{0, 0}, 0.085, 0.030, false, 0.0, 0.0);
-        initAnchor(IDX_FACE_NOISE_CENTER_B, ANCHOR_FACE_NOISE_CENTER_B,
+        initAnchor(IDX_FACE_NOISE_CENTER_B, faceNoiseCenterB,
                 new int[]{LAT_STEADINESS}, new int[]{0}, 0.085, 0.030, true, -0.11, -0.015);
 
-        initAnchor(IDX_SLOT4_MEDIAN_TICKS, ANCHOR_SLOT4_MEDIAN_TICKS,
+        initAnchor(IDX_SLOT4_MEDIAN_TICKS, slot4MedianTicks,
                 new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.055, 0.030, false, 0.0, 0.0);
-        initAnchor(IDX_SLOT4_SIGMA, ANCHOR_SLOT4_SIGMA,
+        initAnchor(IDX_SLOT4_SIGMA, slot4Sigma,
                 new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{0, 0}, 0.050, 0.030, false, 0.0, 0.0);
-        initAnchor(IDX_HOME_MEDIAN_TICKS, ANCHOR_HOME_MEDIAN_TICKS,
+        initAnchor(IDX_HOME_MEDIAN_TICKS, homeMedianTicks,
                 new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.055, 0.030, false, 0.0, 0.0);
-        initAnchor(IDX_HOME_SIGMA, ANCHOR_HOME_SIGMA,
+        initAnchor(IDX_HOME_SIGMA, homeSigma,
                 new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{0, 0}, 0.050, 0.030, false, 0.0, 0.0);
 
-        // Job 1 items 2 & 4: OVERSHOOT_BASE and OVERSHOOT_GROWTH both load AROUSAL(+) and STEADINESS(-)
-        initAnchor(IDX_OVERSHOOT_BASE, ANCHOR_OVERSHOOT_BASE,
+        initAnchor(IDX_OVERSHOOT_BASE, overshootBase,
                 new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{+1, -1}, 0.115, 0.050, true, 0.035, 0.095);
-        initAnchor(IDX_OVERSHOOT_GROWTH, ANCHOR_OVERSHOOT_GROWTH,
+        initAnchor(IDX_OVERSHOOT_GROWTH, overshootGrowth,
                 new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{+1, -1}, 0.060, 0.050, true, 1.05, 1.45);
 
+        pinkCounter = 0;
+        pinkSum = 0.0;
         for (int i = 0; i < PINK_OCTAVES; i++) {
             double v = RNG.nextDouble() * 2.0 - 1.0;
             PINK_ROWS[i] = v;
             pinkSum += v;
         }
         currentPink = Math.tanh(pinkSum / PINK_OCTAVES);
+        flowWarmth = 0.0;
+        fatigueLevel = 0.0;
+        volatilityScale = composeAnchor(IDX_VOL_MEAN);
+        postErrorSlowdown = 0.0;
+        posturalPhase = RNG.nextDouble() * Math.PI * 2.0;
     }
 
     private HumanRhythmEngine() {}
@@ -743,13 +749,13 @@ public final class HumanRhythmEngine {
 
     /** Dimensionless handedness sign: +1.0 (clockwise/right dominant) or -1.0 (CCW/left dominant). */
     public static float getDominantDir() {
-        return (float) SESSION_DOMINANT_DIR;
+        return (float) sessionDominantDir;
     }
 
     /** Dimensionless speed multiplier for a yaw turn of {@code yawDiff} degrees (latent + residual OU). */
     public static float getHandednessMultiplier(float yawDiff) {
         if (Math.abs(yawDiff) < 1.0e-3f) return 1.0f;
-        boolean dominant = Math.signum(yawDiff) == (float) SESSION_DOMINANT_DIR;
+        boolean dominant = Math.signum(yawDiff) == (float) sessionDominantDir;
         double asym = composeAnchor(IDX_HANDEDNESS_ASYM);
         return (float) (dominant ? (1.0 + asym) : (1.0 - asym));
     }
@@ -781,9 +787,9 @@ public final class HumanRhythmEngine {
         return composeAnchor(IDX_TOGGLE_SPRINT_PROB);
     }
 
-    /** Horizontal click recoil bias in raw mouse counts, strictly coupled to -SESSION_DOMINANT_DIR. */
+    /** Horizontal click recoil bias in raw mouse counts, strictly coupled to -sessionDominantDir. */
     public static float getRecoilBiasCountsX() {
-        return (float) (-SESSION_DOMINANT_DIR * composeAnchor(IDX_RECOIL_MAG_X_COUNTS));
+        return (float) (-sessionDominantDir * composeAnchor(IDX_RECOIL_MAG_X_COUNTS));
     }
 
     /** Legacy alias for {@link #getRecoilBiasCountsX()} (raw mouse counts). */
