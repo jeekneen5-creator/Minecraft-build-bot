@@ -47,7 +47,7 @@ import java.util.Random;
 import java.util.Set;
 
 public final class HumanNavigator {
-    private static final Random RNG = new Random();
+    private static final Random RNG = HumanRhythmEngine.getRng();
     private static final int MAX_ASTAR_NODES = 3000;
     private static final int MAX_LONG_ASTAR_NODES = 10000;
     private static final long SHORT_ASTAR_BUDGET_NS = 3_500_000L;

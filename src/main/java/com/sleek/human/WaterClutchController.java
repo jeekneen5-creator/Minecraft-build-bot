@@ -32,13 +32,13 @@ import java.util.Set;
 
 /**
  * 100% legit, human-like Water Bucket Clutch & High-Ledge Safe Water Descent controller.
- * - Uses real GCD-quantized downward camera tracking, real POV raycasts, and MC 26.3's gameMode.useItem().
+ * - Uses real GCD-quantized downward camera tracking, real POV raycasts, and HumanPlacer.performLegitUseItemOn().
  * - Places water ~1.8-2.8 blocks before landing (ping-tolerant, like a real survival player!)
  *   and cleanly scoops the water back up a few ticks after landing.
  * - Never intentionally clutches onto delicate redstone circuits (3x3 clear check).
  */
 public final class WaterClutchController {
-    private static final Random RNG = new Random();
+    private static final Random RNG = HumanRhythmEngine.getRng();
 
     public enum Phase {
         IDLE,

@@ -68,7 +68,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 
 public final class SurvivalSupplyManager {
-    private static final Random RNG = new Random();
+    private static final Random RNG = HumanRhythmEngine.getRng();
     private static final double REACH = 4.25;
     private static final double EYE_HEIGHT = 1.62;
     private static final Item[] SAFE_TEMP_SOLID_ITEMS = {

@@ -72,4 +72,35 @@ class LookTrajectoryMathTest {
                 0.0, -12.0, degPerCount, 20.0, 0.0, -88.0, rng);
         assertTrue(-88.0 + pitchLow.countsY() * degPerCount >= -90.0 - 1e-9);
     }
+
+    @Test
+    void extremeFlickOvershootStaysBelowNaturalCeiling() {
+        double angularDist = 180.0;
+        double zeta = LookTrajectoryMath.overshootToDampingRatio(angularDist, 0.095, 1.45, 0.64);
+        double mp = Math.exp(-Math.PI * zeta / Math.sqrt(1.0 - zeta * zeta));
+        double peakOvershootDeg = mp * angularDist;
+        assertTrue(peakOvershootDeg < LookTrajectoryMath.MAX_NATURAL_OVERSHOOT_DEG,
+                "Expected 180 deg worst-case overshoot < 18 deg, got " + peakOvershootDeg);
+        assertTrue(peakOvershootDeg > 10.0,
+                "Expected large flick to still exhibit natural overshoot, got " + peakOvershootDeg);
+    }
+
+    @Test
+    void accumulateTickCountsMagNeverCancelsOnSignFlip() {
+        double mag = 0.0;
+        mag = LookTrajectoryMath.accumulateTickCountsMag(mag, 10L, 0L);
+        mag = LookTrajectoryMath.accumulateTickCountsMag(mag, -10L, 0L);
+        assertEquals(20.0, mag, 1e-9);
+        mag = LookTrajectoryMath.accumulateTickCountsMag(mag, 3L, 4L);
+        assertEquals(25.0, mag, 1e-9);
+    }
+
+    @Test
+    void clampTowardPendingRespectsSignAndMagnitude() {
+        assertEquals(3L, LookTrajectoryMath.clampTowardPending(5L, 3L));
+        assertEquals(0L, LookTrajectoryMath.clampTowardPending(-2L, 3L));
+        assertEquals(-3L, LookTrajectoryMath.clampTowardPending(-5L, -3L));
+        assertEquals(0L, LookTrajectoryMath.clampTowardPending(2L, -3L));
+        assertEquals(0L, LookTrajectoryMath.clampTowardPending(4L, 0L));
+    }
 }

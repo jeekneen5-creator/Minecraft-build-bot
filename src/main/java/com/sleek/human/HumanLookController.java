@@ -2,6 +2,8 @@ package com.sleek.human;
 
 import com.sleek.config.SleekConfig;
 import com.sleek.conformance.RotationFreeze;
+import com.sleek.human.core.LookTrajectoryMath;
+import com.sleek.human.core.RhythmMath;
 import com.sleek.mixin.LocalPlayerAccessor;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -11,7 +13,7 @@ import net.minecraft.world.phys.Vec3;
 import java.util.Random;
 
 public final class HumanLookController {
-    private static final Random RNG = new Random();
+    private static final Random RNG = HumanRhythmEngine.getRng();
 
     private static Vec3 targetPoint = null;
     private static float startYaw, startPitch;
@@ -64,6 +66,7 @@ public final class HumanLookController {
     private static long pendingCountsY = 0L;
     private static long tickTotalCountsX = 0L;
     private static long tickTotalCountsY = 0L;
+    private static double tickTraveledCountsMag = 0.0;
     private static double carryX = 0.0;
     private static double carryY = 0.0;
     private static long lastFrameNanos = 0L;
@@ -157,17 +160,13 @@ public final class HumanLookController {
         double plannedTicksCont = HumanRhythmEngine.softBound(Mth.lerp(blend, linTicks, fittsTicks), 4.5, 30.0);
         int plannedTicks = (int) Math.round(plannedTicksCont);
 
-        // Job 1: Power-law peak overshoot scaling (ID drives omega only; removed from peak calculation).
+        // Power-law peak overshoot scaling with smooth tanh natural cap via LookTrajectoryMath
         double sessionZeta = HumanRhythmEngine.getHeadDampingRatio();
-        if (angularDist >= 10.0f) {
-            double peakDeg = angularDist * HumanRhythmEngine.getOvershootBase()
-                    * Math.pow(angularDist / 15.0, HumanRhythmEngine.getOvershootGrowth() - 1.0);
-            double mp = Math.min(0.45, Math.max(0.005, peakDeg / angularDist));
-            double lnMp = Math.log(mp);
-            springZeta = Math.abs(lnMp) / Math.sqrt(Math.PI * Math.PI + lnMp * lnMp);
-        } else {
-            springZeta = sessionZeta;
-        }
+        springZeta = LookTrajectoryMath.overshootToDampingRatio(
+                angularDist,
+                HumanRhythmEngine.getOvershootBase(),
+                HumanRhythmEngine.getOvershootGrowth(),
+                sessionZeta);
 
         // Peak time of underdamped step response is t_p = pi / (omega_n * sqrt(1 - zeta^2)).
         // Scale omega_n so primary saccade peaks near ~0.68 of plannedTicks and corrective return finishes cleanly.
@@ -254,6 +253,7 @@ public final class HumanLookController {
         pendingCountsY = 0L;
         tickTotalCountsX = 0L;
         tickTotalCountsY = 0L;
+        tickTraveledCountsMag = 0.0;
         carryX = 0.0;
         carryY = 0.0;
         lastFlushedCountsMag = 0L;
@@ -282,14 +282,12 @@ public final class HumanLookController {
         pendingCountsY += countsY;
         tickTotalCountsX += countsX;
         tickTotalCountsY += countsY;
+        tickTraveledCountsMag = LookTrajectoryMath.accumulateTickCountsMag(tickTraveledCountsMag, countsX, countsY);
         lastFrameNanos = now;
     }
 
     private static double wrapDegreesDouble(double deg) {
-        double d = deg % 360.0;
-        if (d >= 180.0) d -= 360.0;
-        if (d < -180.0) d += 360.0;
-        return d;
+        return LookTrajectoryMath.wrapDegreesDouble(deg);
     }
 
     public static void applyClickMicroRecoil(LocalPlayer player) {
@@ -298,7 +296,7 @@ public final class HumanLookController {
             deferredClickRecoilPending = true;
             return;
         }
-        if (RNG.nextFloat() >= 0.40f) return;
+        if (RNG.nextFloat() >= HumanRhythmEngine.getClickRecoilProb()) return;
         applyClickMicroRecoilNow(player);
     }
 
@@ -310,7 +308,7 @@ public final class HumanLookController {
         if (!deferredClickRecoilPending) return;
         deferredClickRecoilPending = false;
         if (player == null || active || RotationFreeze.isPinned()) return;
-        if (RNG.nextFloat() >= 0.40f) return;
+        if (RNG.nextFloat() >= HumanRhythmEngine.getClickRecoilProb()) return;
         applyClickMicroRecoilNow(player);
     }
 
@@ -357,6 +355,7 @@ public final class HumanLookController {
         pendingCountsY = 0L;
         tickTotalCountsX = 0L;
         tickTotalCountsY = 0L;
+        tickTraveledCountsMag = 0.0;
         carryX = 0.0;
         carryY = 0.0;
         lastFlushedCountsMag = 0L;
@@ -416,33 +415,11 @@ public final class HumanLookController {
     }
 
     public static int logNormalTicks(double median, double sigma, int min, int max) {
-        if (max <= min) return min;
-        double loEdge = Math.max(0.0, min - 0.5);
-        double hiEdge = max + 0.5;
-        for (int i = 0; i < 16; i++) {
-            double cand = median * Math.exp(RNG.nextGaussian() * sigma);
-            if (cand >= loEdge && cand < hiEdge) {
-                return (int) Math.round(cand);
-            }
-        }
-        double cand = median * Math.exp(RNG.nextGaussian() * sigma);
-        return (int) Math.round(HumanRhythmEngine.softBound(cand, Math.max(0.0, min - 0.49), max + 0.49));
+        return RhythmMath.sampleLogNormalTicks(RNG, median, sigma, min, max);
     }
 
     public static int exponentialTicks(double mean, int min, int max) {
-        if (max <= min) return min;
-        double loEdge = Math.max(0.0, min - 0.5);
-        double hiEdge = max + 0.5;
-        for (int i = 0; i < 16; i++) {
-            double u = Math.max(1.0e-9, 1.0 - RNG.nextDouble());
-            double cand = -mean * Math.log(u);
-            if (cand >= loEdge && cand < hiEdge) {
-                return (int) Math.round(cand);
-            }
-        }
-        double u = Math.max(1.0e-9, 1.0 - RNG.nextDouble());
-        double cand = -mean * Math.log(u);
-        return (int) Math.round(HumanRhythmEngine.softBound(cand, Math.max(0.0, min - 0.49), max + 0.49));
+        return RhythmMath.sampleExponentialTicks(RNG, mean, min, max);
     }
 
     public static void tickIdleOrEating(LocalPlayer player) {
@@ -692,6 +669,7 @@ public final class HumanLookController {
         pendingCountsY = 0L;
         tickTotalCountsX = 0L;
         tickTotalCountsY = 0L;
+        tickTraveledCountsMag = 0.0;
         carryX = 0.0;
         carryY = 0.0;
         long now = System.nanoTime();
@@ -750,47 +728,21 @@ public final class HumanLookController {
     }
 
     private static long clampTowardPending(long step, long pending) {
-        if (pending == 0L || step == 0L) return 0L;
-        if (pending > 0L) return Math.min(Math.max(0L, step), pending);
-        return Math.max(Math.min(0L, step), pending);
+        return LookTrajectoryMath.clampTowardPending(step, pending);
     }
 
     /**
      * Advances the 2D underdamped head-rotation spring (damping zeta drawn per session, drifting)
-     * using 4-substep RK4 integration for rock-solid saccade-then-correct trajectories with 1-2 deg overshoot.
+     * using {@link LookTrajectoryMath#stepSpring2D} (4-substep RK4 integration).
      */
     private static void stepUnderdampedSpring(double goalRelYaw, double goalRelPitch, double zeta, double omega) {
-        final int substeps = 4;
-        final double h = 1.0 / substeps;
-        final double k = omega * omega;
-        final double c = 2.0 * zeta * omega;
-        for (int s = 0; s < substeps; s++) {
-            double y0 = springOffsetYaw, vy0 = springVelYaw;
-            double p0 = springOffsetPitch, vp0 = springVelPitch;
-
-            double ay1 = k * (goalRelYaw - y0) - c * vy0;
-            double ap1 = k * (goalRelPitch - p0) - c * vp0;
-
-            double y1 = y0 + 0.5 * h * vy0, vy1 = vy0 + 0.5 * h * ay1;
-            double p1 = p0 + 0.5 * h * vp0, vp1 = vp0 + 0.5 * h * ap1;
-            double ay2 = k * (goalRelYaw - y1) - c * vy1;
-            double ap2 = k * (goalRelPitch - p1) - c * vp1;
-
-            double y2 = y0 + 0.5 * h * vy1, vy2 = vy0 + 0.5 * h * ay2;
-            double p2 = p0 + 0.5 * h * vp1, vp2 = vp0 + 0.5 * h * ap2;
-            double ay3 = k * (goalRelYaw - y2) - c * vy2;
-            double ap3 = k * (goalRelPitch - p2) - c * vp2;
-
-            double y3 = y0 + h * vy2, vy3 = vy0 + h * ay3;
-            double p3 = p0 + h * vp2, vp3 = vp0 + h * ap3;
-            double ay4 = k * (goalRelYaw - y3) - c * vy3;
-            double ap4 = k * (goalRelPitch - p3) - c * vp3;
-
-            springOffsetYaw = y0 + (h / 6.0) * (vy0 + 2.0 * vy1 + 2.0 * vy2 + vy3);
-            springVelYaw = vy0 + (h / 6.0) * (ay1 + 2.0 * ay2 + 2.0 * ay3 + ay4);
-            springOffsetPitch = p0 + (h / 6.0) * (vp0 + 2.0 * vp1 + 2.0 * vp2 + vp3);
-            springVelPitch = vp0 + (h / 6.0) * (ap1 + 2.0 * ap2 + 2.0 * ap3 + ap4);
-        }
+        LookTrajectoryMath.SpringState2D state = new LookTrajectoryMath.SpringState2D(
+                springOffsetYaw, springVelYaw, springOffsetPitch, springVelPitch);
+        LookTrajectoryMath.stepSpring2D(state, goalRelYaw, goalRelPitch, zeta, omega);
+        springOffsetYaw = state.y;
+        springVelYaw = state.vy;
+        springOffsetPitch = state.p;
+        springVelPitch = state.vp;
     }
 
     public static void tick(LocalPlayer player) {
@@ -907,15 +859,15 @@ public final class HumanLookController {
      * Computes vanilla Minecraft's exact mouse-sensitivity GCD step (degrees per raw hardware mouse count).
      */
     public static float getMouseGcd() {
-        double sensCube8 = getVanillaSensitivityFactor();
-        return (float) (sensCube8 * 0.15);
+        Minecraft mc = Minecraft.getInstance();
+        double sens = (mc != null && mc.options != null) ? mc.options.sensitivity().get() : 0.5;
+        return LookTrajectoryMath.mouseGcd(sens);
     }
 
     private static double getVanillaSensitivityFactor() {
         Minecraft mc = Minecraft.getInstance();
         double sens = (mc != null && mc.options != null) ? mc.options.sensitivity().get() : 0.5;
-        double f = sens * 0.6 + 0.2;
-        return f * f * f * 8.0;
+        return LookTrajectoryMath.vanillaSensitivityFactor(sens);
     }
 
     /**
@@ -942,28 +894,16 @@ public final class HumanLookController {
         double clampedTargetPitch = Math.clamp((double) desiredPitch, -90.0, 90.0);
         double dPitch = clampedTargetPitch - effPitch;
 
-        // Global per-tick biomechanical speed ceiling (makes single-tick camera snaps mathematically impossible!)
+        // Global per-tick biomechanical speed ceiling using cumulative traveled magnitude (never cancels on sign flips)
         double maxTickStep = urgent
                 ? Mth.lerp(SleekConfig.get().aimSmoothness, 28.0f, 22.0f)
                 : Mth.lerp(SleekConfig.get().aimSmoothness, 26.0f, 15.5f);
-        double alreadyQueuedDeg = Math.hypot(tickTotalCountsX, tickTotalCountsY) * degPerCount;
-        double remainingCap = Math.max(0.0, maxTickStep - alreadyQueuedDeg);
-        if (remainingCap <= degPerCount * 0.5) return;
-        double mag = Math.hypot(dYaw, dPitch);
-        if (mag > remainingCap) {
-            double scale = remainingCap / mag;
-            dYaw *= scale;
-            dPitch *= scale;
-        }
-
-        long countsX = Math.round(dYaw / degPerCount);
-        long countsY = Math.round(dPitch / degPerCount);
-        // Occasional ±1 orthogonal count on horizontal swipes eliminates 0-delta pitch ruler artifacts
-        if (Math.abs(countsX) >= 3L && countsY == 0L && RNG.nextFloat() < 0.32f) {
-            long nudge = RNG.nextBoolean() ? 1L : -1L;
-            double testP = effPitch + nudge * degPerCount;
-            if (testP > -89.5 && testP < 89.5) countsY = nudge;
-        }
+        double alreadyTraveledDeg = tickTraveledCountsMag * degPerCount;
+        LookTrajectoryMath.QuantizedStep step = LookTrajectoryMath.quantizeDeltaCounts(
+                dYaw, dPitch, degPerCount, maxTickStep, alreadyTraveledDeg,
+                effPitch, HumanRhythmEngine.getOrthoNudgeProb(), RNG);
+        long countsX = step.countsX();
+        long countsY = step.countsY();
         if (countsX == 0L && countsY == 0L) return;
 
         long now = System.nanoTime();
@@ -974,6 +914,7 @@ public final class HumanLookController {
         pendingCountsY += countsY;
         tickTotalCountsX += countsX;
         tickTotalCountsY += countsY;
+        tickTraveledCountsMag = LookTrajectoryMath.accumulateTickCountsMag(tickTraveledCountsMag, countsX, countsY);
         lastFrameNanos = now;
     }
 

@@ -55,7 +55,7 @@ import java.util.Random;
 import java.util.Set;
 
 public final class ScaffoldController {
-    private static final Random RNG = new Random();
+    private static final Random RNG = HumanRhythmEngine.getRng();
     private static final double EYE_HEIGHT = 1.62;
     private static final int MAX_TOWER_HEIGHT = 64;
     private static final long PLANNER_BUDGET_NANOS = 7_500_000L;

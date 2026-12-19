@@ -3,11 +3,16 @@ package com.sleek.human.core;
 import java.util.Random;
 
 /**
- * Pure, Minecraft-independent camera spring dynamics and quantization mirroring {@code HumanLookController}:
- * power-law peak overshoot scaling to damping ratio zeta, 4-substep RK4 2nd-order underdamped head spring,
- * double-precision ±180° yaw unwrapping, vanilla sensitivity GCD, and quantized mouse-count clamping.
+ * Pure, Minecraft-independent camera spring dynamics and quantization shared directly by
+ * {@code HumanLookController}: power-law peak overshoot scaling with smooth natural ceiling
+ * to damping ratio zeta, 4-substep RK4 2nd-order underdamped head spring, double-precision
+ * ±180° yaw unwrapping, vanilla sensitivity GCD, cumulative tick travel tracking, and
+ * quantized mouse-count clamping.
  */
 public final class LookTrajectoryMath {
+    public static final double DEFAULT_ORTHO_NUDGE_PROB = 0.32;
+    public static final double MAX_NATURAL_OVERSHOOT_DEG = 18.0;
+
     public record QuantizedStep(long countsX, long countsY) {}
 
     public static final class SpringState2D {
@@ -43,13 +48,19 @@ public final class LookTrajectoryMath {
     }
 
     /**
-     * Converts power-law peak overshoot fraction to 2nd-order underdamped spring damping ratio zeta.
-     * Matches {@code HumanLookController.aimAtWithPreJumpOffset}.
+     * Converts power-law peak overshoot scaling to 2nd-order underdamped spring damping ratio zeta.
+     * Smoothly caps peak overshoot via tanh toward {@link #MAX_NATURAL_OVERSHOOT_DEG} so extreme
+     * 150°–180° flicks during high arousal / low steadiness stay biomechanically realistic (~8–17°
+     * instead of 27°–81°).
      */
     public static double overshootToDampingRatio(double angularDist, double overshootBase,
                                                  double overshootGrowth, double sessionZeta) {
         if (angularDist < 10.0) return sessionZeta;
-        double peakDeg = angularDist * overshootBase * Math.pow(angularDist / 15.0, overshootGrowth - 1.0);
+        double rawPeakDeg = angularDist * overshootBase * Math.pow(angularDist / 15.0, overshootGrowth - 1.0);
+        double maxNaturalPeakDeg = Math.min(MAX_NATURAL_OVERSHOOT_DEG, angularDist * 0.45);
+        double peakDeg = maxNaturalPeakDeg > 1.0e-6
+                ? maxNaturalPeakDeg * Math.tanh(rawPeakDeg / maxNaturalPeakDeg)
+                : 0.0;
         double mp = Math.min(0.45, Math.max(0.005, peakDeg / angularDist));
         double lnMp = Math.log(mp);
         return Math.abs(lnMp) / Math.sqrt(Math.PI * Math.PI + lnMp * lnMp);
@@ -57,7 +68,6 @@ public final class LookTrajectoryMath {
 
     /**
      * Advances a 2D underdamped spring by one tick using 4-substep RK4 integration.
-     * Matches {@code HumanLookController.stepUnderdampedSpring}.
      */
     public static void stepSpring2D(SpringState2D state, double goalY, double goalP, double zeta, double omega) {
         final int substeps = 4;
@@ -94,12 +104,33 @@ public final class LookTrajectoryMath {
     }
 
     /**
+     * Accumulates total traveled mouse-count magnitude within a tick so opposing sign flips
+     * inside the same tick never cancel out and bypass per-tick biomechanical speed ceilings.
+     */
+    public static double accumulateTickCountsMag(double prevTraveledMag, long countsX, long countsY) {
+        return prevTraveledMag + Math.hypot(countsX, countsY);
+    }
+
+    public static long clampTowardPending(long step, long pending) {
+        if (pending == 0L || step == 0L) return 0L;
+        if (pending > 0L) return Math.min(Math.max(0L, step), pending);
+        return Math.max(Math.min(0L, step), pending);
+    }
+
+    /**
      * Quantizes a desired (dYaw, dPitch) rotation into exact integer hardware mouse counts,
      * respecting per-tick biomechanical speed ceilings and clamping final pitch to [-90, 90].
      */
     public static QuantizedStep quantizeDeltaCounts(double dYaw, double dPitch, double degPerCount,
                                                     double maxTickStep, double alreadyQueuedDeg,
                                                     double effPitch, Random rng) {
+        return quantizeDeltaCounts(dYaw, dPitch, degPerCount, maxTickStep, alreadyQueuedDeg,
+                effPitch, DEFAULT_ORTHO_NUDGE_PROB, rng);
+    }
+
+    public static QuantizedStep quantizeDeltaCounts(double dYaw, double dPitch, double degPerCount,
+                                                    double maxTickStep, double alreadyQueuedDeg,
+                                                    double effPitch, double orthoNudgeProb, Random rng) {
         if (degPerCount <= 1.0e-7) return new QuantizedStep(0L, 0L);
         double remainingCap = Math.max(0.0, maxTickStep - alreadyQueuedDeg);
         if (remainingCap <= degPerCount * 0.5) return new QuantizedStep(0L, 0L);
@@ -113,7 +144,7 @@ public final class LookTrajectoryMath {
 
         long countsX = Math.round(dYaw / degPerCount);
         long countsY = Math.round(dPitch / degPerCount);
-        if (Math.abs(countsX) >= 3L && countsY == 0L && rng.nextFloat() < 0.32f) {
+        if (Math.abs(countsX) >= 3L && countsY == 0L && rng.nextDouble() < orthoNudgeProb) {
             long nudge = rng.nextBoolean() ? 1L : -1L;
             double testP = effPitch + nudge * degPerCount;
             if (testP > -89.5 && testP < 89.5) countsY = nudge;

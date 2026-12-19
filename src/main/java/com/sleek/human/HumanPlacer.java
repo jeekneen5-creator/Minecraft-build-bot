@@ -73,7 +73,7 @@ import java.util.Random;
 import java.util.Set;
 
 public final class HumanPlacer {
-    private static final Random RNG = new Random();
+    private static final Random RNG = HumanRhythmEngine.getRng();
     private static final double BUILD_REACH = 4.25;
     private static final double MAX_CLICK_REACH = 4.45;
     private static final double EYE_HEIGHT = 1.62;
@@ -305,9 +305,9 @@ public final class HumanPlacer {
         activeActionIsMistake = false;
         activeActionIsMissSwing = false;
         activeActionIsOrientMistake = false;
-        nextAllowedMistakeTick = localTick + 400 + RNG.nextInt(300);
-        nextAllowedMissSwingTick = localTick + 250 + RNG.nextInt(300);
-        nextAllowedOrientMistakeTick = localTick + 450 + RNG.nextInt(350);
+        nextAllowedMistakeTick = localTick + HumanRhythmEngine.exponentialTicks(550.0, 320, 950);
+        nextAllowedMissSwingTick = localTick + HumanRhythmEngine.exponentialTicks(400.0, 220, 760);
+        nextAllowedOrientMistakeTick = localTick + HumanRhythmEngine.exponentialTicks(620.0, 360, 1100);
         skippedUntilTick.clear();
         badVantageUntilTick.clear();
         badVantageForTargetUntilTick.clear();
@@ -370,21 +370,21 @@ public final class HumanPlacer {
         pendingOrientExpected = null;
         activeActionIsLookOnly = false;
         lookOnlyHoldTicks = 0;
-        nextAllowedLookOnlyTick = localTick + 140 + RNG.nextInt(220);
+        nextAllowedLookOnlyTick = localTick + HumanRhythmEngine.exponentialTicks(250.0, 120, 520);
         activeActionIsChangeMind = false;
         changeMindAbortTicks = 0;
-        nextAllowedChangeMindTick = localTick + 200 + RNG.nextInt(260);
+        nextAllowedChangeMindTick = localTick + HumanRhythmEngine.exponentialTicks(330.0, 170, 680);
         activeActionIsWrongTap = false;
-        nextAllowedWrongTapTick = localTick + 420 + RNG.nextInt(500);
+        nextAllowedWrongTapTick = localTick + HumanRhythmEngine.exponentialTicks(670.0, 360, 1280);
         deepAfkPauseActive = false;
         deepAfkInitialTicks = 0;
         damageReactDelayTicks = -1;
         pendingDamageInitialHealth = -1f;
         lastObservedPlayerPos = null;
-        surfaceAirThreshold = 85 + RNG.nextInt(80);
+        surfaceAirThreshold = HumanRhythmEngine.exGaussianTicks(118.0, 18.0, 24.0, 80, 195);
         postSneakHoldTicks = 0;
         pendingConfigOvershoot = false;
-        nextAllowedConfigOvershootTick = localTick + 260 + RNG.nextInt(300);
+        nextAllowedConfigOvershootTick = localTick + HumanRhythmEngine.exponentialTicks(410.0, 220, 760);
         statusText = "SCANNING";
         Minecraft mc = Minecraft.getInstance();
         lastKnownHealth = mc.player != null ? mc.player.getHealth() : -1f;
@@ -1319,16 +1319,16 @@ public final class HumanPlacer {
         if (activeAction != null) {
             if (activeActionIsChangeMind) {
                 if (++aimTicks >= changeMindAbortTicks) {
-                    nextAllowedChangeMindTick = localTick + 160 + RNG.nextInt(280);
+                    nextAllowedChangeMindTick = localTick + HumanRhythmEngine.exponentialTicks(300.0, 140, 640);
                     clearActiveAim(mc);
-                    cooldownTicks = 3 + RNG.nextInt(5);
+                    cooldownTicks = HumanRhythmEngine.exGaussianTicks(4.2, 1.1, 1.6, 2, 10);
                 }
                 return;
             }
             if (activeActionIsWrongTap) {
                 if (++aimTicks > 24) {
                     clearActiveAim(mc);
-                    cooldownTicks = 4 + RNG.nextInt(4);
+                    cooldownTicks = HumanRhythmEngine.exGaussianTicks(4.8, 1.2, 1.8, 3, 11);
                     return;
                 }
                 if (HumanLookController.isFullySettled(2.4f)) {
@@ -1342,23 +1342,23 @@ public final class HumanPlacer {
                         RotationFreeze.pin(player.getYRot(), player.getXRot());
                         KeyMapping.click(KeyMappingHelper.getBoundKeyOf(mc.options.keyAttack));
                     }
-                    nextAllowedWrongTapTick = localTick + 550 + RNG.nextInt(700);
+                    nextAllowedWrongTapTick = localTick + HumanRhythmEngine.exponentialTicks(900.0, 480, 1750);
                     clearActiveAim(mc);
-                    cooldownTicks = 5 + RNG.nextInt(6);
+                    cooldownTicks = HumanRhythmEngine.exGaussianTicks(6.8, 1.6, 2.4, 4, 15);
                 }
                 return;
             }
             if (activeActionIsLookOnly) {
                 if (++aimTicks > 24) {
                     clearActiveAim(mc);
-                    cooldownTicks = 3 + RNG.nextInt(4);
+                    cooldownTicks = HumanRhythmEngine.exGaussianTicks(4.0, 1.0, 1.5, 2, 9);
                     return;
                 }
                 if (HumanLookController.isFullySettled(2.6f)) {
                     if (--lookOnlyHoldTicks <= 0) {
-                        nextAllowedLookOnlyTick = localTick + 120 + RNG.nextInt(240);
+                        nextAllowedLookOnlyTick = localTick + HumanRhythmEngine.exponentialTicks(240.0, 110, 500);
                         clearActiveAim(mc);
-                        cooldownTicks = 3 + RNG.nextInt(5);
+                        cooldownTicks = HumanRhythmEngine.exGaussianTicks(4.4, 1.2, 1.8, 2, 10);
                     }
                 }
                 return;
@@ -1366,7 +1366,7 @@ public final class HumanPlacer {
             if (activeActionIsMissSwing) {
                 if (++aimTicks > 22) {
                     clearActiveAim(mc);
-                    cooldownTicks = 4 + RNG.nextInt(4);
+                    cooldownTicks = HumanRhythmEngine.exGaussianTicks(4.8, 1.2, 1.8, 3, 11);
                     return;
                 }
                 if (HumanLookController.isFullySettled(2.4f)) {
@@ -1377,9 +1377,9 @@ public final class HumanPlacer {
                         RotationFreeze.pin(player.getYRot(), player.getXRot());
                         KeyMapping.click(KeyMappingHelper.getBoundKeyOf(mc.options.keyAttack));
                     }
-                    nextAllowedMissSwingTick = localTick + 380 + RNG.nextInt(520);
+                    nextAllowedMissSwingTick = localTick + HumanRhythmEngine.exponentialTicks(640.0, 320, 1280);
                     clearActiveAim(mc);
-                    cooldownTicks = 5 + RNG.nextInt(6);
+                    cooldownTicks = HumanRhythmEngine.exGaussianTicks(6.6, 1.6, 2.4, 4, 15);
                 }
                 return;
             }
@@ -1982,7 +1982,7 @@ public final class HumanPlacer {
                         nextAction.clickedBlockPos(), nextAction.clickedFace(), decoyPt, Items.AIR, false, false, -50.0);
                 activeHotbarSlot = -1;
                 activeActionIsChangeMind = true;
-                changeMindAbortTicks = 3 + RNG.nextInt(5);
+                changeMindAbortTicks = HumanRhythmEngine.exGaussianTicks(4.4, 1.2, 1.8, 3, 10);
                 aimTicks = 0;
                 statusText = "BUILDING";
                 HumanLookController.aimAt(decoyPt);
@@ -2019,7 +2019,7 @@ public final class HumanPlacer {
                         nextAction.clickedBlockPos(), nextAction.clickedFace(), glancePt, Items.AIR, false, false, -50.0);
                 activeHotbarSlot = -1;
                 activeActionIsLookOnly = true;
-                lookOnlyHoldTicks = 2 + RNG.nextInt(5);
+                lookOnlyHoldTicks = HumanRhythmEngine.exGaussianTicks(3.6, 1.0, 1.6, 2, 9);
                 aimTicks = 0;
                 settleTicks = 0;
                 statusText = "INSPECTING";

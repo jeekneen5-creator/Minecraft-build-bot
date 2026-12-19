@@ -1,5 +1,6 @@
 package com.sleek.human;
 
+import com.sleek.config.SleekConfig;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Inventory;
@@ -15,7 +16,7 @@ import java.util.Random;
  * ex-Gaussian correction beats, and finger-reach latency for far hotbar keys.
  */
 public final class HumanHotbarController {
-    private static final Random RNG = new Random();
+    private static final Random RNG = HumanRhythmEngine.getRng();
 
     private static int activeGoalSlot = -1;
     private static int scrollDir = 0;
@@ -76,8 +77,9 @@ public final class HumanHotbarController {
             int absDist = Math.abs(chosenDist);
 
             // Occasional harmless ±1 number-key slip followed by natural ex-Gaussian visual recovery
-            float slipChance = targetSlot <= 4 ? 0.068f : 0.048f;
-            if (RNG.nextFloat() < slipChance) {
+            // (gated by SleekConfig.microMistakes and tuned to realistic ~1.3-1.8% experienced-builder frequency)
+            float slipChance = targetSlot <= 4 ? 0.018f : 0.013f;
+            if (SleekConfig.get().microMistakes && RNG.nextFloat() < slipChance) {
                 int delta = RNG.nextBoolean() ? 1 : -1;
                 int adj = Math.clamp(targetSlot + delta, 0, 8);
                 if (adj == targetSlot || adj == cur) {
@@ -157,7 +159,7 @@ public final class HumanHotbarController {
         int notches = briskMulti ? 2 : 1;
         int next = Math.floorMod(cur + dir * notches, 9);
 
-        if (absRem == 1 && scrollStepsTaken >= 2 && RNG.nextFloat() < 0.09f) {
+        if (SleekConfig.get().microMistakes && absRem == 1 && scrollStepsTaken >= 2 && RNG.nextFloat() < 0.032f) {
             int overSlot = Math.floorMod(targetSlot + dir, 9);
             if (overSlot != cur && isSafeTempPreviewSlot(inv.getItem(overSlot))) {
                 inv.setSelectedSlot(overSlot);

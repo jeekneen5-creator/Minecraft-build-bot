@@ -1,5 +1,7 @@
 package com.sleek.human;
 
+import com.sleek.human.core.RhythmMath;
+
 import java.util.Random;
 
 /**
@@ -16,8 +18,18 @@ import java.util.Random;
  * - Timing intervals: integer 50ms client ticks (continuity-checked half-integer rounding)
  */
 public final class HumanRhythmEngine {
-    private static final Random RNG = new Random();
-    private static final int REJECTION_MAX_TRIES = 16;
+    private static Random RNG = new Random();
+    private static final int REJECTION_MAX_TRIES = RhythmMath.REJECTION_MAX_TRIES;
+
+    /** Shared seedable RNG facade so controllers can be deterministically replayed for audits. */
+    public static Random getRng() {
+        return RNG;
+    }
+
+    /** Reseeds the shared RNG facade for deterministic replay or statistical testing. */
+    public static void reseed(long seed) {
+        RNG.setSeed(seed);
+    }
 
     // -------------------------------------------------------------------------
     // Per-session drawn anchors (every session draws >24 independent continuous
@@ -97,12 +109,12 @@ public final class HumanRhythmEngine {
     // Job 1: Shared latent factor consolidation (exact 3 slow bounded OU latents
     // + independent per-anchor residual OU; 65-80% latent / 20-35% residual split)
     // -------------------------------------------------------------------------
-    private static final int LAT_VITALITY = 0;    // high = faster, fewer errors, tighter aim
-    private static final int LAT_AROUSAL = 1;     // high = faster but more variable, larger overshoot, more switching
-    private static final int LAT_STEADINESS = 2;  // high = cleaner motor control, less overshoot, less lateral wobble
-    private static final int NUM_LATENTS = 3;
-    private static final double LATENT_BOUND_SD = 2.5;
-    private static final double LATENT_BOUNDED_SD = 0.890; // stationary SD of softBound(N(0,1), -2.5, 2.5)
+    private static final int LAT_VITALITY = RhythmMath.LAT_VITALITY;    // high = faster, fewer errors, tighter aim
+    private static final int LAT_AROUSAL = RhythmMath.LAT_AROUSAL;      // high = faster but more variable, larger overshoot, more switching
+    private static final int LAT_STEADINESS = RhythmMath.LAT_STEADINESS; // high = cleaner motor control, less overshoot, less lateral wobble
+    private static final int NUM_LATENTS = RhythmMath.NUM_LATENTS;
+    private static final double LATENT_BOUND_SD = RhythmMath.LATENT_BOUND_SD;
+    private static final double LATENT_BOUNDED_SD = RhythmMath.LATENT_BOUNDED_SD;
 
     // Slow OU reversion rates drawn once per session strictly inside [0.008, 0.025]
     private static final double[] LATENT_THETA = new double[]{
@@ -390,105 +402,55 @@ public final class HumanRhythmEngine {
 
     private static void stepLatents(double dt) {
         for (int i = 0; i < NUM_LATENTS; i++) {
-            double decay = Math.exp(-LATENT_THETA[i] * dt);
-            double stepSigma = Math.sqrt(Math.max(0.0, 1.0 - decay * decay));
-            rawLatents[i] = rawLatents[i] * decay + RNG.nextGaussian() * stepSigma;
+            rawLatents[i] = RhythmMath.stepOrnsteinUhlenbeck(rawLatents[i], LATENT_THETA[i], dt, RNG);
         }
     }
 
     private static void stepResiduals(int[] indices) {
         for (int idx : indices) {
-            double decay = Math.exp(-RESIDUAL_THETAS[idx]);
-            double stepSigma = Math.sqrt(Math.max(0.0, 1.0 - decay * decay));
-            rawResiduals[idx] = rawResiduals[idx] * decay + RNG.nextGaussian() * stepSigma;
+            rawResiduals[idx] = RhythmMath.stepOrnsteinUhlenbeck(rawResiduals[idx], RESIDUAL_THETAS[idx], 1.0, RNG);
         }
     }
 
     /**
      * Composes an anchor value from its session base, the three shared bounded OU latents,
-     * and its independent residual OU. Positive scale anchors drift multiplicatively;
-     * zero-centered or negative bounded anchors drift additively relative to half their bound span
-     * so drift never collapses near zero or flips latent sign.
+     * and its independent residual OU via {@link RhythmMath#composeBoundedAnchor}.
      */
     private static double composeAnchor(int idx) {
         double latentSum = ANCHOR_LOADINGS[idx][LAT_VITALITY] * getLatent(LAT_VITALITY)
                 + ANCHOR_LOADINGS[idx][LAT_AROUSAL] * getLatent(LAT_AROUSAL)
                 + ANCHOR_LOADINGS[idx][LAT_STEADINESS] * getLatent(LAT_STEADINESS);
         double residual = softBound(rawResiduals[idx], -LATENT_BOUND_SD, LATENT_BOUND_SD) * RESIDUAL_SCALES[idx];
-        if (ANCHOR_HAS_BOUND[idx] && ANCHOR_LO[idx] < 0.0) {
-            double halfSpan = 0.5 * (ANCHOR_HI[idx] - ANCHOR_LO[idx]);
-            double val = ANCHOR_BASES[idx] + halfSpan * (latentSum + residual);
-            return softBound(val, ANCHOR_LO[idx], ANCHOR_HI[idx]);
-        }
-        double val = ANCHOR_BASES[idx] * (1.0 + latentSum) * (1.0 + residual);
-        if (ANCHOR_HAS_BOUND[idx]) {
-            return softBound(val, ANCHOR_LO[idx], ANCHOR_HI[idx]);
-        }
-        return val;
+        return RhythmMath.composeBoundedAnchor(ANCHOR_BASES[idx], latentSum, residual,
+                ANCHOR_HAS_BOUND[idx], ANCHOR_LO[idx], ANCHOR_HI[idx]);
     }
 
     // -------------------------------------------------------------------------
-    // Core smooth math & statistical samplers
+    // Core smooth math & statistical samplers (delegated to RhythmMath)
     // -------------------------------------------------------------------------
 
-    /**
-     * Smooth C-infinity hyperbolic-tangent soft bound onto the open interval (lo, hi).
-     * Slope is 1 at the midpoint; tails compress asymptotically so no clamp ever absorbs
-     * onto repeated exact boundary floats.
-     */
     public static double softBound(double x, double lo, double hi) {
-        double mid = 0.5 * (lo + hi);
-        double half = 0.5 * (hi - lo);
-        if (half <= 1.0e-12) return mid;
-        return mid + half * Math.tanh((x - mid) / half);
+        return RhythmMath.softBound(x, lo, hi);
     }
 
     public static float softBoundFloat(float x, float lo, float hi) {
-        return (float) softBound(x, lo, hi);
+        return RhythmMath.softBoundFloat(x, lo, hi);
     }
 
     private static double nextLogNormalRaw(double median, double sigma) {
-        return median * Math.exp(RNG.nextGaussian() * sigma);
+        return RhythmMath.nextLogNormalRaw(RNG, median, sigma);
     }
 
-    /**
-     * Marsaglia-Tsang exact Gamma(shape, scale=1) sampler for any shape > 0.
-     */
     public static double nextGamma(double shape) {
-        if (shape <= 0.0) return 0.0;
-        if (shape < 1.0) {
-            double u = Math.max(1.0e-12, RNG.nextDouble());
-            return nextGamma(shape + 1.0) * Math.pow(u, 1.0 / shape);
-        }
-        double d = shape - 1.0 / 3.0;
-        double c = 1.0 / Math.sqrt(9.0 * d);
-        while (true) {
-            double x = RNG.nextGaussian();
-            double v = 1.0 + c * x;
-            if (v <= 0.0) continue;
-            v = v * v * v;
-            double u = RNG.nextDouble();
-            if (u < 1.0 - 0.0331 * (x * x) * (x * x)) {
-                return d * v;
-            }
-            if (Math.log(Math.max(1.0e-12, u)) < 0.5 * x * x + d * (1.0 - v + Math.log(v))) {
-                return d * v;
-            }
-        }
+        return RhythmMath.nextGamma(RNG, shape);
     }
 
     private static double nextBetaRaw(double alpha, double beta) {
-        double x = nextGamma(alpha);
-        double y = nextGamma(beta);
-        double sum = x + y;
-        return sum > 1.0e-12 ? (x / sum) : (alpha / (alpha + beta));
+        return RhythmMath.nextBeta(RNG, alpha, beta);
     }
 
-    /**
-     * Exact Beta(alpha, beta) sampler with mean alpha / (alpha + beta).
-     */
     public static double nextBeta(double alpha, double beta) {
-        return nextBetaRaw(alpha, beta);
+        return RhythmMath.nextBeta(RNG, alpha, beta);
     }
 
     private static void driftActionParams() {
@@ -736,150 +698,43 @@ public final class HumanRhythmEngine {
         if (max <= min) return min;
         double pace = getPaceMultiplier();
         double vol = getVolatilityScale();
-        double muEff = mu * pace;
-        double sigEff = Math.max(0.0, sigma * vol);
-        double tauEff = Math.max(0.0, tau * vol);
-        double loEdge = min - 0.5;
-        double hiEdge = max + 0.5;
-
-        double sample = Double.NaN;
-        for (int attempt = 0; attempt < REJECTION_MAX_TRIES; attempt++) {
-            double u = Math.max(1.0e-9, 1.0 - RNG.nextDouble());
-            double expTail = tauEff > 1.0e-6 ? (-tauEff * Math.log(u)) : 0.0;
-            double cand = muEff + RNG.nextGaussian() * sigEff + expTail;
-            if (cand >= loEdge && cand < hiEdge) {
-                sample = cand;
-                break;
-            }
-        }
-        if (Double.isNaN(sample)) {
-            double u = Math.max(1.0e-9, 1.0 - RNG.nextDouble());
-            double expTail = tauEff > 1.0e-6 ? (-tauEff * Math.log(u)) : 0.0;
-            double cand = muEff + RNG.nextGaussian() * sigEff + expTail;
-            sample = softBound(cand, min - 0.49, max + 0.49);
-        }
-        return (int) Math.round(sample);
+        return RhythmMath.sampleExGaussianTicks(RNG, mu * pace,
+                Math.max(0.0, sigma * vol), Math.max(0.0, tau * vol), min, max);
     }
 
-    /**
-     * Unpaced variant of {@link #exGaussianTicks(double, double, double, int, int)} for callers
-     * that have already applied {@link #getPaceMultiplier()} (e.g., Fitts' Law durations) so pace
-     * is never squared. Preserves volatility scaling and rejection sampling onto [min - 0.5, max + 0.5).
-     */
     public static int exGaussianTicksUnpaced(double mu, double sigma, double tau, int min, int max) {
         if (max <= min) return min;
         double vol = getVolatilityScale();
-        double sigEff = Math.max(0.0, sigma * vol);
-        double tauEff = Math.max(0.0, tau * vol);
-        double loEdge = min - 0.5;
-        double hiEdge = max + 0.5;
-
-        double sample = Double.NaN;
-        for (int attempt = 0; attempt < REJECTION_MAX_TRIES; attempt++) {
-            double u = Math.max(1.0e-9, 1.0 - RNG.nextDouble());
-            double expTail = tauEff > 1.0e-6 ? (-tauEff * Math.log(u)) : 0.0;
-            double cand = mu + RNG.nextGaussian() * sigEff + expTail;
-            if (cand >= loEdge && cand < hiEdge) {
-                sample = cand;
-                break;
-            }
-        }
-        if (Double.isNaN(sample)) {
-            double u = Math.max(1.0e-9, 1.0 - RNG.nextDouble());
-            double expTail = tauEff > 1.0e-6 ? (-tauEff * Math.log(u)) : 0.0;
-            double cand = mu + RNG.nextGaussian() * sigEff + expTail;
-            sample = softBound(cand, min - 0.49, max + 0.49);
-        }
-        return (int) Math.round(sample);
+        return RhythmMath.sampleExGaussianTicks(RNG, mu,
+                Math.max(0.0, sigma * vol), Math.max(0.0, tau * vol), min, max);
     }
 
-    /**
-     * Samples a continuity-checked, truncated log-normal integer tick count.
-     * Orthogonal composition (log-space variance counted once):
-     * - Median scales once by pace: m_eff = median * pace
-     * - Log-sigma scales once by vol: s_eff = sigma * vol
-     * - Rejection sampling onto [min - 0.5, max + 0.5) before Math.round preserves discrete bin probabilities.
-     */
     public static int pinkLogNormalTicks(double median, double sigma, int min, int max) {
         if (max <= min) return min;
-        double pace = getPaceMultiplier();
-        double vol = getVolatilityScale();
-        double medEff = Math.max(1.0e-4, median * pace);
-        double sigEff = Math.max(1.0e-4, sigma * vol);
-        double loEdge = Math.max(0.0, min - 0.5);
-        double hiEdge = max + 0.5;
-
-        double sample = Double.NaN;
-        for (int attempt = 0; attempt < REJECTION_MAX_TRIES; attempt++) {
-            double cand = medEff * Math.exp(RNG.nextGaussian() * sigEff);
-            if (cand >= loEdge && cand < hiEdge) {
-                sample = cand;
-                break;
-            }
-        }
-        if (Double.isNaN(sample)) {
-            double cand = medEff * Math.exp(RNG.nextGaussian() * sigEff);
-            sample = softBound(cand, Math.max(0.0, min - 0.49), max + 0.49);
-        }
-        return (int) Math.round(sample);
+        double medEff = Math.max(1.0e-4, median * getPaceMultiplier());
+        double sigEff = Math.max(1.0e-4, sigma * getVolatilityScale());
+        return RhythmMath.sampleLogNormalTicks(RNG, medEff, sigEff, min, max);
     }
 
-    /**
-     * Rounding-checked truncated Gaussian integer sampler (e.g., for ±1..2 mouse-count micro-recoil)
-     * using rejection onto [min - 0.5, max + 0.5) with smooth softBound fallback so counts never
-     * pile up unnaturally at clamped endpoints.
-     */
+    public static int exponentialTicks(double mean, int min, int max) {
+        return RhythmMath.sampleExponentialTicks(RNG, mean, min, max);
+    }
+
     public static long sampleTruncatedGaussianLong(double mean, double sigma, long min, long max) {
-        if (max <= min) return min;
-        double loEdge = min - 0.5;
-        double hiEdge = max + 0.5;
-        for (int attempt = 0; attempt < REJECTION_MAX_TRIES; attempt++) {
-            double cand = mean + RNG.nextGaussian() * sigma;
-            if (cand >= loEdge && cand < hiEdge) {
-                return Math.round(cand);
-            }
-        }
-        double cand = mean + RNG.nextGaussian() * sigma;
-        return Math.round(softBound(cand, min - 0.49, max + 0.49));
+        return RhythmMath.sampleTruncatedGaussianLong(RNG, mean, sigma, min, max);
     }
 
-    /**
-     * Computes a Fitts'-Law approach-biased face hit offset in (-halfSpan, +halfSpan):
-     * - Entry bias: Beta(2.2 * c, 3.4 * c) with exact mean 2.2 / (2.2 + 3.4) = 0.392857 (~0.393),
-     *   where concentration c drifts gently in-session while preserving the exact mean.
-     * - Noise term: Gaussian centred on the per-session face bias (~ -0.06b, NOT 0 / block center),
-     *   scaled smoothly to smaller faces when halfSpan < 0.28b.
-     * - Combined result compressed via smooth tanh softBound onto (-halfSpan, +halfSpan).
-     */
     public static double approachBiasedOffset(double approachDelta, double halfSpan) {
-        if (halfSpan <= 1.0e-6) return 0.0;
-        double entryOffset = 0.0;
-        if (Math.abs(approachDelta) > 1.0e-4) {
-            double entryConcScale = composeAnchor(IDX_ENTRY_CONC_SCALE);
-            double alpha = ENTRY_BETA_ALPHA_BASE * entryConcScale;
-            double beta = ENTRY_BETA_BETA_BASE * entryConcScale;
-            double betaDraw = nextBetaRaw(alpha, beta); // mean = 2.2 / 5.6 = 0.392857
-            double dir = Math.signum(approachDelta);
-            double entryStrength = Math.tanh(Math.abs(approachDelta) * 0.65);
-            entryOffset = dir * betaDraw * (halfSpan * 0.60) * entryStrength;
-        }
-        // Session-biased noise centred around -0.06b (scales smoothly for sub-block faces)
-        double spanRatio = Math.min(1.0, halfSpan / 0.28);
-        double noiseCenter = composeAnchor(IDX_FACE_NOISE_CENTER_B) * spanRatio;
-        double noiseSigma = 0.34 * getJitterScale() * halfSpan;
-        double noise = noiseCenter + RNG.nextGaussian() * noiseSigma;
-        return softBound(entryOffset + noise, -halfSpan, halfSpan);
+        return RhythmMath.approachBiasedOffset(RNG, approachDelta, halfSpan,
+                composeAnchor(IDX_ENTRY_CONC_SCALE), composeAnchor(IDX_FACE_NOISE_CENTER_B), getJitterScale());
     }
 
-    /**
-     * Advances and returns a continuous low-frequency physiological postural wave in (-1, 1).
-     */
     public static float nextPosturalWave(float stepRad) {
         posturalPhase += stepRad * (0.85 + RNG.nextDouble() * 0.30);
         if (posturalPhase > Math.PI * 200.0) {
             posturalPhase -= Math.PI * 200.0;
         }
-        return (float) (Math.sin(posturalPhase) * 0.70 + Math.sin(posturalPhase * 2.37 + 0.8) * 0.30);
+        return RhythmMath.computePosturalWave(posturalPhase);
     }
 
     // -------------------------------------------------------------------------
@@ -1010,5 +865,17 @@ public final class HumanRhythmEngine {
     /** Per-session walking pitch drift bias in degrees. */
     public static float getWalkPitchBiasDeg() {
         return (float) composeAnchor(IDX_WALK_PITCH_BIAS_DEG);
+    }
+
+    /** Drifting probability of finger micro-recoil after a click (modulated by arousal, steadiness & fatigue). */
+    public static float getClickRecoilProb() {
+        double raw = 0.38 + 0.08 * getLatent(LAT_AROUSAL) - 0.06 * getLatent(LAT_STEADINESS) + fatigueLevel * 0.32;
+        return (float) softBound(raw, 0.22, 0.62);
+    }
+
+    /** Drifting probability of a ±1 orthogonal wrist nudge on horizontal swipes. */
+    public static float getOrthoNudgeProb() {
+        double raw = 0.31 + 0.06 * getLatent(LAT_AROUSAL) - 0.05 * getLatent(LAT_STEADINESS) + fatigueLevel * 0.24;
+        return (float) softBound(raw, 0.16, 0.52);
     }
 }

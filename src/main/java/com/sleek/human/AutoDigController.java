@@ -50,7 +50,7 @@ import java.util.Set;
  * inventory XP bottle repair for Mending tools.
  */
 public final class AutoDigController {
-    private static final Random RNG = new Random();
+    private static final Random RNG = HumanRhythmEngine.getRng();
     private static final long WALK_PLANNER_BUDGET_NANOS = 6_000_000L;
 
     private record DigTarget(

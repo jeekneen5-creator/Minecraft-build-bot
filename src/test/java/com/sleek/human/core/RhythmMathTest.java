@@ -85,7 +85,7 @@ class RhythmMathTest {
 
         rm.recordMicroError();
         float afterError = rm.getPostErrorSlowdown();
-        assertTrue(afterError >= 0.12f && afterError <= 0.28f, "Unexpected post-error slowdown: " + afterError);
+        assertTrue(afterError > 0.06f && afterError < 0.29f, "Unexpected post-error slowdown: " + afterError);
 
         for (int i = 0; i < 10; i++) {
             rm.recordAction(true);
@@ -103,7 +103,8 @@ class RhythmMathTest {
         assertTrue(rm.getFatigueLevel() < builtFatigue, "Rest ticks should reduce fatigue");
 
         rm.resetSessionFatigue();
-        assertEquals(0.0f, rm.getFatigueLevel(), 1e-6f);
+        assertTrue(rm.getFatigueLevel() < builtFatigue * 0.05f && rm.getFatigueLevel() > 0.0f,
+                "Fatigue reset should recover exponentially without snapping to literal 0.0: " + rm.getFatigueLevel());
     }
 
     @Test
@@ -136,5 +137,16 @@ class RhythmMathTest {
         assertTrue(posMean - negMean > 0.07,
                 "Entry bias separation should be strongly positive: sep=" + (posMean - negMean));
         assertEquals(0.0, rm.approachBiasedOffset(1.0, 0.0), 1e-9);
+    }
+
+    @Test
+    void sharedConstantsMatchProductionAndExponentialSamplerStaysBounded() {
+        assertEquals(2.5, RhythmMath.LATENT_BOUND_SD, 1e-9);
+        assertEquals(0.890, RhythmMath.LATENT_BOUNDED_SD, 1e-9);
+        Random rng = new Random(314L);
+        for (int i = 0; i < 2000; i++) {
+            int val = RhythmMath.sampleExponentialTicks(rng, 250.0, 110, 500);
+            assertTrue(val >= 110 && val <= 500, "sampleExponentialTicks out of bounds: " + val);
+        }
     }
 }

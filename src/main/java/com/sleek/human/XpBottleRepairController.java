@@ -38,7 +38,7 @@ import java.util.Random;
  * 4. Verifies actual durability gain per burst so XP bottles are never wasted on non-mending tools.
  */
 public final class XpBottleRepairController {
-    private static final Random RNG = new Random();
+    private static final Random RNG = HumanRhythmEngine.getRng();
 
     private enum Phase { IDLE, AIM_DOWN, THROW_BURST, ABSORB_HOLD, FINISH }
 

@@ -52,7 +52,7 @@ import java.util.Set;
  *    single 5 HP landing scrape never false-pause the builder or digger.
  */
 public final class EnderPearlEscapeController {
-    private static final Random RNG = new Random();
+    private static final Random RNG = HumanRhythmEngine.getRng();
     private static final double PEARL_SPEED = 1.5;
     private static final double PEARL_GRAVITY = 0.03;
     private static final double PEARL_AIR_DRAG = 0.99;

@@ -1,5 +1,6 @@
 package com.sleek.human;
 
+import com.sleek.SleekClient;
 import com.sleek.config.SleekConfig;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
@@ -20,7 +21,11 @@ import java.util.Random;
  * compile-time GLFW dependency and works natively on Minecraft 26.3 (SDL3).
  */
 public final class GuiCursorMotion {
-    private static final Random RNG = new Random();
+    private static final Random RNG = HumanRhythmEngine.getRng();
+    private static double overshootGuiX = 0.0;
+    private static double overshootGuiY = 0.0;
+    private static double tremorPhase = 0.0;
+    private static boolean loggedReflectionFallback = false;
 
     private static boolean active = false;
     private static boolean userTookOverScreen = false;
@@ -100,11 +105,10 @@ public final class GuiCursorMotion {
 
         int[] origin = resolveContainerOrigin(containerScreen, menu);
         Slot slot = menu.slots.get(slotIndex);
-        // Realistic off-center landing jitter inside the 16x16 slot square
-        double jitterX = (RNG.nextGaussian() * 2.1);
-        double jitterY = (RNG.nextGaussian() * 2.1);
-        jitterX = Math.max(-4.5, Math.min(4.5, jitterX));
-        jitterY = Math.max(-4.5, Math.min(4.5, jitterY));
+        // Realistic soft-bounded off-center landing jitter inside the 16x16 slot square (no flat boundary pile-up)
+        double jitterScale = HumanRhythmEngine.getJitterScale();
+        double jitterX = HumanRhythmEngine.softBound(RNG.nextGaussian() * 2.0 * jitterScale, -4.6, 4.6);
+        double jitterY = HumanRhythmEngine.softBound(RNG.nextGaussian() * 2.0 * jitterScale, -4.6, 4.6);
 
         startGuiX = curWin[0] / scaleX;
         startGuiY = curWin[1] / scaleY;
@@ -121,14 +125,30 @@ public final class GuiCursorMotion {
             return;
         }
 
-        double bowScale = Math.min(14.0, dist * (0.06 + RNG.nextDouble() * 0.08))
-                * (RNG.nextBoolean() ? 1.0 : -1.0);
+        // Couple wrist bow curvature & sign to the session's dominant hand and wrist bow ratio
+        double bowBias = HumanRhythmEngine.getWristBowRatio();
+        double bowSign = Math.abs(bowBias) > 0.03
+                ? Math.signum(bowBias)
+                : (RNG.nextDouble() < 0.65 ? HumanRhythmEngine.getDominantDir() : -HumanRhythmEngine.getDominantDir());
+        double bowScale = Math.min(14.0, dist * (0.055 + Math.abs(bowBias) * 0.25 + RNG.nextDouble() * 0.055)) * bowSign;
         bowGuiX = (-dy / dist) * bowScale;
         bowGuiY = (dx / dist) * bowScale;
 
+        // Subtle ballistic micro-overshoot on longer slot sweeps (>100 GUI px) that pulls cleanly back onto slot
+        if (dist > 100.0 && RNG.nextFloat() < 0.42f) {
+            double overMag = Math.min(7.5, dist * (0.022 + RNG.nextDouble() * 0.026));
+            overshootGuiX = (dx / dist) * overMag;
+            overshootGuiY = (dy / dist) * overMag;
+        } else {
+            overshootGuiX = 0.0;
+            overshootGuiY = 0.0;
+        }
+        tremorPhase = RNG.nextDouble() * Math.PI * 2.0;
+
+        double paceMod = HumanRhythmEngine.softBound(HumanRhythmEngine.getPaceMultiplier(), 0.85, 1.25);
         long clampedTicks = Math.max(2L, Math.min(18L, durationTicks));
         startNanos = System.nanoTime();
-        durationNanos = clampedTicks * 46_000_000L; // Finish slightly ahead of the scheduled click
+        durationNanos = (long) (clampedTicks * 46_000_000.0 * paceMod); // Finish ahead of scheduled click with organic pace
         lastSetWinX = curWin[0];
         lastSetWinY = curWin[1];
         active = true;
@@ -172,11 +192,17 @@ public final class GuiCursorMotion {
 
         long elapsed = System.nanoTime() - startNanos;
         double t = Math.max(0.0, Math.min(1.0, (double) elapsed / Math.max(1.0, (double) durationNanos)));
-        // 5th-order Minimum-Jerk trajectory + endpoint-vanishing wrist bow
+        // 5th-order Minimum-Jerk trajectory + endpoint-vanishing wrist bow + subtle overshoot & velocity tremor
         double minJerk = t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
+        double velEnv = 30.0 * t * t * (1.0 - t) * (1.0 - t); // peaks at t=0.5, vanishes at 0 and 1
         double bowEnv = 4.0 * t * (1.0 - t);
-        double curGuiX = startGuiX + (targetGuiX - startGuiX) * minJerk + bowGuiX * bowEnv;
-        double curGuiY = startGuiY + (targetGuiY - startGuiY) * minJerk + bowGuiY * bowEnv;
+        double overEnv = Math.sin(Math.PI * Math.pow(t, 1.35)) * Math.pow(t, 1.2) * (1.0 - t) * 2.2;
+        tremorPhase += 0.42;
+        double tremorAmp = Math.min(1.1, velEnv * 0.30 * HumanRhythmEngine.getJitterScale());
+        double tremorX = (Math.sin(tremorPhase) * 0.65 + RNG.nextGaussian() * 0.25) * tremorAmp;
+        double tremorY = (Math.cos(tremorPhase * 1.37) * 0.65 + RNG.nextGaussian() * 0.25) * tremorAmp;
+        double curGuiX = startGuiX + (targetGuiX - startGuiX) * minJerk + bowGuiX * bowEnv + overshootGuiX * overEnv + tremorX;
+        double curGuiY = startGuiY + (targetGuiY - startGuiY) * minJerk + bowGuiY * bowEnv + overshootGuiY * overEnv + tremorY;
 
         double nextWinX = curGuiX * scaleX;
         double nextWinY = curGuiY * scaleY;
@@ -228,7 +254,15 @@ public final class GuiCursorMotion {
         if (cachedLeftPosField != null && cachedTopPosField != null) {
             try {
                 return new int[]{cachedLeftPosField.getInt(screen), cachedTopPosField.getInt(screen)};
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                if (!loggedReflectionFallback) {
+                    loggedReflectionFallback = true;
+                    SleekClient.debugLog("[GuiCursorMotion] Reflection read for container origin failed ({}); using vanilla layout fallback.", t.getMessage());
+                }
+            }
+        } else if (!loggedReflectionFallback) {
+            loggedReflectionFallback = true;
+            SleekClient.debugLog("[GuiCursorMotion] Could not resolve leftPos/topPos on AbstractContainerScreen; using vanilla layout fallback.");
         }
         // Vanilla standard layout fallback (176px wide; 166px for player inventory, 114 + rows*18 for chest)
         int imgW = 176;
