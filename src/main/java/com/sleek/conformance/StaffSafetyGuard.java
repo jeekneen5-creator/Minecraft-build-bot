@@ -27,9 +27,12 @@ import java.util.concurrent.atomic.AtomicReference;
  * - Unexpected solid blocks suddenly placed right in front of the player's eyes
  */
 public final class StaffSafetyGuard {
+    private record PendingSyncCheck(Vec3 prePos, float preYRot, float preXRot, long capturedAtMs) {}
+
     private static final AtomicReference<String> pendingTeleportNotice = new AtomicReference<>(null);
     private static final AtomicReference<String> pendingPromptNotice = new AtomicReference<>(null);
     private static final AtomicReference<String> pendingObstructionNotice = new AtomicReference<>(null);
+    private static final AtomicReference<PendingSyncCheck> pendingSyncCheck = new AtomicReference<>(null);
     private static final ConcurrentHashMap<BlockPos, Long> ownRecentPlacedUntilMs = new ConcurrentHashMap<>();
     private static volatile long lastWorldJoinOrSessionResetMs = 0L;
     private static volatile long expectedPearlTeleportUntilMs = 0L;
@@ -52,6 +55,7 @@ public final class StaffSafetyGuard {
         pendingTeleportNotice.set(null);
         pendingPromptNotice.set(null);
         pendingObstructionNotice.set(null);
+        pendingSyncCheck.set(null);
         ownRecentPlacedUntilMs.clear();
         lastWorldJoinOrSessionResetMs = System.currentTimeMillis();
         expectedPearlTeleportUntilMs = 0L;
@@ -83,6 +87,28 @@ public final class StaffSafetyGuard {
     }
 
     /**
+     * Evaluates a previously captured server PlayerPosition sync on the client tick AFTER vanilla
+     * has applied the packet. Ignores harmless sub-block scaffolding/stair resyncs (< 0.75b and < 22 deg),
+     * while still catching real teleports, setbacks, and forced moderator rotation snaps!
+     */
+    public static void evaluatePendingTeleportSync(LocalPlayer player) {
+        PendingSyncCheck chk = pendingSyncCheck.getAndSet(null);
+        if (chk == null || player == null) return;
+        if (System.currentTimeMillis() - chk.capturedAtMs() > 1500L) return;
+
+        double moved = player.position().distanceTo(chk.prePos());
+        float dYaw = Math.abs(net.minecraft.util.Mth.wrapDegrees(player.getYRot() - chk.preYRot()));
+        float dPitch = Math.abs(player.getXRot() - chk.preXRot());
+        if (moved >= 0.75 || dYaw >= 22.0f || dPitch >= 22.0f) {
+            pendingTeleportNotice.compareAndSet(null,
+                    String.format(Locale.US, "§e[Sleek] Paused — server teleport/sync (%.1fb)!", moved));
+        } else {
+            com.sleek.SleekClient.debugLog("[Sleek] Ignored harmless server micro-resync ({}b, dYaw={})",
+                    String.format(Locale.US, "%.2f", moved), String.format(Locale.US, "%.1f", dYaw));
+        }
+    }
+
+    /**
      * Called from ProtocolTrace.recordInbound on the network thread.
      * Uses safe reflection for chat/title packets so it stays resilient across MC 26.3 packet record changes.
      */
@@ -97,14 +123,22 @@ public final class StaffSafetyGuard {
 
         String simple = packet.getClass().getSimpleName();
 
-        // 1. Server-forced teleport / position sync (catches even 1–12 block moderator teleports & nudges!)
+        // 1. Server-forced teleport / position sync (snapshots pre-packet pos/rot on client thread FIFO before vanilla applies it)
         if (cfg.pauseOnTeleport && simple.contains("PlayerPosition")) {
             if (now <= expectedPearlTeleportUntilMs) {
                 expectedPearlTeleportUntilMs = 0L;
                 return;
             }
-            pendingTeleportNotice.compareAndSet(null,
-                    "§e[Sleek] Paused — server teleport / position sync detected!");
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null) {
+                mc.execute(() -> {
+                    LocalPlayer p = mc.player;
+                    if (p != null) {
+                        pendingSyncCheck.compareAndSet(null,
+                                new PendingSyncCheck(p.position(), p.getYRot(), p.getXRot(), System.currentTimeMillis()));
+                    }
+                });
+            }
             return;
         }
 
@@ -186,8 +220,9 @@ public final class StaffSafetyGuard {
                     if (distSq > 1.85 * 1.85) return;
                     if (Math.abs(center.y - eye.y) > 0.85) return;
 
-                    // Ignore if it's an expected blueprint block (already part of the schematic)
+                    // Ignore if it's an expected blueprint block or one of Sleek's own temporary support blocks
                     if (com.sleek.blueprint.BlueprintManager.isOccupiedByBlueprint(immutablePos)) return;
+                    if (com.sleek.human.ScaffoldController.isBlockingPlacedTempSolid(immutablePos)) return;
 
                     // Ignore same-block state updates (e.g., chest lid opening/closing, double-chest updates, redstone ticks)
                     // as well as tagged supply chests or containers currently open/accessed during restocking

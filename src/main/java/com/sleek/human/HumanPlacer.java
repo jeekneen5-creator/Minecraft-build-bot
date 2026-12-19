@@ -132,6 +132,7 @@ public final class HumanPlacer {
 
     private static boolean running = false;
     private static String statusText = "IDLE";
+    private static String lastPauseReason = "";
     private static ActionCandidate activeAction = null;
     private static final List<BlockPos> thoughtPathTargets = new ArrayList<>(4);
     private static final List<ActionCandidate> thoughtCandidatesScratch = new ArrayList<>(24);
@@ -269,6 +270,7 @@ public final class HumanPlacer {
             AutoDigController.stop();
         }
         running = true;
+        lastPauseReason = "";
         SleekClient.setPaused(false);
         StaffSafetyGuard.reset();
         activeAction = null;
@@ -657,6 +659,10 @@ public final class HumanPlacer {
         return statusText;
     }
 
+    public static String getLastPauseReason() {
+        return lastPauseReason;
+    }
+
     public static BlockPos getCurrentTargetPos() {
         return activeAction != null ? activeAction.targetPos() : null;
     }
@@ -769,6 +775,7 @@ public final class HumanPlacer {
 
         if (wasPausedLastTick) {
             wasPausedLastTick = false;
+            lastPauseReason = "";
             BlueprintManager.recomputeStats();
             invalidateReachableCache();
             cooldownTicks = Math.max(cooldownTicks, HumanLookController.logNormalTicks(8.0, 0.35, 5, 16));
@@ -810,6 +817,7 @@ public final class HumanPlacer {
 
         // Server-forced teleport, staff/captcha/AFK prompt, face-obstruction, and nearby-player safety guards
         if (cfg.pauseOnTeleport) {
+            StaffSafetyGuard.evaluatePendingTeleportSync(player);
             String serverTp = StaffSafetyGuard.consumeTeleportAlert();
             if (serverTp != null) {
                 lastObservedPlayerPos = player.position();
@@ -819,6 +827,7 @@ public final class HumanPlacer {
                 return;
             }
         } else {
+            StaffSafetyGuard.evaluatePendingTeleportSync(player);
             StaffSafetyGuard.consumeTeleportAlert();
         }
         if (cfg.pauseOnServerPrompt) {
@@ -1226,10 +1235,11 @@ public final class HumanPlacer {
         // Decoupled post-click sneak linger (releases crouch cleanly once countdown finishes)
         if (activeAction == null && postSneakHoldTicks > 0) {
             postSneakHoldTicks--;
-            boolean keepSneak = postSneakHoldTicks > 0;
+            boolean keepSneak = postSneakHoldTicks > 0 && !isStandingOnScaffolding(level, player);
             mc.options.keyShift.setDown(keepSneak);
             if (isStandingOnScaffolding(level, player)) {
-                mc.options.keyJump.setDown(keepSneak && player.getY() < scaffoldSneakStartY - 0.04);
+                postSneakHoldTicks = 0;
+                mc.options.keyJump.setDown(false);
             }
         }
         if (cooldownTicks > 0) {
@@ -1497,20 +1507,13 @@ public final class HumanPlacer {
                     lostLosGraceTicks = 0;
                     blockedAimTicks = 0;
                     if (onScaffold && activeAction.needsSneak()) {
-                        // Settle standing on top of scaffolding, then hold Shift while hovering with Space
-                        // whenever dipping into the top block so we stay sneaking without falling down!
-                        if (!scaffoldSneakCommitted) {
-                            if (++settleTicks < requiredSettleTicks) {
-                                mc.options.keyShift.setDown(false);
-                                mc.options.keyJump.setDown(false);
-                                return;
-                            }
-                            scaffoldSneakCommitted = true;
-                            scaffoldSneakStartY = player.getY();
-                        }
-                        mc.options.keyShift.setDown(true);
-                        mc.options.keyJump.setDown(player.getY() < scaffoldSneakStartY - 0.04);
-                        if (sneakHeldTicks < requiredSneakPreTicks) return;
+                        // Never hover-sneak (Shift+Space) on Bamboo Scaffolding: causes GrimAC GroundSpoof!
+                        // Abandon this scaffolding angle so the planner uses a non-sneak face or solid temp vantage.
+                        mc.options.keyShift.setDown(false);
+                        mc.options.keyJump.setDown(false);
+                        markBadVantageForTarget(HumanNavigator.getPlayerFeetPos(player), activeAction.targetPos(), 160);
+                        clearActiveAim(mc);
+                        return;
                     } else {
                         if (inWater && activeAction.needsSneak()) {
                             mc.options.keyShift.setDown(true);
@@ -4285,20 +4288,26 @@ public final class HumanPlacer {
             RawSpot rs = raw.get(i);
             BlockPos candidateFeet = rs.pos();
             boolean inWaterVantage = HumanNavigator.isWaterFluid(level, candidateFeet);
+            boolean onScaffoldVantage = level.getBlockState(candidateFeet.below()).is(Blocks.SCAFFOLDING)
+                    || level.getBlockState(candidateFeet).is(Blocks.SCAFFOLDING);
             Vec3 candidateEye = new Vec3(candidateFeet.getX() + 0.5, candidateFeet.getY() + rs.eyeBoost() + EYE_HEIGHT, candidateFeet.getZ() + 0.5);
 
             SupportHit hit;
             if (selfTarget) {
+                if (kind == ActionKind.WATERLOG && RedstonePlacementRules.isInteractiveBlock(actual) && onScaffoldVantage) {
+                    continue;
+                }
                 Vec3 testEye = (kind == ActionKind.WATERLOG && RedstonePlacementRules.isInteractiveBlock(actual))
                         ? candidateEye.subtract(0, CROUCH_EYE_DROP, 0) : candidateEye;
                 hit = findVisibleSelfFace(level, player, testEye, targetPos);
             } else if (waterPour || lavaPour) {
-                hit = findVisibleFluidPourFace(level, player, candidateEye, targetPos, 0f, true, false, lavaPour);
+                hit = findVisibleFluidPourFace(level, player, candidateEye, targetPos, 0f, true, onScaffoldVantage, lavaPour);
             } else if (secondSlab) {
                 hit = findDoubleSlabFace(level, player, candidateEye, targetPos, actual, 0f);
             } else {
-                boolean canJumpHere = !inWaterVantage && HumanNavigator.isTraversableBlock(level, candidateFeet.above(2));
-                hit = findVisibleSupportFace(level, player, candidateEye, targetPos, expected, 0f, canJumpHere, true);
+                boolean canJumpHere = !inWaterVantage && !onScaffoldVantage
+                        && HumanNavigator.isTraversableBlock(level, candidateFeet.above(2));
+                hit = findVisibleSupportFace(level, player, candidateEye, targetPos, expected, 0f, canJumpHere, true, onScaffoldVantage);
             }
             if (hit == null) continue;
 
@@ -4453,17 +4462,8 @@ public final class HumanPlacer {
                         && ReachCheck.isPointWithinFaceReach(testEye, clip.getLocation(), supportPos, supportState, level, clickedFace, maxPlaceReach)
                         && hasClearRayPastThinAndScaffoldObstacles(level, testEye, clip.getLocation(), supportPos, true)) {
                     if (sneak && checkScaffoldSneak) {
-                        Vec3 sneakEye = eye.subtract(0, SCAFFOLD_SNEAK_EYE_DROP, 0);
-                        if (sneakEye.distanceToSqr(aimPoint) > maxPlaceReach * maxPlaceReach) continue;
-                        Vec3 sneakEnd = aimPoint.add(aimPoint.subtract(sneakEye).normalize().scale(0.36));
-                        BlockHitResult sneakClip = level.clip(new ClipContext(sneakEye, sneakEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
-                        if (sneakClip.getType() != HitResult.Type.BLOCK
-                                || !sneakClip.getBlockPos().equals(supportPos)
-                                || sneakClip.getDirection() != clickedFace
-                                || !ReachCheck.isPointWithinFaceReach(sneakEye, sneakClip.getLocation(), supportPos, supportState, level, clickedFace, maxPlaceReach)
-                                || !hasClearRayPastThinAndScaffoldObstacles(level, sneakEye, sneakClip.getLocation(), supportPos, true)) {
-                            continue;
-                        }
+                        // Never hover-sneak on Bamboo Scaffolding (avoids GrimAC GroundSpoof)
+                        continue;
                     }
                     SupportHit found = new SupportHit(supportPos, clickedFace, clip.getLocation(), false, sneak);
                     if (!sneak) return found;
@@ -4656,29 +4656,9 @@ public final class HumanPlacer {
                         if (!hasClearRayPastThinAndScaffoldObstacles(level, testEye, clip.getLocation(), supportPos, true)) {
                             continue;
                         }
-                        if (sneak && checkScaffoldSneak && !jumping) {
-                            Vec3 sneakEye = baseEye.subtract(0, SCAFFOLD_SNEAK_EYE_DROP, 0);
-                            if (sneakEye.distanceToSqr(aimPoint) > maxPlaceReach * maxPlaceReach) continue;
-                            if (!partnerChestMerge && !RedstonePlacementRules.matchesPlacementRule(
-                                    level, targetPos, supportState, expected, clickedFace, sneakEye, aimPoint)) {
-                                continue;
-                            }
-                            Vec3 sneakEnd = aimPoint.add(aimPoint.subtract(sneakEye).normalize().scale(0.36));
-                            BlockHitResult sneakClip = level.clip(new ClipContext(sneakEye, sneakEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
-                            if (sneakClip.getType() != HitResult.Type.BLOCK
-                                    || !sneakClip.getBlockPos().equals(supportPos)
-                                    || sneakClip.getDirection() != clickedFace
-                                    || !ReachCheck.isPointWithinFaceReach(sneakEye, sneakClip.getLocation(), supportPos, supportState, level, clickedFace, maxPlaceReach)) {
-                                continue;
-                            }
-                            if (clickedFace.getAxis().isHorizontal()) {
-                                double sneakFracY = sneakClip.getLocation().y - supportPos.getY();
-                                if (wantsTopHalf && sneakFracY <= 0.505) continue;
-                                if (wantsBottomHalf && sneakFracY >= 0.495) continue;
-                            }
-                            if (!hasClearRayPastThinAndScaffoldObstacles(level, sneakEye, sneakClip.getLocation(), supportPos, true)) {
-                                continue;
-                            }
+                        if (sneak && checkScaffoldSneak) {
+                            // Never hover-sneak on Bamboo Scaffolding (avoids GrimAC GroundSpoof)
+                            continue;
                         }
                         // On tiny faces (Redstone Torch, End Rod, Chain, Pane), aim straight through dead-center/sampled face!
                         Vec3 finalHitVec = isThinFace ? aimPoint : clip.getLocation();
@@ -5448,6 +5428,17 @@ public final class HumanPlacer {
 
     private static void pauseWithNotice(Minecraft mc, String message) {
         SleekClient.setPaused(true);
+        String clean = message == null ? "" : message.replaceAll("§.", "").trim();
+        String shortReason = clean
+                .replaceFirst("^\\[Sleek\\]\\s*", "")
+                .replaceFirst("(?i)^(?:Builder\\s+|Emergency\\s+)?Paused\\s*(?:[—\\-:]\\s*)?", "")
+                .replaceAll("^\\(|\\)$", "")
+                .replaceFirst("!$", "")
+                .trim();
+        lastPauseReason = shortReason;
+        if (!clean.isEmpty()) {
+            SleekClient.LOGGER.info("{}", clean);
+        }
         clearActiveAim(mc);
         HumanNavigator.stop(mc);
         ScaffoldController.pause(mc);
@@ -5459,6 +5450,8 @@ public final class HumanPlacer {
         lastObservedPlayerPos = null;
         lastObservedTimeMs = 0L;
         StaffSafetyGuard.reset();
-        mc.gui.hud.setOverlayMessage(Component.literal(message), false);
+        if (mc != null && mc.gui != null && mc.gui.hud != null && message != null) {
+            mc.gui.hud.setOverlayMessage(Component.literal(message), false);
+        }
     }
 }

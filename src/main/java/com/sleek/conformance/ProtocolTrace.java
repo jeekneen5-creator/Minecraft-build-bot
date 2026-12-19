@@ -92,10 +92,13 @@ public final class ProtocolTrace {
         if (packet instanceof ServerboundUseItemOnPacket use) {
             BlockHitResult hr = use.hitResult();
             if (hr != null) {
-                BlockPos placedCandidate = hr.getBlockPos().relative(hr.getDirection()).immutable();
+                BlockPos clickedPos = hr.getBlockPos().immutable();
+                BlockPos placedCandidate = clickedPos.relative(hr.getDirection()).immutable();
                 PENDING_SEQ_POS.put(use.sequence(), placedCandidate);
                 UNCONFIRMED_SUPPORT_EXPIRES.put(placedCandidate, tick + 20L);
+                StaffSafetyGuard.recordOwnPlacedPos(clickedPos);
                 StaffSafetyGuard.recordOwnPlacedPos(placedCandidate);
+                StaffSafetyGuard.recordOwnPlacedPos(placedCandidate.above());
             }
         }
 

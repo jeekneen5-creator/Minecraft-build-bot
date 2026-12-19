@@ -459,7 +459,10 @@ public final class SleekHud {
             pctText = "100%";
             baseStatusAccent = themeStatus;
         } else if (SleekClient.isPaused()) {
-            statusPrefix = "PAUSED  [P]";
+            String pauseReason = HumanPlacer.getLastPauseReason();
+            statusPrefix = (pauseReason == null || pauseReason.isEmpty())
+                    ? "PAUSED  [P]"
+                    : ("PAUSED: " + SleekTheme.trimText(font, pauseReason, 170) + "  [P]");
             baseStatusAccent = SleekTheme.STATUS_AMBER;
         } else if (AutoDigController.isRunning()) {
             String live = AutoDigController.getStatusText();
