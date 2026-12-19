@@ -544,7 +544,7 @@ public final class EnderPearlEscapeController {
             StaffSafetyGuard.allowExpectedPearlTeleport(5000L);
             expectedPearlEffectUntilMs = System.currentTimeMillis() + 5000L;
             pearlSelfDamageConsumed = false;
-            nextAllowedEscapeTick = localTick + 180L + RNG.nextInt(80);
+            nextAllowedEscapeTick = localTick + HumanRhythmEngine.exponentialTicks(220.0, 160, 340);
             teleportConfirmed = false;
             phase = Phase.WAIT_TELEPORT;
             phaseTicks = 0;

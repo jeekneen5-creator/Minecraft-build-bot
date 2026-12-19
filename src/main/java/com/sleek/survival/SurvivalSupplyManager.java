@@ -872,7 +872,7 @@ public final class SurvivalSupplyManager {
         sortStage = 0;
         phase = Phase.SORTING_HOTBAR;
         phaseTicks = 0;
-        actionCooldown = 2 + RNG.nextInt(3); // Brief stop beat before hitting E to open inventory
+        actionCooldown = HumanRhythmEngine.exGaussianTicks(2.6, 0.7, 0.9, 2, 5); // Brief stop beat before hitting E to open inventory
         return true;
     }
 
@@ -936,7 +936,7 @@ public final class SurvivalSupplyManager {
         sortStage = 0;
         phase = Phase.SORTING_HOTBAR;
         phaseTicks = 0;
-        actionCooldown = 2 + RNG.nextInt(3);
+        actionCooldown = HumanRhythmEngine.exGaussianTicks(2.6, 0.7, 0.9, 2, 5);
         return true;
     }
 
@@ -973,7 +973,7 @@ public final class SurvivalSupplyManager {
         eatingLookAwayStarted = false;
         eatingLookAwayTicks = 0;
         HumanHotbarController.stepTowardSlot(player, hotbarFood);
-        actionCooldown = 2 + RNG.nextInt(3);
+        actionCooldown = HumanRhythmEngine.exGaussianTicks(2.6, 0.7, 0.9, 2, 5);
         HumanNavigator.stop(mc);
         HumanLookController.clear();
         phase = Phase.EATING;
@@ -2143,20 +2143,30 @@ public final class SurvivalSupplyManager {
         }
     }
 
+    private static boolean lastMoveUsedGlide = false;
+
     private static boolean ensureCursorHovered(Minecraft mc, AbstractContainerMenu menu, int targetSlot, float pauseChance) {
-        if (!SleekConfig.get().guiCursorGlide) return true;
+        if (!SleekConfig.get().guiCursorGlide) {
+            lastMoveUsedGlide = false;
+            return true;
+        }
         int moveTicks = computeFittsMoveTicks(menu, targetSlot, pauseChance, false);
-        if (GuiCursorMotion.prepareSlotHover(mc, menu, targetSlot, moveTicks)) {
+        GuiCursorMotion.HoverState state = GuiCursorMotion.ensureSlotHover(mc, menu, targetSlot, moveTicks);
+        if (state == GuiCursorMotion.HoverState.GLIDE_STARTED) {
+            lastMoveUsedGlide = true;
             actionCooldown = Math.max(2, moveTicks);
             return false;
         }
+        lastMoveUsedGlide = (state == GuiCursorMotion.HoverState.ALREADY_HOVERED);
         return true;
     }
 
     private static int postClickDelayTicks(AbstractContainerMenu menu, int targetSlot, float pauseChance) {
-        if (!SleekConfig.get().guiCursorGlide) {
+        if (!SleekConfig.get().guiCursorGlide || !lastMoveUsedGlide) {
+            lastMoveUsedGlide = false;
             return fittsUiDelayTicks(menu, targetSlot, pauseChance);
         }
+        lastMoveUsedGlide = false;
         commitFittsSlotTracking(menu, targetSlot);
         return humanUiDelayTicks(2, 4, pauseChance * 0.45f, 5, 9);
     }
@@ -2360,7 +2370,7 @@ public final class SurvivalSupplyManager {
         }
         if (inv.getSelectedSlot() != emptySlot) {
             if (HumanHotbarController.stepTowardSlot(player, emptySlot)) {
-                actionCooldown = 2 + RNG.nextInt(3);
+                actionCooldown = HumanRhythmEngine.exGaussianTicks(2.6, 0.7, 0.9, 2, 5);
             }
             return;
         }
@@ -2408,7 +2418,7 @@ public final class SurvivalSupplyManager {
                             mc, player, fluidHit, true, true, ClickArbiter.Source.SURVIVAL_SUPPLY);
                     if (res.consumesAction()) {
                         settleTicks = 0;
-                        actionCooldown = 4 + RNG.nextInt(4);
+                        actionCooldown = HumanRhythmEngine.exGaussianTicks(4.8, 1.0, 1.3, 4, 9);
                         return;
                     }
                 }

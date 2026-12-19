@@ -46,7 +46,8 @@ public final class StaffSafetyGuard {
     private static volatile long expectedPearlTeleportUntilMs = 0L;
 
     private static final String[] PROMPT_KEYWORDS = {
-            "captcha", "verify", "verification", "afk check", "macro check", "bot check",
+            "captcha", "verify your", "verify you", "verify that", "/verify", "verification",
+            "afk check", "macro check", "bot check",
             "are you there", "are you afk", "you are frozen", "you have been frozen",
             "screenshare", "screen share", "staff check", "mod check", "type the code",
             "enter the code", "solve the captcha", "respond within", "do not log out"

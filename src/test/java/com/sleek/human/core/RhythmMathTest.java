@@ -149,4 +149,40 @@ class RhythmMathTest {
             assertTrue(val >= 110 && val <= 500, "sampleExponentialTicks out of bounds: " + val);
         }
     }
+
+    @Test
+    void sharedMotorDynamicsHelpersRespectBoundsAndMonotonicity() {
+        Random rng = new Random(2026L);
+        double warm = 0.0;
+        for (int i = 0; i < 50; i++) {
+            warm = RhythmMath.stepFlowWarmth(warm, true, 6.5, 0.092, rng);
+            assertTrue(warm > 0.0 && warm < 0.092, "Flow warmth must approach ceiling asymptotically: " + warm);
+        }
+        double cooled = RhythmMath.stepFlowWarmth(warm, false, 6.5, 0.092, rng);
+        assertTrue(cooled > 0.0 && cooled < warm, "Non-burst step must cool warmth smoothly");
+
+        double vol = 1.0;
+        for (int i = 0; i < 1000; i++) {
+            vol = RhythmMath.stepVolatility(vol, 1.0, 0.22, 0.32, 0.14, 0.065, 0.25, 0.0, rng);
+            assertTrue(vol >= 0.52 && vol <= 1.72, "Volatility must remain within soft envelope: " + vol);
+        }
+
+        double err = RhythmMath.stepPostErrorImpulse(0.0, 0.16, 0.29, rng);
+        assertTrue(err > 0.0 && err < 0.29, "Post-error impulse must stay strictly below ceiling: " + err);
+        double errDecayed = RhythmMath.stepPostErrorDecay(err, 1.85);
+        assertTrue(errDecayed > 0.0 && errDecayed < err, "Post-error decay must shrink without snapping to zero");
+
+        double fat = RhythmMath.stepFatigue(0.0, 0.00055, 0.275);
+        assertTrue(fat > 0.0 && fat < 0.275, "Fatigue step must advance smoothly below ceiling");
+
+        float paceFast = RhythmMath.computePaceMultiplier(0.0, 0.0, 0.0, 0.0, 0.09);
+        float paceSlow = RhythmMath.computePaceMultiplier(0.0, 0.0, 0.20, 0.15, 0.0);
+        assertTrue(paceSlow > paceFast, "Fatigue and post-error slowing must increase pace multiplier");
+        assertTrue(paceFast >= 0.74f && paceSlow <= 1.58f, "Pace multiplier must stay soft-bounded");
+
+        float jitterLow = RhythmMath.computeJitterScale(0.9, 0.0);
+        float jitterHigh = RhythmMath.computeJitterScale(0.9, 0.25);
+        assertTrue(jitterHigh > jitterLow, "Fatigue must widen jitter scale");
+        assertTrue(jitterLow >= 0.74f && jitterHigh <= 1.54f, "Jitter scale must stay soft-bounded");
+    }
 }

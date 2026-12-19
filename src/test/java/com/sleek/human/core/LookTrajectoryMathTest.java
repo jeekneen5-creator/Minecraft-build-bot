@@ -103,4 +103,34 @@ class LookTrajectoryMathTest {
         assertEquals(0L, LookTrajectoryMath.clampTowardPending(2L, -3L));
         assertEquals(0L, LookTrajectoryMath.clampTowardPending(4L, 0L));
     }
+
+    @Test
+    void verticalSweepReceivesSymmetricOrthogonalXNudge() {
+        Random rng = new Random(123L);
+        double degPerCount = LookTrajectoryMath.mouseGcd(0.5);
+        int nudged = 0;
+        for (int i = 0; i < 400; i++) {
+            LookTrajectoryMath.QuantizedStep step = LookTrajectoryMath.quantizeDeltaCounts(
+                    0.0, 10.0 * degPerCount, degPerCount, 20.0, 0.0, 0.0, 0.35, rng);
+            if (Math.abs(step.countsX()) == 1L) {
+                nudged++;
+            } else {
+                assertEquals(0L, step.countsX());
+            }
+        }
+        assertTrue(nudged > 90 && nudged < 190,
+                "Expected ~35% of pure vertical sweeps to include ±1 X nudge, got " + nudged);
+    }
+
+    @Test
+    void bowEnvelopeIsContinuousAcrossCorrectiveTransition() {
+        double endPrimary = LookTrajectoryMath.computeBowEnvelope(false, 0.98, 1.0, 0.0, 1.0);
+        double startCorrective = LookTrajectoryMath.computeBowEnvelope(true, 0.98, 3.5, endPrimary, 3.5);
+        assertEquals(endPrimary, startCorrective, 1e-9,
+                "Bow envelope must not jump instantaneously when entering corrective phase");
+        double midCorrective = LookTrajectoryMath.computeBowEnvelope(true, 1.0, 1.75, endPrimary, 3.5);
+        double endCorrective = LookTrajectoryMath.computeBowEnvelope(true, 1.0, 0.0, endPrimary, 3.5);
+        assertTrue(midCorrective <= startCorrective && midCorrective >= 0.0);
+        assertEquals(0.0, endCorrective, 1e-9);
+    }
 }

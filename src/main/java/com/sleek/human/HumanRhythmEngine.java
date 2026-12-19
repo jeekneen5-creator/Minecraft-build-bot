@@ -512,22 +512,17 @@ public final class HumanRhythmEngine {
      * exact boundary float is ever absorbed or repeated.
      */
     private static void evolveVolatility(double externalPush) {
-        double volMean = composeAnchor(IDX_VOL_MEAN);
-        double volLoOffset = composeAnchor(IDX_VOL_LO_OFFSET);
-        double volHiOffset = composeAnchor(IDX_VOL_HI_OFFSET);
-        double volTheta = composeAnchor(IDX_VOL_THETA);
-        double volSigma = composeAnchor(IDX_VOL_SIGMA);
-
-        double shock = RNG.nextGaussian() * volSigma + externalPush;
-        double rawVol = volatilityScale + (volMean - volatilityScale) * volTheta + shock;
-        // Draw-dependent soft envelope widens organically with shock magnitude and live pink wave
-        double shockStretch = Math.abs(shock);
-        double dynLo = Math.max(0.52, volMean - volLoOffset - shockStretch * 0.22 + currentPink * 0.018);
-        double dynHi = Math.min(1.72, volMean + volHiOffset + shockStretch * 0.26 + currentPink * 0.022);
-        if (dynHi <= dynLo + 0.12) {
-            dynHi = dynLo + 0.12;
-        }
-        volatilityScale = softBound(rawVol, dynLo, dynHi);
+        volatilityScale = RhythmMath.stepVolatility(
+                volatilityScale,
+                composeAnchor(IDX_VOL_MEAN),
+                composeAnchor(IDX_VOL_LO_OFFSET),
+                composeAnchor(IDX_VOL_HI_OFFSET),
+                composeAnchor(IDX_VOL_THETA),
+                composeAnchor(IDX_VOL_SIGMA),
+                currentPink,
+                externalPush,
+                RNG
+        );
     }
 
     /**
@@ -539,33 +534,27 @@ public final class HumanRhythmEngine {
         nextPinkNoise();
         driftActionParams();
 
-        double warmUpLength = composeAnchor(IDX_WARMUP_LENGTH);
-        double warmUpCeiling = composeAnchor(IDX_WARMUP_CEILING);
-        double errorDecayActions = composeAnchor(IDX_ERROR_DECAY_ACTIONS);
-        double fatigueSlope = composeAnchor(IDX_FATIGUE_SLOPE);
-        double fatigueCeiling = composeAnchor(IDX_FATIGUE_CEILING);
-
         // 1. Flow warmth: exponential approach to per-session ceiling (never saturates)
-        if (inBurst) {
-            double stepRate = 1.0 - Math.exp(-1.0 / Math.max(1.5, warmUpLength));
-            double stochasticMod = 0.72 + nextBetaRaw(2.5, 2.5) * 0.56; // centered on 1.0, strictly < 1.28
-            double approachFrac = 1.0 - Math.exp(-stepRate * stochasticMod);
-            flowWarmth += (warmUpCeiling - flowWarmth) * approachFrac;
-        } else {
-            double coolRate = Math.exp(-1.0 / Math.max(1.0, warmUpLength * 0.36));
-            flowWarmth *= coolRate;
-        }
+        flowWarmth = RhythmMath.stepFlowWarmth(
+                flowWarmth, inBurst,
+                composeAnchor(IDX_WARMUP_LENGTH),
+                composeAnchor(IDX_WARMUP_CEILING),
+                RNG
+        );
 
         // 4. Volatility: OU with draw-dependent soft bounds (zero absorbing repeats)
         evolveVolatility(0.0);
 
         // 2. Post-error slowing: smooth exponential decay (no hard zero snap)
-        double errDecay = Math.exp(-1.0 / Math.max(0.8, errorDecayActions));
-        postErrorSlowdown *= errDecay;
+        postErrorSlowdown = RhythmMath.stepPostErrorDecay(
+                postErrorSlowdown, composeAnchor(IDX_ERROR_DECAY_ACTIONS));
 
         // 3. Fatigue: drifting per-session slope with exponential approach to per-session ceiling
-        double fatRate = fatigueSlope / Math.max(0.08, fatigueCeiling);
-        fatigueLevel += (fatigueCeiling - fatigueLevel) * (1.0 - Math.exp(-fatRate));
+        fatigueLevel = RhythmMath.stepFatigue(
+                fatigueLevel,
+                composeAnchor(IDX_FATIGUE_SLOPE),
+                composeAnchor(IDX_FATIGUE_CEILING)
+        );
     }
 
     /**
@@ -574,12 +563,13 @@ public final class HumanRhythmEngine {
      */
     public static void recordMicroError() {
         driftActionParams();
-        double errorMagnitude = composeAnchor(IDX_ERROR_MAGNITUDE);
-        double errorCeiling = composeAnchor(IDX_ERROR_CEILING);
         flowWarmth *= Math.exp(-1.05);
-        double impulse = errorMagnitude * Math.exp(RNG.nextGaussian() * 0.22);
-        double approachFrac = 1.0 - Math.exp(-impulse / Math.max(0.06, errorCeiling));
-        postErrorSlowdown += (errorCeiling - postErrorSlowdown) * approachFrac;
+        postErrorSlowdown = RhythmMath.stepPostErrorImpulse(
+                postErrorSlowdown,
+                composeAnchor(IDX_ERROR_MAGNITUDE),
+                composeAnchor(IDX_ERROR_CEILING),
+                RNG
+        );
         evolveVolatility(0.07 + nextGamma(2.0) * 0.015);
     }
 
@@ -612,9 +602,9 @@ public final class HumanRhythmEngine {
      * Smoothly soft-bounded around ~1.0 without absorbing boundary repeats.
      */
     public static float getPaceMultiplier() {
-        double wave = currentPink * 0.13;
-        double raw = 1.0 + composeAnchor(IDX_PACE_BIAS) + wave + fatigueLevel + postErrorSlowdown - flowWarmth;
-        return (float) softBound(raw, 0.74, 1.58);
+        return RhythmMath.computePaceMultiplier(
+                composeAnchor(IDX_PACE_BIAS), currentPink,
+                fatigueLevel, postErrorSlowdown, flowWarmth);
     }
 
     /**
@@ -630,8 +620,7 @@ public final class HumanRhythmEngine {
      * with gradual fatigue and soft-bounded without absorbing clamps.
      */
     public static float getJitterScale() {
-        double raw = volatilityScale + fatigueLevel * 0.35;
-        return (float) softBound(raw, 0.74, 1.54);
+        return RhythmMath.computeJitterScale(volatilityScale, fatigueLevel);
     }
 
     public static float getFatigueLevel() {

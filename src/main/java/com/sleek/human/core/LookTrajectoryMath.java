@@ -118,6 +118,22 @@ public final class LookTrajectoryMath {
     }
 
     /**
+     * Computes a C0-continuous wrist-bow envelope across the primary -> corrective transition.
+     * In the primary phase it follows a smooth half-sine bell; in the corrective phase it decays
+     * monotonically from {@code bowEnvAtCorrectiveStart} to zero as remaining error shrinks.
+     */
+    public static double computeBowEnvelope(boolean correctivePhase, double progress, double errMag,
+                                            double bowEnvAtCorrectiveStart, double errMagAtCorrectiveStart) {
+        if (!correctivePhase) {
+            double p = Math.max(0.0, Math.min(1.0, progress));
+            return Math.sin(p * Math.PI);
+        }
+        double denom = Math.max(0.5, errMagAtCorrectiveStart);
+        double frac = Math.max(0.0, Math.min(1.0, errMag / denom));
+        return bowEnvAtCorrectiveStart * Math.sin(frac * Math.PI * 0.5);
+    }
+
+    /**
      * Quantizes a desired (dYaw, dPitch) rotation into exact integer hardware mouse counts,
      * respecting per-tick biomechanical speed ceilings and clamping final pitch to [-90, 90].
      */
@@ -148,6 +164,8 @@ public final class LookTrajectoryMath {
             long nudge = rng.nextBoolean() ? 1L : -1L;
             double testP = effPitch + nudge * degPerCount;
             if (testP > -89.5 && testP < 89.5) countsY = nudge;
+        } else if (Math.abs(countsY) >= 3L && countsX == 0L && rng.nextDouble() < orthoNudgeProb) {
+            countsX = rng.nextBoolean() ? 1L : -1L;
         }
         double nextPitch = effPitch + countsY * degPerCount;
         if (nextPitch > 90.0) {

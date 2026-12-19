@@ -21,10 +21,18 @@ import java.util.Random;
  * compile-time GLFW dependency and works natively on Minecraft 26.3 (SDL3).
  */
 public final class GuiCursorMotion {
+    public enum HoverState {
+        ALREADY_HOVERED,
+        GLIDE_STARTED,
+        UNAVAILABLE
+    }
+
     private static final Random RNG = HumanRhythmEngine.getRng();
+    private static final double TREMOR_OMEGA_RAD_PER_SEC = 50.4; // ~8.0 Hz physiological hand tremor
     private static double overshootGuiX = 0.0;
     private static double overshootGuiY = 0.0;
     private static double tremorPhase = 0.0;
+    private static long lastRenderNanos = 0L;
     private static boolean loggedReflectionFallback = false;
 
     private static boolean active = false;
@@ -53,6 +61,7 @@ public final class GuiCursorMotion {
         userTookOverScreen = false;
         lastSetWinX = Double.NaN;
         lastSetWinY = Double.NaN;
+        lastRenderNanos = 0L;
         lastAimedContainerId = -1;
         lastAimedSlot = -1;
     }
@@ -64,17 +73,32 @@ public final class GuiCursorMotion {
      *         false if gliding is disabled/unavailable or the cursor is already resting on the target slot.
      */
     public static boolean prepareSlotHover(Minecraft mc, AbstractContainerMenu menu, int slotIndex, int durationTicks) {
+        return ensureSlotHover(mc, menu, slotIndex, durationTicks) == HoverState.GLIDE_STARTED;
+    }
+
+    /**
+     * Ensures the cursor has smoothly glided onto {@code slotIndex} before a container click,
+     * distinguishing an already-hovered slot from an unavailable glide (unfocused window,
+     * user cursor takeover, disabled glide, or unsupported cursor warp).
+     */
+    public static HoverState ensureSlotHover(Minecraft mc, AbstractContainerMenu menu, int slotIndex, int durationTicks) {
         if (!SleekConfig.get().guiCursorGlide || userTookOverScreen || mc == null || menu == null) {
-            return false;
+            return HoverState.UNAVAILABLE;
         }
         if (!(mc.gui.screen() instanceof AbstractContainerScreen<?>)) {
-            return false;
+            return HoverState.UNAVAILABLE;
         }
         if (lastAimedContainerId == menu.containerId && lastAimedSlot == slotIndex && !active) {
-            return false;
+            return HoverState.ALREADY_HOVERED;
         }
         glideToSlot(mc, menu, slotIndex, durationTicks);
-        return active;
+        if (active) {
+            return HoverState.GLIDE_STARTED;
+        }
+        if (lastAimedContainerId == menu.containerId && lastAimedSlot == slotIndex && !userTookOverScreen) {
+            return HoverState.ALREADY_HOVERED;
+        }
+        return HoverState.UNAVAILABLE;
     }
 
     /**
@@ -148,6 +172,7 @@ public final class GuiCursorMotion {
         double paceMod = HumanRhythmEngine.softBound(HumanRhythmEngine.getPaceMultiplier(), 0.85, 1.25);
         long clampedTicks = Math.max(2L, Math.min(18L, durationTicks));
         startNanos = System.nanoTime();
+        lastRenderNanos = startNanos;
         durationNanos = (long) (clampedTicks * 46_000_000.0 * paceMod); // Finish ahead of scheduled click with organic pace
         lastSetWinX = curWin[0];
         lastSetWinY = curWin[1];
@@ -190,14 +215,20 @@ public final class GuiCursorMotion {
         double scaleX = scales[0];
         double scaleY = scales[1];
 
-        long elapsed = System.nanoTime() - startNanos;
+        long nowNanos = System.nanoTime();
+        long elapsed = nowNanos - startNanos;
+        double dtSec = lastRenderNanos > 0L
+                ? Math.clamp((nowNanos - lastRenderNanos) / 1_000_000_000.0, 0.0, 0.05)
+                : 0.0;
+        lastRenderNanos = nowNanos;
         double t = Math.max(0.0, Math.min(1.0, (double) elapsed / Math.max(1.0, (double) durationNanos)));
         // 5th-order Minimum-Jerk trajectory + endpoint-vanishing wrist bow + subtle overshoot & velocity tremor
         double minJerk = t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
         double velEnv = 30.0 * t * t * (1.0 - t) * (1.0 - t); // peaks at t=0.5, vanishes at 0 and 1
         double bowEnv = 4.0 * t * (1.0 - t);
         double overEnv = Math.sin(Math.PI * Math.pow(t, 1.35)) * Math.pow(t, 1.2) * (1.0 - t) * 2.2;
-        tremorPhase += 0.42;
+        tremorPhase += dtSec * TREMOR_OMEGA_RAD_PER_SEC;
+        if (tremorPhase > Math.PI * 200.0) tremorPhase -= Math.PI * 200.0;
         double tremorAmp = Math.min(1.1, velEnv * 0.30 * HumanRhythmEngine.getJitterScale());
         double tremorX = (Math.sin(tremorPhase) * 0.65 + RNG.nextGaussian() * 0.25) * tremorAmp;
         double tremorY = (Math.cos(tremorPhase * 1.37) * 0.65 + RNG.nextGaussian() * 0.25) * tremorAmp;

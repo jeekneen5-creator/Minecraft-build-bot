@@ -360,7 +360,7 @@ public final class HumanNavigator {
             return;
         }
         if (--waterDriftTicks <= 0) {
-            waterDriftTicks = 10 + RNG.nextInt(14);
+            waterDriftTicks = HumanRhythmEngine.exGaussianTicksUnpaced(15.0, 3.2, 3.8, 10, 26);
             waterDriftX = (RNG.nextDouble() * 2.0 - 1.0) * 0.26;
             waterDriftZ = (RNG.nextDouble() * 2.0 - 1.0) * 0.26;
         }
@@ -382,8 +382,8 @@ public final class HumanNavigator {
         waterNudgeS = fwd < -0.36;
         waterNudgeA = strafe > 0.36;
         waterNudgeD = strafe < -0.36;
-        waterNudgeTicks = 2 + RNG.nextInt(4);
-        waterNudgeRestTicks = 4 + RNG.nextInt(7);
+        waterNudgeTicks = HumanRhythmEngine.exGaussianTicks(3.0, 0.8, 1.0, 2, 6);
+        waterNudgeRestTicks = HumanRhythmEngine.exGaussianTicks(6.2, 1.6, 2.2, 4, 12);
         mc.options.keyUp.setDown(waterNudgeW);
         mc.options.keyDown.setDown(waterNudgeS);
         mc.options.keyLeft.setDown(waterNudgeA);
@@ -500,7 +500,7 @@ public final class HumanNavigator {
 
 // Emergency air-supply safety with per-dive randomized breath threshold & ceiling-escape routing
         if (!player.isUnderWater() && player.getAirSupply() >= 280) {
-            navSurfaceAirThreshold = 85 + RNG.nextInt(80);
+            navSurfaceAirThreshold = HumanRhythmEngine.exGaussianTicksUnpaced(118.0, 22.0, 24.0, 80, 175);
         }
         if (player.isUnderWater() && player.getAirSupply() < navSurfaceAirThreshold) {
             BlockPos swimFeet = getPlayerFeetPos(player);
@@ -1189,7 +1189,7 @@ public final class HumanNavigator {
                 } else {
                     pressJump = true;
                     jumpCooldown = HumanRhythmEngine.exGaussianTicks(9.4, 0.9, 1.1, 8, 14);
-                    sprintJumpLandDelay = RNG.nextFloat() < 0.30f ? 0 : (1 + RNG.nextInt(3)); // Varied ground contact between hops
+                    sprintJumpLandDelay = RNG.nextFloat() < 0.30f ? 0 : HumanRhythmEngine.exGaussianTicks(1.7, 0.55, 0.7, 1, 4); // Varied ground contact between hops
                     if (--sprintJumpBurstLeft <= 0) {
                         sprintJumpBurstLeft = HumanRhythmEngine.exGaussianTicks(2.8, 0.9, 1.3, 1, 7);
                         sprintJumpSkipStrides = HumanRhythmEngine.exGaussianTicks(2.6, 0.9, 1.5, 1, 7); // Organic flat-running rest between bursts
@@ -1212,7 +1212,7 @@ public final class HumanNavigator {
             if (nearLavaNow && player.onGround() && !isGapJump && !needsStepUp && !isPlannedDropNow) {
                 pressShift = true;
                 pressSprint = false;
-                lavaCrouchLingerTicks = 2 + RNG.nextInt(5);
+                lavaCrouchLingerTicks = HumanRhythmEngine.exGaussianTicks(3.6, 1.1, 1.4, 2, 8);
             } else if (lavaCrouchLingerTicks > 0 && player.onGround() && !isGapJump && !needsStepUp && !isPlannedDropNow) {
                 lavaCrouchLingerTicks--;
                 pressShift = true;
@@ -1476,7 +1476,7 @@ public final class HumanNavigator {
                 boolean allowDoorFlow = SleekConfig.get().naturalFlowPlacement;
                 if (player.isInWater() || StationaryGate.isPlacementReady(player, false, allowDoorFlow)) {
                     HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false, ClickArbiter.Source.NAVIGATOR);
-                    doorInteractCooldown = 5 + RNG.nextInt(5);
+                    doorInteractCooldown = HumanRhythmEngine.exGaussianTicks(6.4, 1.2, 1.6, 5, 11);
                     interactingDoorPos = null;
                     interactingDoorAim = null;
                     doorAimTicks = 0;

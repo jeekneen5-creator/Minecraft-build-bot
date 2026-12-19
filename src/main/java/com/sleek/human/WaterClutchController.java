@@ -187,7 +187,9 @@ public final class WaterClutchController {
         phase = Phase.FALL_CLUTCH;
         phaseTicks = 0;
         clickCooldown = 0;
-        emergReactDelayTicks = distLeft > 5.0 ? (3 + RNG.nextInt(3)) : (1 + RNG.nextInt(2));
+        emergReactDelayTicks = distLeft > 5.0
+                ? HumanRhythmEngine.exGaussianTicks(3.6, 0.7, 0.9, 3, 6)
+                : HumanRhythmEngine.exGaussianTicks(1.3, 0.4, 0.5, 1, 3);
         nextEmergTriggerDist = 2.6 + RNG.nextDouble() * 1.15;
         nextEmergTriggerVel = -0.34 - RNG.nextDouble() * 0.16;
         resetDropAimOffsets();

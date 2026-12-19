@@ -39,6 +39,9 @@ public final class HumanLookController {
     private static boolean springCorrectivePhase = false;
     private static int springCorrectDwellTicks = 0;
     private static boolean springSettled = false;
+    private static double lastPrimaryBowEnv = 0.0;
+    private static double bowEnvAtCorrectiveStart = 0.0;
+    private static double errMagAtCorrectiveStart = 1.0;
     private static int minSpringTicks = 4;
     private static int maxSpringTicks = 32;
 
@@ -210,6 +213,9 @@ public final class HumanLookController {
         springCorrectivePhase = false;
         springCorrectDwellTicks = 0;
         springSettled = false;
+        lastPrimaryBowEnv = 0.0;
+        bowEnvAtCorrectiveStart = 0.0;
+        errMagAtCorrectiveStart = 1.0;
 
         ouYaw *= 0.35f;
         ouPitch *= 0.35f;
@@ -236,6 +242,9 @@ public final class HumanLookController {
         springPassedTarget = false;
         springCorrectivePhase = false;
         springCorrectDwellTicks = 0;
+        lastPrimaryBowEnv = 0.0;
+        bowEnvAtCorrectiveStart = 0.0;
+        errMagAtCorrectiveStart = 1.0;
         springVelYaw = 0.0;
         springVelPitch = 0.0;
     }
@@ -610,6 +619,9 @@ public final class HumanLookController {
         springCorrectivePhase = false;
         springCorrectDwellTicks = 0;
         springSettled = false;
+        lastPrimaryBowEnv = 0.0;
+        bowEnvAtCorrectiveStart = 0.0;
+        errMagAtCorrectiveStart = 1.0;
 
         int duration = Math.max(3, Math.min(7,
                 (int) Math.round(angularDist / (5.2 + HumanRhythmEngine.nextBeta(2.0, 2.0) * 3.8)) + 2));
@@ -661,8 +673,10 @@ public final class HumanLookController {
         lastTickDeltaPitch = (float) (tickTotalCountsY * degPerCount);
         if (player != null && (mc == null || mc.gui.screen() == null)
                 && (pendingCountsX != 0L || pendingCountsY != 0L)) {
-            player.turn(pendingCountsX * sensCube8, pendingCountsY * sensCube8);
-            ManualInputGuard.syncExpectedLook(player);
+            long flushedX = pendingCountsX;
+            long flushedY = pendingCountsY;
+            player.turn(flushedX * sensCube8, flushedY * sensCube8);
+            ManualInputGuard.advanceExpectedLook(player, (float) (flushedX * degPerCount), (float) (flushedY * degPerCount));
             turned = true;
         }
         pendingCountsX = 0L;
@@ -722,8 +736,9 @@ public final class HumanLookController {
             pendingCountsX -= stepX;
             pendingCountsY -= stepY;
             double sensCube8 = getVanillaSensitivityFactor();
+            double degPerCount = sensCube8 * 0.15;
             mc.player.turn(stepX * sensCube8, stepY * sensCube8);
-            ManualInputGuard.syncExpectedLook(mc.player);
+            ManualInputGuard.advanceExpectedLook(mc.player, (float) (stepX * degPerCount), (float) (stepY * degPerCount));
         }
     }
 
@@ -781,6 +796,8 @@ public final class HumanLookController {
                     }
                     if (springPassedTarget && alongVel <= 0.0) {
                         springCorrectivePhase = true;
+                        bowEnvAtCorrectiveStart = lastPrimaryBowEnv;
+                        errMagAtCorrectiveStart = Math.max(0.5, Math.hypot(goalRelYaw - springOffsetYaw, goalRelPitch - springOffsetPitch));
                         springCorrectDwellTicks = (plannedDistDeg >= 16.0f && RNG.nextFloat() < 0.55f)
                                 ? HumanRhythmEngine.pinkLogNormalTicks(0.75, 0.45, 0, 2)
                                 : 0;
@@ -793,12 +810,14 @@ public final class HumanLookController {
             double errMag = Math.hypot(errYaw, errPitch);
             double velMag = Math.hypot(springVelYaw, springVelPitch);
 
-            // Smooth bell-shaped wrist bow that vanishes cleanly at start and arrival
+            // C0-continuous bell-shaped wrist bow that transitions smoothly across peak overshoot to zero
             double progress = HumanRhythmEngine.softBound(
                     1.0 - (errMag / Math.max(1.0, plannedDistDeg)), 0.0, 1.0);
-            double bowEnv = springCorrectivePhase
-                    ? Math.sin(Math.min(1.0, errMag / Math.max(0.8, 2.2)) * Math.PI * 0.5) * 0.22
-                    : Math.sin(progress * Math.PI);
+            double bowEnv = LookTrajectoryMath.computeBowEnvelope(
+                    springCorrectivePhase, progress, errMag, bowEnvAtCorrectiveStart, errMagAtCorrectiveStart);
+            if (!springCorrectivePhase) {
+                lastPrimaryBowEnv = bowEnv;
+            }
             double bowX = arcYawBow * bowEnv;
             double bowY = arcPitchBow * bowEnv;
 

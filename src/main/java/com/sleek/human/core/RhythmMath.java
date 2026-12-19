@@ -331,6 +331,81 @@ public final class RhythmMath {
         return (float) (Math.sin(phase) * 0.70 + Math.sin(phase * 2.37 + 0.8) * 0.30);
     }
 
+    /**
+     * Evolves burst flow warmth exponentially toward per-session ceiling during bursts,
+     * or cools exponentially between bursts (never saturates or snaps to zero).
+     */
+    public static double stepFlowWarmth(double current, boolean inBurst, double warmUpLength,
+                                        double warmUpCeiling, Random rng) {
+        if (inBurst) {
+            double stepRate = 1.0 - Math.exp(-1.0 / Math.max(1.5, warmUpLength));
+            double stochasticMod = 0.72 + nextBeta(rng, 2.5, 2.5) * 0.56;
+            double approachFrac = 1.0 - Math.exp(-stepRate * stochasticMod);
+            return current + (warmUpCeiling - current) * approachFrac;
+        }
+        return current * Math.exp(-1.0 / Math.max(1.0, warmUpLength * 0.36));
+    }
+
+    /**
+     * Updates volatilityScale using draw-dependent soft bounds (tanh compression) so no
+     * exact boundary float is ever absorbed or repeated.
+     */
+    public static double stepVolatility(double current, double volMean, double volLoOffset,
+                                        double volHiOffset, double volTheta, double volSigma,
+                                        double currentPink, double externalPush, Random rng) {
+        double shock = rng.nextGaussian() * volSigma + externalPush;
+        double rawVol = current + (volMean - current) * volTheta + shock;
+        double shockStretch = Math.abs(shock);
+        double dynLo = Math.max(0.52, volMean - volLoOffset - shockStretch * 0.22 + currentPink * 0.018);
+        double dynHi = Math.min(1.72, volMean + volHiOffset + shockStretch * 0.26 + currentPink * 0.022);
+        if (dynHi <= dynLo + 0.12) {
+            dynHi = dynLo + 0.12;
+        }
+        return softBound(rawVol, dynLo, dynHi);
+    }
+
+    /**
+     * Applies Rabbitt's post-error slowing impulse via exponential approach toward per-session ceiling.
+     */
+    public static double stepPostErrorImpulse(double current, double errorMagnitude,
+                                              double errorCeiling, Random rng) {
+        double impulse = errorMagnitude * Math.exp(rng.nextGaussian() * 0.22);
+        double approachFrac = 1.0 - Math.exp(-impulse / Math.max(0.06, errorCeiling));
+        return current + (errorCeiling - current) * approachFrac;
+    }
+
+    /**
+     * Applies one action step of smooth exponential decay to post-error slowing.
+     */
+    public static double stepPostErrorDecay(double current, double errorDecayActions) {
+        return current * Math.exp(-1.0 / Math.max(0.8, errorDecayActions));
+    }
+
+    /**
+     * Advances session fatigue asymptotically toward the per-session ceiling.
+     */
+    public static double stepFatigue(double current, double fatigueSlope, double fatigueCeiling) {
+        double fatRate = fatigueSlope / Math.max(0.08, fatigueCeiling);
+        return current + (fatigueCeiling - current) * (1.0 - Math.exp(-fatRate));
+    }
+
+    /**
+     * Combined human pace multiplier (location scale only; orthogonal to volatility spread).
+     */
+    public static float computePaceMultiplier(double paceBias, double currentPink,
+                                              double fatigueLevel, double postErrorSlowdown,
+                                              double flowWarmth) {
+        double wave = currentPink * 0.13;
+        return (float) softBound(1.0 + paceBias + wave + fatigueLevel + postErrorSlowdown - flowWarmth, 0.74, 1.58);
+    }
+
+    /**
+     * Spatial/motor amplitude jitter scale softly widened by gradual fatigue.
+     */
+    public static float computeJitterScale(double volatilityScale, double fatigueLevel) {
+        return (float) softBound(volatilityScale + fatigueLevel * 0.35, 0.74, 1.54);
+    }
+
     // -------------------------------------------------------------------------
     // Instance API used by unit tests (now aligned with production constants & non-saturating dynamics)
     // -------------------------------------------------------------------------
@@ -366,32 +441,18 @@ public final class RhythmMath {
             stepResidual(i);
         }
         nextPinkNoise();
-        if (inBurst) {
-            double stepRate = 1.0 - Math.exp(-1.0 / 6.5);
-            double stochasticMod = 0.72 + nextBeta(2.5, 2.5) * 0.56;
-            double approachFrac = 1.0 - Math.exp(-stepRate * stochasticMod);
-            flowWarmth += (0.092 - flowWarmth) * approachFrac;
-        } else {
-            flowWarmth *= Math.exp(-1.0 / (6.5 * 0.36));
-        }
-        double volMean = composeAnchor(IDX_VOL_MEAN);
-        double shock = rng.nextGaussian() * 0.065;
-        double shockStretch = Math.abs(shock);
-        double dynLo = Math.max(0.52, volMean - 0.22 - shockStretch * 0.22 + currentPink * 0.018);
-        double dynHi = Math.min(1.72, volMean + 0.32 + shockStretch * 0.26 + currentPink * 0.022);
-        volatilityScale = softBound(volatilityScale + (volMean - volatilityScale) * 0.14 + shock, dynLo, dynHi);
-        postErrorSlowdown *= Math.exp(-1.0 / 1.85);
-        double fatRate = 0.00055 / 0.275;
-        fatigueLevel += (0.275 - fatigueLevel) * (1.0 - Math.exp(-fatRate));
+        flowWarmth = stepFlowWarmth(flowWarmth, inBurst, 6.5, 0.092, rng);
+        volatilityScale = stepVolatility(volatilityScale, composeAnchor(IDX_VOL_MEAN),
+                0.22, 0.32, 0.14, 0.065, currentPink, 0.0, rng);
+        postErrorSlowdown = stepPostErrorDecay(postErrorSlowdown, 1.85);
+        fatigueLevel = stepFatigue(fatigueLevel, 0.00055, 0.275);
     }
 
     public void recordMicroError() {
         flowWarmth *= Math.exp(-1.05);
-        double impulse = 0.16 * Math.exp(rng.nextGaussian() * 0.22);
-        double approachFrac = 1.0 - Math.exp(-impulse / 0.29);
-        postErrorSlowdown += (0.29 - postErrorSlowdown) * approachFrac;
-        double volMean = composeAnchor(IDX_VOL_MEAN);
-        volatilityScale = softBound(volatilityScale + (volMean - volatilityScale) * 0.14 + 0.07 + nextGamma(2.0) * 0.015, 0.52, 1.72);
+        postErrorSlowdown = stepPostErrorImpulse(postErrorSlowdown, 0.16, 0.29, rng);
+        volatilityScale = stepVolatility(volatilityScale, composeAnchor(IDX_VOL_MEAN),
+                0.22, 0.32, 0.14, 0.065, currentPink, 0.07 + nextGamma(2.0) * 0.015, rng);
     }
 
     public void recordRestTicks(int ticks) {
@@ -410,8 +471,8 @@ public final class RhythmMath {
     }
 
     public float getPaceMultiplier() {
-        double wave = currentPink * 0.13;
-        return (float) softBound(1.0 + composeAnchor(IDX_PACE_BIAS) + wave + fatigueLevel + postErrorSlowdown - flowWarmth, 0.74, 1.58);
+        return computePaceMultiplier(composeAnchor(IDX_PACE_BIAS), currentPink,
+                fatigueLevel, postErrorSlowdown, flowWarmth);
     }
 
     public float getPaceBias() {
@@ -423,7 +484,7 @@ public final class RhythmMath {
     }
 
     public float getJitterScale() {
-        return (float) softBound(volatilityScale + fatigueLevel * 0.35, 0.74, 1.54);
+        return computeJitterScale(volatilityScale, fatigueLevel);
     }
 
     public float getFatigueLevel() {

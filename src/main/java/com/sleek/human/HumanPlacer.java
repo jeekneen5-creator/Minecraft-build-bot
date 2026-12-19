@@ -971,7 +971,7 @@ public final class HumanPlacer {
             }
             if (lastKnownHealth > 0 && hp < lastKnownHealth - 0.5f && damageReactDelayTicks < 0) {
                 pendingDamageInitialHealth = lastKnownHealth;
-                damageReactDelayTicks = 2 + RNG.nextInt(4); // 100-250ms human hit reaction latency & packet sync
+                damageReactDelayTicks = HumanRhythmEngine.exGaussianTicks(3.0, 0.75, 0.9, 2, 6); // 100-300ms human hit reaction latency & packet sync
                 DamageSource earlySrc = player.getLastDamageSource();
                 boolean earlyAttacker = (earlySrc != null && (earlySrc.getEntity() != null
                         || earlySrc.getDirectEntity() != null
@@ -1041,7 +1041,7 @@ public final class HumanPlacer {
 
         // Survival drowning guard with per-dive randomized breath threshold
         if (!player.isUnderWater() && player.getAirSupply() >= 280) {
-            surfaceAirThreshold = 85 + RNG.nextInt(80);
+            surfaceAirThreshold = HumanRhythmEngine.exGaussianTicksUnpaced(118.0, 22.0, 24.0, 80, 175);
         }
         if (player.isUnderWater() && player.getAirSupply() < surfaceAirThreshold) {
             if (activeAction != null) clearActiveAim(mc);
@@ -1078,11 +1078,11 @@ public final class HumanPlacer {
             if (unexpectedGuiTicks == 0) {
                 float r = RNG.nextFloat();
                 if (r < 0.48f) {
-                    unexpectedGuiCloseDelay = 7 + RNG.nextInt(7);      // 7..13 ticks
+                    unexpectedGuiCloseDelay = HumanRhythmEngine.exGaussianTicks(9.0, 1.5, 1.8, 7, 14);
                 } else if (r < 0.84f) {
-                    unexpectedGuiCloseDelay = 14 + RNG.nextInt(13);    // 14..26 ticks
+                    unexpectedGuiCloseDelay = HumanRhythmEngine.exGaussianTicks(18.0, 3.0, 3.6, 13, 28);
                 } else {
-                    unexpectedGuiCloseDelay = 27 + RNG.nextInt(26);    // 27..52 ticks
+                    unexpectedGuiCloseDelay = HumanRhythmEngine.exGaussianTicks(35.0, 6.0, 7.5, 26, 56);
                 }
             }
             if (++unexpectedGuiTicks >= unexpectedGuiCloseDelay) {
@@ -1091,7 +1091,7 @@ public final class HumanPlacer {
                 expectSignGuiUntilTick = -100;
                 unexpectedGuiTicks = 0;
                 consecutiveBurst = 0;
-                cooldownTicks = 4 + RNG.nextInt(9) + (RNG.nextFloat() < 0.24f ? (4 + RNG.nextInt(7)) : 0);
+                cooldownTicks = HumanRhythmEngine.exGaussianTicks(7.0, 2.2, 3.2, 4, 20);
             }
             return;
         }
@@ -1128,7 +1128,7 @@ public final class HumanPlacer {
             HumanNavigator.releaseAllKeys(mc);
             if (player.containerMenu != player.inventoryMenu && !SurvivalSupplyManager.isBusy()) {
                 if ((localTick - lastInteractionClickTick) <= 8) {
-                    if (unexpectedGuiTicks == 0) unexpectedGuiCloseDelay = 6 + RNG.nextInt(6);
+                    if (unexpectedGuiTicks == 0) unexpectedGuiCloseDelay = HumanRhythmEngine.exGaussianTicks(8.0, 1.4, 1.8, 6, 13);
                     if (++unexpectedGuiTicks >= unexpectedGuiCloseDelay) {
                         player.closeContainer();
                         if (activeAction != null) {
@@ -1137,7 +1137,7 @@ public final class HumanPlacer {
                         }
                         badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 180);
                         unexpectedGuiTicks = 0;
-                        cooldownTicks = 4 + RNG.nextInt(4);
+                        cooldownTicks = HumanRhythmEngine.exGaussianTicks(5.0, 1.0, 1.3, 4, 9);
                     }
                 } else {
                     // External/server-opened menu (not caused by our click): leave open and pause for the user!
@@ -1249,7 +1249,7 @@ public final class HumanPlacer {
             boolean wasAdmireWalk = walkingForTarget == null && walkingToSpot == null && cooldownTicks > 20;
             walkingForTarget = null;
             walkingToSpot = null;
-            cooldownTicks = Math.max(cooldownTicks, 2 + RNG.nextInt(3));
+            cooldownTicks = Math.max(cooldownTicks, HumanRhythmEngine.exGaussianTicks(2.6, 0.7, 0.9, 2, 5));
             if (wasAdmireWalk && lastPlacedPos != null) {
                 HumanLookController.aimAt(Vec3.atCenterOf(lastPlacedPos).add(0.0, 0.8 + RNG.nextDouble() * 1.4, 0.0));
                 statusText = "INSPECTING";
@@ -1412,7 +1412,7 @@ public final class HumanPlacer {
                     invalidateReachableCache();
                     BlueprintManager.recordBreakEcho(brokenPos, currentWorld);
                     BlueprintManager.markStatsDirty();
-                    cooldownTicks = 4 + RNG.nextInt(4);
+                    cooldownTicks = HumanRhythmEngine.exGaussianTicks(5.0, 1.0, 1.3, 4, 9);
                     return;
                 }
                 tickBreakWrongBlock(mc, player);
@@ -1431,7 +1431,7 @@ public final class HumanPlacer {
                             if (ovRes.consumesAction()) {
                                 configureClicksByPos.merge(activeAction.targetPos(), 1, Integer::sum);
                                 pendingConfigOvershoot = false;
-                                nextAllowedConfigOvershootTick = localTick + 650 + RNG.nextInt(700);
+                                nextAllowedConfigOvershootTick = localTick + HumanRhythmEngine.exponentialTicks(980.0, 620, 1650);
                                 HumanRhythmEngine.recordMicroError();
                                 cooldownTicks = HumanRhythmEngine.exGaussianTicks(7.5, 1.8, 2.5, 5, 16);
                                 return;
@@ -1718,8 +1718,8 @@ public final class HumanPlacer {
                             } else {
                                 // Wide skewed linger: allows holding Shift continuously across multiple adjacent sneak blocks
                                 postSneakHoldTicks = RNG.nextFloat() < 0.24f
-                                        ? (14 + RNG.nextInt(15))
-                                        : (3 + RNG.nextInt(11));
+                                        ? HumanRhythmEngine.exGaussianTicks(19.0, 3.8, 4.6, 13, 32)
+                                        : HumanRhythmEngine.exGaussianTicks(6.5, 2.2, 2.8, 3, 15);
                             }
                         }
                         if (activeAction.kind() == ActionKind.CONFIGURE) {
@@ -1738,27 +1738,27 @@ public final class HumanPlacer {
                             }
                             aimTicks = 0;
                             settleTicks = 0;
-                            requiredSettleTicks = 2 + RNG.nextInt(3);
-                            cooldownTicks = 4 + RNG.nextInt(3);
+                            requiredSettleTicks = HumanRhythmEngine.exGaussianTicks(2.6, 0.65, 0.8, 2, 5);
+                            cooldownTicks = HumanRhythmEngine.exGaussianTicks(4.6, 0.9, 1.2, 4, 8);
                             return;
                         }
 
                         if (activeActionIsMistake) {
                             BlockPos strayAt = activeAction.targetPos();
                             activeActionIsMistake = false;
-                            nextAllowedMistakeTick = localTick + 550 + RNG.nextInt(650);
+                            nextAllowedMistakeTick = localTick + HumanRhythmEngine.exponentialTicks(860.0, 520, 1480);
                             clearActiveAim(mc);
                             if (delayedMisplacePos == null && RNG.nextFloat() < 0.45f) {
                                 // Notice & clean up a stray misclick 3–75s later (mix of short & longer delayed discoveries)
                                 long deferTicks = RNG.nextFloat() < 0.35f
-                                        ? (400L + RNG.nextInt(1100))
-                                        : (65L + RNG.nextInt(155));
+                                        ? HumanRhythmEngine.exponentialTicks(880.0, 380, 1750)
+                                        : HumanRhythmEngine.exponentialTicks(130.0, 60, 260);
                                 delayedMisplacePos = strayAt;
                                 delayedMisplaceNoticeTick = localTick + deferTicks;
-                                cooldownTicks = 4 + RNG.nextInt(6);
+                                cooldownTicks = HumanRhythmEngine.exGaussianTicks(5.8, 1.4, 1.8, 4, 11);
                             } else {
                                 accidentalMisplacePos = strayAt;
-                                cooldownTicks = 10 + RNG.nextInt(11);
+                                cooldownTicks = HumanRhythmEngine.exGaussianTicks(13.5, 2.6, 3.4, 9, 23);
                             }
                             return;
                         }
@@ -1767,9 +1767,9 @@ public final class HumanPlacer {
                             pendingOrientCheckPos = activeAction.targetPos().immutable();
                             pendingOrientExpected = activeAction.desiredState();
                             activeActionIsOrientMistake = false;
-                            nextAllowedOrientMistakeTick = localTick + 650 + RNG.nextInt(700);
+                            nextAllowedOrientMistakeTick = localTick + HumanRhythmEngine.exponentialTicks(980.0, 620, 1650);
                             clearActiveAim(mc);
-                            cooldownTicks = 10 + RNG.nextInt(8);
+                            cooldownTicks = HumanRhythmEngine.exGaussianTicks(12.2, 2.2, 2.8, 9, 20);
                             return;
                         }
 
@@ -1869,7 +1869,7 @@ public final class HumanPlacer {
                                     && (inWater || StationaryGate.isPlacementReady(player, onScaffold))) {
                                 performLegitAttackBlock(mc, player, obsPos, bhr.getDirection(), true, ClickArbiter.Source.HUMAN_PLACER);
                                 blockedAimTicks = 0;
-                                cooldownTicks = 3 + RNG.nextInt(3);
+                                cooldownTicks = HumanRhythmEngine.exGaussianTicks(3.6, 0.85, 1.0, 3, 7);
                                 return;
                             }
                             if (!obsPos.equals(activeAction.clickedBlockPos())
@@ -2167,7 +2167,7 @@ public final class HumanPlacer {
             jumpAttempts = 0;
             boolean onScaffNow = isStandingOnScaffolding(level, player);
             requiredSneakPreTicks = onScaffNow
-                    ? (1 + RNG.nextInt(2))
+                    ? HumanRhythmEngine.exGaussianTicks(1.3, 0.4, 0.45, 1, 3)
                     : HumanRhythmEngine.exGaussianTicks(2.4, 0.6, 0.85, 2, 5);
             Vec3 toHitDir = nextAction.hitPoint().subtract(player.getEyePosition());
             double toHitLen = toHitDir.length();
@@ -3060,7 +3060,7 @@ public final class HumanPlacer {
             if (!HumanHotbarController.stepTowardSlot(player, activeHotbarSlot)) {
                 return;
             }
-            hotbarSwapDelay = 2 + RNG.nextInt(3);
+            hotbarSwapDelay = HumanRhythmEngine.exGaussianTicks(2.6, 0.7, 0.9, 2, 5);
             return;
         }
 
@@ -5479,7 +5479,7 @@ public final class HumanPlacer {
         if (mc == null || mc.options == null || player == null || level == null) return;
         if (!player.isInWater() || player.onGround() || isStandingOnScaffolding(level, player)) return;
         if (--waterBobTicks <= 0) {
-            waterBobTicks = 7 + RNG.nextInt(10);
+            waterBobTicks = HumanRhythmEngine.exGaussianTicksUnpaced(10.5, 2.4, 2.8, 7, 18);
             waterBobTarget = 0.08 + RNG.nextDouble() * 0.30;
         }
         BlockPos feet = HumanNavigator.getPlayerFeetPos(player);

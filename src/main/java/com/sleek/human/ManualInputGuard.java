@@ -85,6 +85,23 @@ public final class ManualInputGuard {
     }
 
     /**
+     * Advances expected look ONLY by the bot's own applied rotation delta so any concurrent
+     * physical mouse movement by the user remains visible to {@link #detectManualTakeover}.
+     */
+    public static void advanceExpectedLook(LocalPlayer player, float deltaYaw, float deltaPitch) {
+        if (player == null) {
+            expectedLookValid = false;
+            return;
+        }
+        if (!expectedLookValid) {
+            syncExpectedLook(player);
+            return;
+        }
+        expectedYaw = Mth.wrapDegrees(expectedYaw + deltaYaw);
+        expectedPitch = Mth.clamp(expectedPitch + deltaPitch, -90.0f, 90.0f);
+    }
+
+    /**
      * Suppresses physical-mouse drift checks briefly (e.g., on world join, resume, or teleport)
      * so server rotation syncs never false-trigger manual takeover.
      */

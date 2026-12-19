@@ -496,7 +496,7 @@ public final class ScaffoldController {
         phaseTicks = 0;
         clickCooldown = 0;
         scaffoldStreakCount = 0;
-        nextScaffoldBreathAt = 5 + RNG.nextInt(4);
+        nextScaffoldBreathAt = HumanRhythmEngine.exGaussianTicksUnpaced(6.2, 1.0, 1.1, 5, 9);
         settleTicks = 0;
         baseSneakTicks = 0;
         stackNoHitTicks = 0;
@@ -531,7 +531,7 @@ public final class ScaffoldController {
         if (towerBase != null) placedTowerBases.add(towerBase.immutable());
         phase = Phase.IDLE;
         scaffoldStreakCount = 0;
-        nextScaffoldBreathAt = 5 + RNG.nextInt(4);
+        nextScaffoldBreathAt = HumanRhythmEngine.exGaussianTicksUnpaced(6.2, 1.0, 1.1, 5, 9);
         towerBase = null;
         besideBase = null;
         targetStandY = 0;
@@ -3056,7 +3056,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         // Occasional micro-breath / visual height-check beat every 5..8 consecutive placements
         if (++scaffoldStreakCount >= nextScaffoldBreathAt) {
             scaffoldStreakCount = 0;
-            nextScaffoldBreathAt = 5 + RNG.nextInt(4);
+            nextScaffoldBreathAt = HumanRhythmEngine.exGaussianTicksUnpaced(6.2, 1.0, 1.1, 5, 9);
             int breath = HumanRhythmEngine.exGaussianTicks(2.6 + heightCaution * 0.5, 0.9, 1.4, 1, 8);
             HumanRhythmEngine.recordRestTicks(breath);
             baseTicks += breath;
@@ -3187,8 +3187,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                     InteractionResult res = HumanPlacer.performLegitUseItemOn(
                             mc, player, bhr, false, false, ClickArbiter.Source.SCAFFOLD);
                     if (res.consumesAction()) {
-                        selfTileSneakPostTicks = 1 + RNG.nextInt(3); // Varied 1–3 tick crouch linger past click
-                        selfTilePreSneakTarget = 1 + RNG.nextInt(2);
+                        selfTileSneakPostTicks = HumanRhythmEngine.exGaussianTicks(1.7, 0.55, 0.7, 1, 4); // Varied crouch linger past click
+                        selfTilePreSneakTarget = HumanRhythmEngine.exGaussianTicks(1.3, 0.4, 0.45, 1, 3);
                         baseSneakTicks = 0;
                         clickCooldown = scaffoldPacedCooldown(true);
                         settleTicks = 0;
@@ -4286,7 +4286,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
             return;
         }
         if (--centerDriftTicks <= 0) {
-            centerDriftTicks = 10 + RNG.nextInt(12);
+            centerDriftTicks = HumanRhythmEngine.exGaussianTicksUnpaced(14.0, 3.0, 3.5, 9, 24);
             centerDriftX = (RNG.nextDouble() * 2.0 - 1.0) * 0.15;
             centerDriftZ = (RNG.nextDouble() * 2.0 - 1.0) * 0.15;
         }
@@ -4309,8 +4309,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         centerNudgeS = fwd < -0.36;
         centerNudgeA = strafe > 0.36;
         centerNudgeD = strafe < -0.36;
-        centerNudgeTicks = 2 + RNG.nextInt(3);
-        centerNudgeRestTicks = 3 + RNG.nextInt(6);
+        centerNudgeTicks = HumanRhythmEngine.exGaussianTicks(2.6, 0.65, 0.85, 2, 5);
+        centerNudgeRestTicks = HumanRhythmEngine.exGaussianTicks(4.8, 1.3, 1.8, 3, 10);
         mc.options.keyUp.setDown(centerNudgeW);
         mc.options.keyDown.setDown(centerNudgeS);
         mc.options.keyLeft.setDown(centerNudgeA);
@@ -4619,7 +4619,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         }
 
         if (phaseTicks <= 1) {
-            dropLookScanTicks = 3 + RNG.nextInt(4);
+            dropLookScanTicks = HumanRhythmEngine.exGaussianTicks(4.0, 0.9, 1.1, 3, 8);
             dropLastAimPos = null;
         }
         quietDropTicks = 0;
@@ -4903,7 +4903,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         if (Math.abs(yawDiff) > steerDeadband || --steerCoastTicks <= 0) {
             if (Math.abs(yawDiff) <= steerDeadband * 0.6f) {
                 steerDeadband = 7.0f + RNG.nextFloat() * 6.0f;
-                steerCoastTicks = 4 + RNG.nextInt(9);
+                steerCoastTicks = HumanRhythmEngine.exGaussianTicksUnpaced(7.0, 2.0, 2.4, 4, 14);
             }
             float maxStep = 7.5f + RNG.nextFloat() * 5.5f;
             HumanLookController.steerSmooth(player, moveYaw, player.getXRot(), maxStep, 2.5f);
@@ -4942,7 +4942,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         if (!player.isInWater()) return;
         if (player.onGround() && !player.isUnderWater()) return;
         if (--waterBobTicks <= 0) {
-            waterBobTicks = 7 + RNG.nextInt(10);
+            waterBobTicks = HumanRhythmEngine.exGaussianTicksUnpaced(10.5, 2.4, 2.8, 7, 18);
             waterBobOffset = 0.04 + RNG.nextDouble() * 0.28;
         }
         double targetY = besideBase != null ? (besideBase.getY() + waterBobOffset) : (player.getY() + (waterBobOffset - 0.14));
@@ -7327,7 +7327,7 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
             return;
         }
         if (phaseTicks <= 1) {
-            dropLookScanTicks = 2 + RNG.nextInt(4);
+            dropLookScanTicks = HumanRhythmEngine.exGaussianTicks(3.2, 0.85, 1.0, 2, 7);
             dropLastAimPos = null;
         }
         drops.removeIf(e -> (!e.onGround() && !e.isInWater()) || e.getY() > player.getY() + 2.6 || e.getY() < player.getY() - 5.0);
