@@ -406,14 +406,20 @@ public final class HumanRhythmEngine {
 
     /**
      * Composes an anchor value from its session base, the three shared bounded OU latents,
-     * and its independent residual OU:
-     * anchor = base * (1 + sum(loading_i * latent_i)) * (1 + residual), soft-bounded as before.
+     * and its independent residual OU. Positive scale anchors drift multiplicatively;
+     * zero-centered or negative bounded anchors drift additively relative to half their bound span
+     * so drift never collapses near zero or flips latent sign.
      */
     private static double composeAnchor(int idx) {
         double latentSum = ANCHOR_LOADINGS[idx][LAT_VITALITY] * getLatent(LAT_VITALITY)
                 + ANCHOR_LOADINGS[idx][LAT_AROUSAL] * getLatent(LAT_AROUSAL)
                 + ANCHOR_LOADINGS[idx][LAT_STEADINESS] * getLatent(LAT_STEADINESS);
         double residual = softBound(rawResiduals[idx], -LATENT_BOUND_SD, LATENT_BOUND_SD) * RESIDUAL_SCALES[idx];
+        if (ANCHOR_HAS_BOUND[idx] && ANCHOR_LO[idx] < 0.0) {
+            double halfSpan = 0.5 * (ANCHOR_HI[idx] - ANCHOR_LO[idx]);
+            double val = ANCHOR_BASES[idx] + halfSpan * (latentSum + residual);
+            return softBound(val, ANCHOR_LO[idx], ANCHOR_HI[idx]);
+        }
         double val = ANCHOR_BASES[idx] * (1.0 + latentSum) * (1.0 + residual);
         if (ANCHOR_HAS_BOUND[idx]) {
             return softBound(val, ANCHOR_LO[idx], ANCHOR_HI[idx]);
@@ -750,6 +756,38 @@ public final class HumanRhythmEngine {
             double u = Math.max(1.0e-9, 1.0 - RNG.nextDouble());
             double expTail = tauEff > 1.0e-6 ? (-tauEff * Math.log(u)) : 0.0;
             double cand = muEff + RNG.nextGaussian() * sigEff + expTail;
+            sample = softBound(cand, min - 0.49, max + 0.49);
+        }
+        return (int) Math.round(sample);
+    }
+
+    /**
+     * Unpaced variant of {@link #exGaussianTicks(double, double, double, int, int)} for callers
+     * that have already applied {@link #getPaceMultiplier()} (e.g., Fitts' Law durations) so pace
+     * is never squared. Preserves volatility scaling and rejection sampling onto [min - 0.5, max + 0.5).
+     */
+    public static int exGaussianTicksUnpaced(double mu, double sigma, double tau, int min, int max) {
+        if (max <= min) return min;
+        double vol = getVolatilityScale();
+        double sigEff = Math.max(0.0, sigma * vol);
+        double tauEff = Math.max(0.0, tau * vol);
+        double loEdge = min - 0.5;
+        double hiEdge = max + 0.5;
+
+        double sample = Double.NaN;
+        for (int attempt = 0; attempt < REJECTION_MAX_TRIES; attempt++) {
+            double u = Math.max(1.0e-9, 1.0 - RNG.nextDouble());
+            double expTail = tauEff > 1.0e-6 ? (-tauEff * Math.log(u)) : 0.0;
+            double cand = mu + RNG.nextGaussian() * sigEff + expTail;
+            if (cand >= loEdge && cand < hiEdge) {
+                sample = cand;
+                break;
+            }
+        }
+        if (Double.isNaN(sample)) {
+            double u = Math.max(1.0e-9, 1.0 - RNG.nextDouble());
+            double expTail = tauEff > 1.0e-6 ? (-tauEff * Math.log(u)) : 0.0;
+            double cand = mu + RNG.nextGaussian() * sigEff + expTail;
             sample = softBound(cand, min - 0.49, max + 0.49);
         }
         return (int) Math.round(sample);

@@ -1,0 +1,75 @@
+package com.sleek.human.core;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.Random;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class LookTrajectoryMathTest {
+
+    @Test
+    void wrapDegreesHandlesSeamBoundaryAccurately() {
+        assertEquals(-179.5, LookTrajectoryMath.wrapDegreesDouble(180.5), 1e-9);
+        assertEquals(179.5, LookTrajectoryMath.wrapDegreesDouble(-180.5), 1e-9);
+        assertEquals(-180.0, LookTrajectoryMath.wrapDegreesDouble(180.0), 1e-9);
+        assertEquals(0.0, LookTrajectoryMath.wrapDegreesDouble(720.0), 1e-9);
+    }
+
+    @Test
+    void vanillaSensitivityGcdMatchesMinecraftFormula() {
+        double sens = 0.5;
+        double f = sens * 0.6 + 0.2;
+        double expectedFactor = f * f * f * 8.0;
+        assertEquals(expectedFactor, LookTrajectoryMath.vanillaSensitivityFactor(sens), 1e-9);
+        assertEquals((float) (expectedFactor * 0.15), LookTrajectoryMath.mouseGcd(sens), 1e-7f);
+    }
+
+    @Test
+    void powerLawOvershootReducesDampingForLargerFlicks() {
+        double zetaSmall = LookTrajectoryMath.overshootToDampingRatio(8.0, 0.06, 1.20, 0.64);
+        double zetaMid = LookTrajectoryMath.overshootToDampingRatio(15.0, 0.06, 1.20, 0.64);
+        double zetaLarge = LookTrajectoryMath.overshootToDampingRatio(60.0, 0.06, 1.20, 0.64);
+        assertEquals(0.64, zetaSmall, 1e-9);
+        assertTrue(zetaLarge < zetaMid, "Larger flicks under power-law growth > 1 should yield lower damping ratio (more overshoot)");
+        assertTrue(zetaLarge > 0.2 && zetaMid < 1.0);
+    }
+
+    @Test
+    void rk4UnderdampedSpringOvershootsAndConvergesCleanly() {
+        double goalY = 30.0;
+        double goalP = -10.0;
+        double zeta = LookTrajectoryMath.overshootToDampingRatio(Math.hypot(goalY, goalP), 0.06, 1.20, 0.64);
+        double omega = 0.52;
+        LookTrajectoryMath.SpringState2D state = new LookTrajectoryMath.SpringState2D(0.0, 0.0, 0.0, 0.0);
+
+        double maxY = Double.NEGATIVE_INFINITY;
+        for (int tick = 0; tick < 60; tick++) {
+            LookTrajectoryMath.stepSpring2D(state, goalY, goalP, zeta, omega);
+            if (state.y > maxY) maxY = state.y;
+        }
+        assertTrue(maxY > goalY + 0.5, "Underdamped spring should overshoot target slightly, maxY=" + maxY);
+        assertEquals(goalY, state.y, 0.05, "Spring must converge cleanly to yaw goal");
+        assertEquals(goalP, state.p, 0.05, "Spring must converge cleanly to pitch goal");
+    }
+
+    @Test
+    void quantizeDeltaCountsRespectsSpeedCeilingAndPitchBounds() {
+        Random rng = new Random(77L);
+        double degPerCount = LookTrajectoryMath.mouseGcd(0.5);
+
+        LookTrajectoryMath.QuantizedStep capped = LookTrajectoryMath.quantizeDeltaCounts(
+                90.0, 0.0, degPerCount, 15.0, 0.0, 0.0, rng);
+        double actualStepDeg = Math.hypot(capped.countsX() * degPerCount, capped.countsY() * degPerCount);
+        assertTrue(actualStepDeg <= 15.0 + degPerCount * 1.5,
+                "Quantized step exceeded speed ceiling: " + actualStepDeg);
+
+        LookTrajectoryMath.QuantizedStep pitchHigh = LookTrajectoryMath.quantizeDeltaCounts(
+                0.0, 12.0, degPerCount, 20.0, 0.0, 88.0, rng);
+        assertTrue(88.0 + pitchHigh.countsY() * degPerCount <= 90.0 + 1e-9);
+
+        LookTrajectoryMath.QuantizedStep pitchLow = LookTrajectoryMath.quantizeDeltaCounts(
+                0.0, -12.0, degPerCount, 20.0, 0.0, -88.0, rng);
+        assertTrue(-88.0 + pitchLow.countsY() * degPerCount >= -90.0 - 1e-9);
+    }
+}

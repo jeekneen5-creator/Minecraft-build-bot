@@ -73,6 +73,7 @@ public final class HumanLookController {
     private static float idlePitchTarget = 0f;
     private static boolean idleLookActive = false;
     private static int idleLookTicks = 0;
+    private static boolean deferredClickRecoilPending = false;
 
     private HumanLookController() {}
 
@@ -292,12 +293,41 @@ public final class HumanLookController {
     }
 
     public static void applyClickMicroRecoil(LocalPlayer player) {
-        if (player == null || active || RotationFreeze.isPinned() || RNG.nextFloat() >= 0.40f) return;
+        if (player == null || active) return;
+        if (RotationFreeze.isPinned()) {
+            deferredClickRecoilPending = true;
+            return;
+        }
+        if (RNG.nextFloat() >= 0.40f) return;
+        applyClickMicroRecoilNow(player);
+    }
+
+    /**
+     * Executes click micro-recoil deferred from a tick where RotationFreeze pinned the camera.
+     * Called once at the start of the next tick right after flushPendingFrameStep.
+     */
+    public static void applyDeferredClickRecoil(LocalPlayer player) {
+        if (!deferredClickRecoilPending) return;
+        deferredClickRecoilPending = false;
+        if (player == null || active || RotationFreeze.isPinned()) return;
+        if (RNG.nextFloat() >= 0.40f) return;
+        applyClickMicroRecoilNow(player);
+    }
+
+    private static void applyClickMicroRecoilNow(LocalPlayer player) {
         // Session-biased recoil in explicit mouse counts (X coupled to -SESSION_DOMINANT_DIR)
         long dx = HumanRhythmEngine.sampleTruncatedGaussianLong(HumanRhythmEngine.getRecoilBiasCountsX(), 0.92, -2L, 2L);
         long dy = HumanRhythmEngine.sampleTruncatedGaussianLong(HumanRhythmEngine.getRecoilBiasCountsY(), 0.82, -2L, 2L);
         if (dx == 0L && dy == 0L) return;
         queueExactMouseCounts(player, dx, dy);
+    }
+
+    public static boolean isSwingInProgress() {
+        return active && !springSettled && elapsedTicks < maxSpringTicks;
+    }
+
+    public static int getPlannedSwingTicks() {
+        return Math.max(totalTicks, minSpringTicks);
     }
 
     /**
@@ -335,6 +365,7 @@ public final class HumanLookController {
         subTickRateNoise = 0f;
         lastFrameNanos = 0L;
         tickStartNanos = 0L;
+        deferredClickRecoilPending = false;
     }
 
     /**
@@ -541,15 +572,21 @@ public final class HumanLookController {
      * is squarely on target.
      */
     public static boolean isClickWindowReady(float maxTolDeg) {
-        if (SleekConfig.get().vanillaParity.freezeRotationOnClick) {
+        SleekConfig cfg = SleekConfig.get();
+        boolean allowSoftFlow = cfg.naturalFlowPlacement
+                && cfg.vanillaParity != null
+                && cfg.vanillaParity.allowSoftMotionClicks;
+        if (cfg.vanillaParity != null && cfg.vanillaParity.freezeRotationOnClick && !allowSoftFlow) {
             return isFrozenSettled(maxTolDeg);
         }
         Minecraft mc = Minecraft.getInstance();
         if (!active || targetPoint == null || mc.player == null) return false;
+        if (pendingCountsX != 0L || pendingCountsY != 0L) return false;
+        long maxLastCounts = allowSoftFlow ? 5L : 10L;
+        if (lastFlushedCountsMag > maxLastCounts) return false;
         if (!springSettled && (!springCorrectivePhase || springCorrectDwellTicks > 0 || elapsedTicks < minSpringTicks)) {
             return false;
         }
-        if (lastFlushedCountsMag > 10L) return false;
 
         float[] ideal = computeAngles(effectiveAimEye(mc.player), targetPoint);
         float dy = Math.abs(Mth.wrapDegrees(ideal[0] + endBiasYaw - mc.player.getYRot()));
@@ -648,6 +685,7 @@ public final class HumanLookController {
         if (player != null && (mc == null || mc.gui.screen() == null)
                 && (pendingCountsX != 0L || pendingCountsY != 0L)) {
             player.turn(pendingCountsX * sensCube8, pendingCountsY * sensCube8);
+            ManualInputGuard.syncExpectedLook(player);
             turned = true;
         }
         pendingCountsX = 0L;
@@ -707,6 +745,7 @@ public final class HumanLookController {
             pendingCountsY -= stepY;
             double sensCube8 = getVanillaSensitivityFactor();
             mc.player.turn(stepX * sensCube8, stepY * sensCube8);
+            ManualInputGuard.syncExpectedLook(mc.player);
         }
     }
 

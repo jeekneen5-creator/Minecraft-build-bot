@@ -18,8 +18,10 @@ import com.sleek.conformance.StationaryGate;
 import com.sleek.conformance.TranslationProbeGuard;
 import com.sleek.human.AutoDigController;
 import com.sleek.human.EnderPearlEscapeController;
+import com.sleek.human.GuiCursorMotion;
 import com.sleek.human.HumanLookController;
 import com.sleek.human.HumanPlacer;
+import com.sleek.human.ManualInputGuard;
 import com.sleek.human.WaterClutchController;
 import com.sleek.human.XpBottleRepairController;
 import com.sleek.ui.SleekDashboardScreen;
@@ -85,6 +87,8 @@ public class SleekClient implements ClientModInitializer {
             XpBottleRepairController.clearHistory();
             HumanNavigator.clearFailedGoalMemory();
             HumanLookController.resetAll();
+            GuiCursorMotion.reset();
+            ManualInputGuard.reset();
             RotationFreeze.reset();
             StationaryGate.reset();
             StaffSafetyGuard.reset();
@@ -137,8 +141,12 @@ public class SleekClient implements ClientModInitializer {
                 SleekHud::extract
         );
 
-        // Per-frame smooth mouse gliding at full monitor FPS (matches real MouseHandler.turnPlayer!)
-        LevelRenderEvents.START_MAIN.register(context -> HumanLookController.onRenderFrame(net.minecraft.client.Minecraft.getInstance()));
+        // Per-frame smooth mouse gliding (camera + container GUI cursor) at full monitor FPS
+        LevelRenderEvents.START_MAIN.register(context -> {
+            Minecraft mcInst = net.minecraft.client.Minecraft.getInstance();
+            HumanLookController.onRenderFrame(mcInst);
+            GuiCursorMotion.onRenderFrame(mcInst);
+        });
 
         // Register native 26.3 3D Blueprint Gizmos preview
         LevelRenderEvents.BEFORE_GIZMOS.register(context -> BlueprintManager.emitGizmos());
@@ -154,6 +162,7 @@ public class SleekClient implements ClientModInitializer {
 
             if (client.player != null && !client.isPaused()) {
                 boolean flushed = HumanLookController.flushPendingFrameStep(client.player);
+                HumanLookController.applyDeferredClickRecoil(client.player);
                 if ((flushed || HumanPlacer.isSessionActive() || AutoDigController.isSessionActive()
                         || XpBottleRepairController.isActive()
                         || EnderPearlEscapeController.isBusy()) && client.level != null) {
@@ -179,6 +188,8 @@ public class SleekClient implements ClientModInitializer {
                 ResourceKey<Level> dim = client.level.dimension();
                 if (lastDimension != null && !lastDimension.equals(dim)) {
                     HumanLookController.resetAll();
+                    GuiCursorMotion.reset();
+                    ManualInputGuard.suppressMouseCheckMs(1200L);
                     HumanNavigator.clearFailedGoalMemory();
                     RotationFreeze.reset();
                     StationaryGate.reset();
@@ -253,8 +264,10 @@ public class SleekClient implements ClientModInitializer {
                 paused = !paused;
                 if (paused) {
                     HumanNavigator.stop(client);
+                    GuiCursorMotion.reset();
                 } else {
                     StaffSafetyGuard.reset();
+                    ManualInputGuard.suppressMouseCheckMs(400L);
                 }
                 if (client.player != null) {
                     String role = AutoDigController.isSessionActive() ? "Digger" : "Builder";

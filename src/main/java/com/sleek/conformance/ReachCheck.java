@@ -1,11 +1,11 @@
 package com.sleek.conformance;
 
 import com.sleek.config.SleekConfig;
+import com.sleek.conformance.core.ReachGeometry;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -73,16 +73,15 @@ public final class ReachCheck {
             return distSqToBoxFace(eye, FULL_CUBE.move(pos), face) <= maxReachSq;
         }
 
-        // First check the exact constituent box(es) that contain the raycast hitPoint (exact on stairs/fences/walls/hoppers)
         double matchedBestSq = Double.MAX_VALUE;
         double fallbackBestSq = Double.MAX_VALUE;
         for (int i = 0, n = boxes.size(); i < n; i++) {
             AABB worldBox = boxes.get(i).move(pos);
             double faceDistSq = distSqToBoxFace(eye, worldBox, face);
             if (faceDistSq < fallbackBestSq) fallbackBestSq = faceDistSq;
-            if (hitPoint.x >= worldBox.minX - 1.0e-3 && hitPoint.x <= worldBox.maxX + 1.0e-3
-                    && hitPoint.y >= worldBox.minY - 1.0e-3 && hitPoint.y <= worldBox.maxY + 1.0e-3
-                    && hitPoint.z >= worldBox.minZ - 1.0e-3 && hitPoint.z <= worldBox.maxZ + 1.0e-3) {
+            if (ReachGeometry.containsHitPoint(hitPoint.x, hitPoint.y, hitPoint.z,
+                    worldBox.minX, worldBox.minY, worldBox.minZ,
+                    worldBox.maxX, worldBox.maxY, worldBox.maxZ, 1.0e-3)) {
                 if (faceDistSq < matchedBestSq) matchedBestSq = faceDistSq;
             }
         }
@@ -91,22 +90,24 @@ public final class ReachCheck {
     }
 
     private static double distSqToBox(Vec3 eye, AABB box) {
-        double cx = Mth.clamp(eye.x, box.minX, box.maxX);
-        double cy = Mth.clamp(eye.y, box.minY, box.maxY);
-        double cz = Mth.clamp(eye.z, box.minZ, box.maxZ);
-        double dx = eye.x - cx, dy = eye.y - cy, dz = eye.z - cz;
-        return dx * dx + dy * dy + dz * dz;
+        return ReachGeometry.distSqToBox(eye.x, eye.y, eye.z,
+                box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ);
     }
 
     private static double distSqToBoxFace(Vec3 eye, AABB box, Direction face) {
-        double cx = (face == Direction.WEST) ? box.minX
-                : ((face == Direction.EAST) ? box.maxX : Mth.clamp(eye.x, box.minX, box.maxX));
-        double cy = (face == Direction.DOWN) ? box.minY
-                : ((face == Direction.UP) ? box.maxY : Mth.clamp(eye.y, box.minY, box.maxY));
-        double cz = (face == Direction.NORTH) ? box.minZ
-                : ((face == Direction.SOUTH) ? box.maxZ : Mth.clamp(eye.z, box.minZ, box.maxZ));
-        double dx = eye.x - cx, dy = eye.y - cy, dz = eye.z - cz;
-        return dx * dx + dy * dy + dz * dz;
+        return ReachGeometry.distSqToBoxFace(eye.x, eye.y, eye.z,
+                box.minX, box.minY, box.minZ, box.maxX, box.maxY, box.maxZ, toGeoFace(face));
+    }
+
+    private static ReachGeometry.Face toGeoFace(Direction face) {
+        return switch (face) {
+            case DOWN -> ReachGeometry.Face.DOWN;
+            case UP -> ReachGeometry.Face.UP;
+            case NORTH -> ReachGeometry.Face.NORTH;
+            case SOUTH -> ReachGeometry.Face.SOUTH;
+            case WEST -> ReachGeometry.Face.WEST;
+            case EAST -> ReachGeometry.Face.EAST;
+        };
     }
 
     public static boolean isLiveHitWithinReach(LocalPlayer player, ClientLevel level,

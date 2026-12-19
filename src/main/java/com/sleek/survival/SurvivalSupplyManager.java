@@ -8,6 +8,7 @@ import com.sleek.config.SleekSessionStore;
 import com.sleek.conformance.ClickArbiter;
 import com.sleek.conformance.ReachCheck;
 import com.sleek.conformance.StationaryGate;
+import com.sleek.human.GuiCursorMotion;
 import com.sleek.human.HumanHotbarController;
 import com.sleek.human.HumanLookController;
 import com.sleek.human.HumanNavigator;
@@ -648,6 +649,7 @@ public final class SurvivalSupplyManager {
                 && (mc.player.containerMenu != mc.player.inventoryMenu || mc.gui.screen() instanceof InventoryScreen)) {
             mc.player.closeContainer();
         }
+        GuiCursorMotion.reset();
         boolean wasChestTrip = (phase == Phase.WALK_TO_CHEST || phase == Phase.OPEN_CHEST
                 || phase == Phase.LOOT_CHEST || phase == Phase.CLOSE_CHEST);
         if (wasChestTrip) {
@@ -1221,6 +1223,7 @@ public final class SurvivalSupplyManager {
             } else {
                 if (player.containerMenu == player.inventoryMenu && mc.gui.screen() instanceof InventoryScreen) {
                     player.closeContainer();
+                    GuiCursorMotion.reset();
                 }
                 stop(mc);
                 return;
@@ -1255,6 +1258,7 @@ public final class SurvivalSupplyManager {
             if (driftingOrUnstable) {
                 if (phaseTicks > 65) {
                     player.closeContainer();
+                    GuiCursorMotion.reset();
                     stop(mc);
                 }
                 return;
@@ -1510,6 +1514,7 @@ public final class SurvivalSupplyManager {
                 if ((!player.hasInfiniteMaterials() && mc.gui.screen() instanceof InventoryScreen)
                         || (player.hasInfiniteMaterials() && mc.gui.screen() != null)) {
                     player.closeContainer();
+                    GuiCursorMotion.reset();
                 }
                 sortStage = 3;
                 actionCooldown = humanUiDelayTicks(3, 6, 0.22f, 8, 15); // Brief beat after closing inventory before selecting slot
@@ -1836,9 +1841,10 @@ public final class SurvivalSupplyManager {
                 Slot ps = menu.slots.get(cursorSwapPlayerMenuSlot);
                 if (ps.container == inv && ps.mayPlace(carried)) {
                     int clickedSlot = cursorSwapPlayerMenuSlot;
+                    if (!ensureCursorHovered(mc, menu, clickedSlot, 0.20f)) return;
                     mc.gameMode.handleContainerInput(menu.containerId, clickedSlot, 0, ContainerInput.PICKUP, player);
                     cursorSwapPlayerMenuSlot = -1;
-                    actionCooldown = fittsUiDelayTicks(menu, clickedSlot, 0.20f);
+                    actionCooldown = postClickDelayTicks(menu, clickedSlot, 0.20f);
                     return;
                 }
                 cursorSwapPlayerMenuSlot = -1;
@@ -1847,9 +1853,10 @@ public final class SurvivalSupplyManager {
                 Slot cs = menu.slots.get(cursorSwapChestMenuSlot);
                 if (cs.mayPlace(carried)) {
                     int clickedSlot = cursorSwapChestMenuSlot;
+                    if (!ensureCursorHovered(mc, menu, clickedSlot, 0.20f)) return;
                     mc.gameMode.handleContainerInput(menu.containerId, clickedSlot, 0, ContainerInput.PICKUP, player);
                     cursorSwapChestMenuSlot = -1;
-                    actionCooldown = fittsUiDelayTicks(menu, clickedSlot, 0.20f);
+                    actionCooldown = postClickDelayTicks(menu, clickedSlot, 0.20f);
                     return;
                 }
                 cursorSwapChestMenuSlot = -1;
@@ -1857,8 +1864,9 @@ public final class SurvivalSupplyManager {
             int returnSlot = findEmptyContainerSlot(menu, inv, carried);
             if (returnSlot < 0) returnSlot = findEmptyPlayerMenuSlot(menu, inv, carried);
             if (returnSlot >= 0) {
+                if (!ensureCursorHovered(mc, menu, returnSlot, 0.15f)) return;
                 mc.gameMode.handleContainerInput(menu.containerId, returnSlot, 0, ContainerInput.PICKUP, player);
-                actionCooldown = fittsUiDelayTicks(menu, returnSlot, 0.15f);
+                actionCooldown = postClickDelayTicks(menu, returnSlot, 0.15f);
                 return;
             }
             markChestChecked(targetChest, tookAnythingFromCurrentChest);
@@ -1879,9 +1887,10 @@ public final class SurvivalSupplyManager {
                 }
             }
             if (emptyChestSlot >= 0) {
+                if (!ensureCursorHovered(mc, menu, emptyChestSlot, 0.45f)) return;
                 chestMisclickDoneThisTrip = true;
                 mc.gameMode.handleContainerInput(menu.containerId, emptyChestSlot, 0, ContainerInput.PICKUP, player);
-                actionCooldown = fittsUiDelayTicks(menu, emptyChestSlot, 0.45f);
+                actionCooldown = postClickDelayTicks(menu, emptyChestSlot, 0.45f);
                 return;
             }
         }
@@ -1980,6 +1989,7 @@ public final class SurvivalSupplyManager {
             }
 
             if (bestFitSlot >= 0) {
+                if (!ensureCursorHovered(mc, menu, bestFitSlot, 0.26f)) return;
                 ItemStack fitStack = menu.slots.get(bestFitSlot).getItem();
                 Item takenItem = fitStack.getItem();
                 int reqCount = needed.getOrDefault(takenItem, 0);
@@ -1997,7 +2007,7 @@ public final class SurvivalSupplyManager {
                         cursorSwapPlayerMenuSlot = emptyBagMenu;
                         cursorSwapChestMenuSlot = -1;
                         mc.gameMode.handleContainerInput(menu.containerId, bestFitSlot, 1, ContainerInput.PICKUP, player);
-                        actionCooldown = fittsUiDelayTicks(menu, bestFitSlot, 0.22f);
+                        actionCooldown = postClickDelayTicks(menu, bestFitSlot, 0.22f);
                         return;
                     }
                 }
@@ -2023,7 +2033,7 @@ public final class SurvivalSupplyManager {
                 }
                 mc.gameMode.handleContainerInput(menu.containerId, bestFitSlot, 0, ContainerInput.QUICK_MOVE, player);
                 // Distance-scaled Fitts' Law chest click pacing (far cross-chest slots take longer than adjacent ones)
-                actionCooldown = fittsUiDelayTicks(menu, bestFitSlot, 0.26f);
+                actionCooldown = postClickDelayTicks(menu, bestFitSlot, 0.26f);
                 return;
             }
 
@@ -2035,12 +2045,14 @@ public final class SurvivalSupplyManager {
                     Item takeItem = menu.slots.get(bestSwapSlot).getItem().getItem();
                     int emptyChestSlot = findEmptyContainerSlot(menu, inv, depositStack);
                     if (emptyChestSlot >= 0) {
+                        if (!ensureCursorHovered(mc, menu, depositMenuSlot, 0.24f)) return;
                         depositedItemsThisTrip.add(depositItem);
                         lootBlockedDepositSlots.add(bestSwapDepositInv);
                         mc.gameMode.handleContainerInput(menu.containerId, depositMenuSlot, 0, ContainerInput.QUICK_MOVE, player);
-                        actionCooldown = fittsUiDelayTicks(menu, depositMenuSlot, 0.24f);
+                        actionCooldown = postClickDelayTicks(menu, depositMenuSlot, 0.24f);
                         return;
                     } else if (menu.slots.get(bestSwapSlot).mayPlace(depositStack)) {
+                        if (!ensureCursorHovered(mc, menu, bestSwapSlot, 0.22f)) return;
                         depositedItemsThisTrip.add(depositItem);
                         withdrawnItemsThisTrip.add(takeItem);
                         ToolKind takenTool = classifyUtilityTool(takeItem);
@@ -2051,7 +2063,7 @@ public final class SurvivalSupplyManager {
                         cursorSwapPlayerMenuSlot = depositMenuSlot;
                         cursorSwapChestMenuSlot = bestSwapSlot;
                         mc.gameMode.handleContainerInput(menu.containerId, bestSwapSlot, 0, ContainerInput.PICKUP, player);
-                        actionCooldown = fittsUiDelayTicks(menu, bestSwapSlot, 0.22f);
+                        actionCooldown = postClickDelayTicks(menu, bestSwapSlot, 0.22f);
                         return;
                     }
                 }
@@ -2081,6 +2093,7 @@ public final class SurvivalSupplyManager {
             cursorSwapPlayerMenuSlot = -1;
             cursorSwapChestMenuSlot = -1;
             player.closeContainer();
+            GuiCursorMotion.reset();
             SleekSessionStore.saveCurrentWorld();
             actionCooldown = humanUiDelayTicks(4, 8, 0.22f, 10, 18);
             return;
@@ -2126,7 +2139,46 @@ public final class SurvivalSupplyManager {
         }
     }
 
+    private static boolean ensureCursorHovered(Minecraft mc, AbstractContainerMenu menu, int targetSlot, float pauseChance) {
+        if (!SleekConfig.get().guiCursorGlide) return true;
+        int moveTicks = computeFittsMoveTicks(menu, targetSlot, pauseChance, false);
+        if (GuiCursorMotion.prepareSlotHover(mc, menu, targetSlot, moveTicks)) {
+            actionCooldown = Math.max(2, moveTicks);
+            return false;
+        }
+        return true;
+    }
+
+    private static int postClickDelayTicks(AbstractContainerMenu menu, int targetSlot, float pauseChance) {
+        if (!SleekConfig.get().guiCursorGlide) {
+            return fittsUiDelayTicks(menu, targetSlot, pauseChance);
+        }
+        commitFittsSlotTracking(menu, targetSlot);
+        return humanUiDelayTicks(2, 4, pauseChance * 0.45f, 5, 9);
+    }
+
+    private static boolean commitFittsSlotTracking(AbstractContainerMenu menu, int targetSlot) {
+        Item clickedItem = Items.AIR;
+        if (menu != null && targetSlot >= 0 && targetSlot < menu.slots.size()) {
+            clickedItem = menu.slots.get(targetSlot).getItem().getItem();
+            lastClickedMenuSlot = targetSlot;
+        }
+        boolean sameItem = clickedItem != Items.AIR && clickedItem == lastClickedMenuItem;
+        if (sameItem) {
+            sameItemClickStreak = Math.min(5, sameItemClickStreak + 1);
+        } else {
+            sameItemClickStreak = 0;
+            lastClickedMenuItem = clickedItem;
+        }
+        HumanRhythmEngine.recordAction(sameItem);
+        return sameItem;
+    }
+
     private static int fittsUiDelayTicks(AbstractContainerMenu menu, int targetSlot, float pauseChance) {
+        return computeFittsMoveTicks(menu, targetSlot, pauseChance, true);
+    }
+
+    private static int computeFittsMoveTicks(AbstractContainerMenu menu, int targetSlot, float pauseChance, boolean commitTracking) {
         double distPx = 36.0;
         Item clickedItem = Items.AIR;
         boolean crossedPanels = false;
@@ -2142,22 +2194,25 @@ public final class SurvivalSupplyManager {
                 crossedPanels = src.container != dst.container;
             }
             distPx = Math.hypot(dst.x - x1, dst.y - y1);
-            lastClickedMenuSlot = targetSlot;
+            if (commitTracking) lastClickedMenuSlot = targetSlot;
         }
         // Consecutive stacks of the same item get natural rhythmic speedup; switching items adds a subtle scan beat
         boolean sameItem = clickedItem != Items.AIR && clickedItem == lastClickedMenuItem;
-        if (sameItem) {
-            sameItemClickStreak = Math.min(5, sameItemClickStreak + 1);
-        } else {
-            sameItemClickStreak = 0;
-            lastClickedMenuItem = clickedItem;
+        int effStreak = sameItem ? Math.min(5, sameItemClickStreak + 1) : 0;
+        if (commitTracking) {
+            if (sameItem) {
+                sameItemClickStreak = effStreak;
+            } else {
+                sameItemClickStreak = 0;
+                lastClickedMenuItem = clickedItem;
+            }
+            HumanRhythmEngine.recordAction(sameItem);
         }
-        HumanRhythmEngine.recordAction(sameItem);
 
         // Fitts' Law: base motor time scales logarithmically with pixel distance across GUI slots,
         // with a realistic visual re-acquisition beat when shifting between chest grid and player inventory
         double indexOfDifficulty = Math.log1p(distPx / 18.0) / Math.log(2.0);
-        double streakMult = sameItem ? Math.max(0.76, 1.0 - sameItemClickStreak * 0.065) : 1.08;
+        double streakMult = sameItem ? Math.max(0.76, 1.0 - effStreak * 0.065) : 1.08;
         if (crossedPanels) streakMult *= 1.14;
         int fastMin = Math.max(3, (int) Math.round((2.4 + indexOfDifficulty * 2.25) * streakMult));
         int fastMax = fastMin + 2 + (distPx > 90.0 ? 2 : 1);

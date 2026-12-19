@@ -33,6 +33,9 @@ public class SleekConfig {
     public boolean layerByLayer = false;     // Finish layer 1 completely before starting layer 2, etc.
     public boolean glanceAtPlayers = true;   // Briefly glance at nearby friends
     public boolean microMistakes = true;     // Rare intentional misplace -> break -> fix
+    public boolean naturalFlowPlacement = true; // Allow mid-deceleration & soft-motion clicks instead of 100% dead-stop freezes
+    public boolean strafeRowBuilding = true; // Smoothly strafe & hold-click along straight flat same-material rows
+    public boolean guiCursorGlide = true;    // Glide cursor smoothly across chest & inventory slots with Fitts' Law curves
 
     // --- Survival & Chests ---
     public boolean useBambooScaffolding = true;
@@ -88,6 +91,7 @@ public class SleekConfig {
 
         // Commit 3: Rotation Freeze (RotationPlace)
         public boolean freezeRotationOnClick = true;    // Pin yaw/pitch & stop frame glide across click -> sendPosition()
+        public boolean allowSoftMotionClicks = true;    // Permit penultimate-tick decel clicks & smooth walk/strafe placing while still pinning click-tick rotation
 
         // Commit 4: Stationary Placement Gate (PositionPlace / FabricatedPlace)
         public boolean stationaryPlacementGate = true;  // Require pos delta <= maxStationaryDelta for >= minStationaryTicks
@@ -260,6 +264,9 @@ public class SleekConfig {
                 this.clusterBuilding = true;
                 this.glanceAtPlayers = true;
                 this.microMistakes = true;
+                this.naturalFlowPlacement = true;
+                this.strafeRowBuilding = true;
+                this.guiCursorGlide = true;
             }
             case "Chill Survival" -> {
                 this.aimSmoothness = 0.72f;
@@ -269,6 +276,9 @@ public class SleekConfig {
                 this.clusterBuilding = true;
                 this.glanceAtPlayers = true;
                 this.microMistakes = true;
+                this.naturalFlowPlacement = true;
+                this.strafeRowBuilding = true;
+                this.guiCursorGlide = true;
             }
             case "Fast Builder" -> {
                 this.aimSmoothness = 0.45f;
@@ -278,6 +288,9 @@ public class SleekConfig {
                 this.clusterBuilding = true;
                 this.glanceAtPlayers = false;
                 this.microMistakes = false;
+                this.naturalFlowPlacement = true;
+                this.strafeRowBuilding = true;
+                this.guiCursorGlide = false;
             }
         }
         save();

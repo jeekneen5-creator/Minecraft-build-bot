@@ -1447,7 +1447,11 @@ public final class HumanNavigator {
         ticksWithoutProgress = 0;
         ticksOnWaypoint = 0;
 
-        if (HumanLookController.isFullySettled(2.5f) || doorAimTicks > 24) {
+        int doorAimTimeout = Math.max(24, HumanLookController.getPlannedSwingTicks() + 5);
+        boolean doorAimReady = HumanLookController.isFullySettled(2.5f)
+                || HumanLookController.isClickWindowReady(2.5f)
+                || (!HumanLookController.isSwingInProgress() && doorAimTicks > doorAimTimeout);
+        if (doorAimReady) {
             // Avoid accidentally pouring water/lava against a doorframe if the door already opened server-side under lag
             Item held = player.getMainHandItem().getItem();
             if (held == Items.WATER_BUCKET || held == Items.LAVA_BUCKET || held == Items.BUCKET) {
@@ -1469,7 +1473,8 @@ public final class HumanNavigator {
                     && isSameDoorOrGate(level, doorPos, bhr.getBlockPos())
                     && ReachCheck.isLiveHitWithinReach(player, level, bhr, false)) {
                 releaseAllKeys(mc);
-                if (player.isInWater() || StationaryGate.isPlacementReady(player, false)) {
+                boolean allowDoorFlow = SleekConfig.get().naturalFlowPlacement;
+                if (player.isInWater() || StationaryGate.isPlacementReady(player, false, allowDoorFlow)) {
                     HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false, ClickArbiter.Source.NAVIGATOR);
                     doorInteractCooldown = 5 + RNG.nextInt(5);
                     interactingDoorPos = null;
@@ -2928,6 +2933,58 @@ private static double wallHugPenalty(ClientLevel level, BlockPos feet) {
         mc.options.keyDown.setDown(fwd < -0.35);
         mc.options.keyLeft.setDown(strafe > 0.30);
         mc.options.keyRight.setDown(strafe < -0.30);
+    }
+
+    /**
+     * Gentle, non-sprinting camera-relative strafe-walk used during continuous strafe-row building.
+     * Never modifies look angles, never sprints or jumps, and strictly verifies flat safe walkable
+     * footing ahead (no ledges, drops, lava, or hazards) before pressing WASD keys.
+     *
+     * @return true if actively strafing safely toward the target; false if arrived or footing unsafe
+     */
+    public static boolean applyStrafeToward(Minecraft mc, LocalPlayer player, ClientLevel level,
+                                            double targetX, double targetZ, double stopDist) {
+        if (mc == null || mc.options == null || player == null || level == null) return false;
+        double dx = targetX - player.getX();
+        double dz = targetZ - player.getZ();
+        double dist = Math.hypot(dx, dz);
+        if (dist <= Math.max(0.18, stopDist) || !player.onGround() || player.isInWater()) {
+            releaseStrafeKeys(mc);
+            return false;
+        }
+
+        // Probe footing 0.55 blocks ahead in movement direction to guarantee flat, hazard-free floor
+        double nx = dx / dist;
+        double nz = dz / dist;
+        BlockPos curFeet = getPlayerFeetPos(player);
+        BlockPos aheadFeet = BlockPos.containing(player.getX() + nx * 0.55, player.getY() + 0.05, player.getZ() + nz * 0.55);
+        if (!isWalkableSpot(level, aheadFeet)
+                || isAnyHazardAroundFeet(level, aheadFeet)
+                || isAdjacentToLava(level, aheadFeet)
+                || Math.abs(getSurfaceY(level, aheadFeet) - getSurfaceY(level, curFeet)) > 0.15) {
+            releaseStrafeKeys(mc);
+            return false;
+        }
+
+        float moveYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
+        double relRad = Math.toRadians(Mth.wrapDegrees(moveYaw - player.getYRot()));
+        double fwd = Math.cos(relRad);
+        double strafe = -Math.sin(relRad);
+        mc.options.keySprint.setDown(false);
+        mc.options.keyJump.setDown(false);
+        mc.options.keyUp.setDown(fwd > 0.30);
+        mc.options.keyDown.setDown(fwd < -0.30);
+        mc.options.keyLeft.setDown(strafe > 0.30);
+        mc.options.keyRight.setDown(strafe < -0.30);
+        return true;
+    }
+
+    public static void releaseStrafeKeys(Minecraft mc) {
+        if (mc == null || mc.options == null) return;
+        mc.options.keyUp.setDown(false);
+        mc.options.keyDown.setDown(false);
+        mc.options.keyLeft.setDown(false);
+        mc.options.keyRight.setDown(false);
     }
 
     public static boolean isWaterFluid(ClientLevel level, BlockPos pos) {

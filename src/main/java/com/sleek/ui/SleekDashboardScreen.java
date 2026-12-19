@@ -863,6 +863,10 @@ public class SleekDashboardScreen extends Screen {
                         () -> cfg.layerByLayer, v -> { cfg.layerByLayer = v; BlueprintManager.markStatsDirty(); }),
                 new ToggleRow("cluster", "Smart Cluster Building", "Finish nearby same-block areas naturally",
                         () -> cfg.clusterBuilding, v -> cfg.clusterBuilding = v),
+                new ToggleRow("natural_flow", "Natural Flow Clicking", "Allow soft-motion click windows without dead-stop freezes",
+                        () -> cfg.naturalFlowPlacement, v -> cfg.naturalFlowPlacement = v),
+                new ToggleRow("strafe_row", "Strafe-Row Building", "Smoothly side-strafe along straight same-material rows",
+                        () -> cfg.strafeRowBuilding, v -> cfg.strafeRowBuilding = v),
                 new ToggleRow("glance", "Glance at Friends", "Briefly look toward nearby players",
                         () -> cfg.glanceAtPlayers, v -> cfg.glanceAtPlayers = v),
                 new ToggleRow("mistakes", "Occasional Micro-Mistakes", "Rare realistic misplace & fix",
@@ -1088,7 +1092,9 @@ public class SleekDashboardScreen extends Screen {
                 new ToggleRow("restock", "Survival Chest Restocking", "Walk to tagged chests & pull needed blocks",
                         () -> cfg.autoRestockChests, v -> cfg.autoRestockChests = v),
                 new ToggleRow("sort", "Auto-Sort Hotbar", "Keep tools, scaffolding, blocks & food tidy",
-                        () -> cfg.autoSortHotbar, v -> cfg.autoSortHotbar = v)
+                        () -> cfg.autoSortHotbar, v -> cfg.autoSortHotbar = v),
+                new ToggleRow("gui_glide", "Smooth GUI Cursor Glide", "Visually glide mouse across chest & inventory slots",
+                        () -> cfg.guiCursorGlide, v -> cfg.guiCursorGlide = v)
         );
 
         SliderRow xpThreshold = new SliderRow("xp_repair_pct", "XP Repair Durability", "Throw inventory XP bottles when tool drops below",
@@ -1162,7 +1168,7 @@ public class SleekDashboardScreen extends Screen {
         int curY = y;
 
         List<ToggleRow> toggles = List.of(
-                new ToggleRow("manual", "Touch WASD = Instant Pause", "Immediately hand control back to you",
+                new ToggleRow("manual", "Manual Input = Instant Pause", "WASD, mouse look, jump, sneak, or clicks pause instantly",
                         () -> cfg.pauseOnManualInput, v -> cfg.pauseOnManualInput = v),
                 new ToggleRow("eat", "Auto-Eat in Survival", "Eat hotbar food naturally when hungry",
                         () -> cfg.autoEat, v -> cfg.autoEat = v),

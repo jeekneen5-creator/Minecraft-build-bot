@@ -1,0 +1,129 @@
+package com.sleek.human.core;
+
+import java.util.Random;
+
+/**
+ * Pure, Minecraft-independent camera spring dynamics and quantization mirroring {@code HumanLookController}:
+ * power-law peak overshoot scaling to damping ratio zeta, 4-substep RK4 2nd-order underdamped head spring,
+ * double-precision ±180° yaw unwrapping, vanilla sensitivity GCD, and quantized mouse-count clamping.
+ */
+public final class LookTrajectoryMath {
+    public record QuantizedStep(long countsX, long countsY) {}
+
+    public static final class SpringState2D {
+        public double y;
+        public double vy;
+        public double p;
+        public double vp;
+
+        public SpringState2D(double y, double vy, double p, double vp) {
+            this.y = y;
+            this.vy = vy;
+            this.p = p;
+            this.vp = vp;
+        }
+    }
+
+    private LookTrajectoryMath() {}
+
+    public static double wrapDegreesDouble(double deg) {
+        double d = deg % 360.0;
+        if (d >= 180.0) d -= 360.0;
+        if (d < -180.0) d += 360.0;
+        return d;
+    }
+
+    public static double vanillaSensitivityFactor(double sensitivity) {
+        double f = sensitivity * 0.6 + 0.2;
+        return f * f * f * 8.0;
+    }
+
+    public static float mouseGcd(double sensitivity) {
+        return (float) (vanillaSensitivityFactor(sensitivity) * 0.15);
+    }
+
+    /**
+     * Converts power-law peak overshoot fraction to 2nd-order underdamped spring damping ratio zeta.
+     * Matches {@code HumanLookController.aimAtWithPreJumpOffset}.
+     */
+    public static double overshootToDampingRatio(double angularDist, double overshootBase,
+                                                 double overshootGrowth, double sessionZeta) {
+        if (angularDist < 10.0) return sessionZeta;
+        double peakDeg = angularDist * overshootBase * Math.pow(angularDist / 15.0, overshootGrowth - 1.0);
+        double mp = Math.min(0.45, Math.max(0.005, peakDeg / angularDist));
+        double lnMp = Math.log(mp);
+        return Math.abs(lnMp) / Math.sqrt(Math.PI * Math.PI + lnMp * lnMp);
+    }
+
+    /**
+     * Advances a 2D underdamped spring by one tick using 4-substep RK4 integration.
+     * Matches {@code HumanLookController.stepUnderdampedSpring}.
+     */
+    public static void stepSpring2D(SpringState2D state, double goalY, double goalP, double zeta, double omega) {
+        final int substeps = 4;
+        final double h = 1.0 / substeps;
+        final double k = omega * omega;
+        final double c = 2.0 * zeta * omega;
+        for (int s = 0; s < substeps; s++) {
+            double y0 = state.y, vy0 = state.vy;
+            double p0 = state.p, vp0 = state.vp;
+
+            double ay1 = k * (goalY - y0) - c * vy0;
+            double ap1 = k * (goalP - p0) - c * vp0;
+
+            double y1 = y0 + 0.5 * h * vy0, vy1 = vy0 + 0.5 * h * ay1;
+            double p1 = p0 + 0.5 * h * vp0, vp1 = vp0 + 0.5 * h * ap1;
+            double ay2 = k * (goalY - y1) - c * vy1;
+            double ap2 = k * (goalP - p1) - c * vp1;
+
+            double y2 = y0 + 0.5 * h * vy1, vy2 = vy0 + 0.5 * h * ay2;
+            double p2 = p0 + 0.5 * h * vp1, vp2 = vp0 + 0.5 * h * ap2;
+            double ay3 = k * (goalY - y2) - c * vy2;
+            double ap3 = k * (goalP - p2) - c * vp2;
+
+            double y3 = y0 + h * vy2, vy3 = vy0 + h * ay3;
+            double p3 = p0 + h * vp2, vp3 = vp0 + h * ap3;
+            double ay4 = k * (goalY - y3) - c * vy3;
+            double ap4 = k * (goalP - p3) - c * vp3;
+
+            state.y = y0 + (h / 6.0) * (vy0 + 2.0 * vy1 + 2.0 * vy2 + vy3);
+            state.vy = vy0 + (h / 6.0) * (ay1 + 2.0 * ay2 + 2.0 * ay3 + ay4);
+            state.p = p0 + (h / 6.0) * (vp0 + 2.0 * vp1 + 2.0 * vp2 + vp3);
+            state.vp = vp0 + (h / 6.0) * (ap1 + 2.0 * ap2 + 2.0 * ap3 + ap4);
+        }
+    }
+
+    /**
+     * Quantizes a desired (dYaw, dPitch) rotation into exact integer hardware mouse counts,
+     * respecting per-tick biomechanical speed ceilings and clamping final pitch to [-90, 90].
+     */
+    public static QuantizedStep quantizeDeltaCounts(double dYaw, double dPitch, double degPerCount,
+                                                    double maxTickStep, double alreadyQueuedDeg,
+                                                    double effPitch, Random rng) {
+        if (degPerCount <= 1.0e-7) return new QuantizedStep(0L, 0L);
+        double remainingCap = Math.max(0.0, maxTickStep - alreadyQueuedDeg);
+        if (remainingCap <= degPerCount * 0.5) return new QuantizedStep(0L, 0L);
+
+        double mag = Math.hypot(dYaw, dPitch);
+        if (mag > remainingCap) {
+            double scale = remainingCap / mag;
+            dYaw *= scale;
+            dPitch *= scale;
+        }
+
+        long countsX = Math.round(dYaw / degPerCount);
+        long countsY = Math.round(dPitch / degPerCount);
+        if (Math.abs(countsX) >= 3L && countsY == 0L && rng.nextFloat() < 0.32f) {
+            long nudge = rng.nextBoolean() ? 1L : -1L;
+            double testP = effPitch + nudge * degPerCount;
+            if (testP > -89.5 && testP < 89.5) countsY = nudge;
+        }
+        double nextPitch = effPitch + countsY * degPerCount;
+        if (nextPitch > 90.0) {
+            countsY = (long) Math.floor((90.0 - effPitch) / degPerCount);
+        } else if (nextPitch < -90.0) {
+            countsY = (long) Math.ceil((-90.0 - effPitch) / degPerCount);
+        }
+        return new QuantizedStep(countsX, countsY);
+    }
+}

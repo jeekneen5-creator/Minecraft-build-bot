@@ -251,6 +251,7 @@ public final class AutoDigController {
         if (wasPausedLastTick) {
             wasPausedLastTick = false;
             HumanPlacer.clearLastPauseReason();
+            ManualInputGuard.suppressMouseCheckMs(350L);
         }
 
         // Main-account health / damage guard
@@ -277,10 +278,13 @@ public final class AutoDigController {
             return;
         }
 
-        // Manual WASD instant-pause guard (physical GLFW check works even while navigating)
-        if (cfg.pauseOnManualInput && mc.gui.screen() == null && HumanPlacer.isPhysicalMovementPressed(mc)) {
-            pauseDigWithNotice(mc, "§e[Sleek] Digger paused (manual input)");
-            return;
+        // Manual WASD / mouse takeover instant-pause guard
+        if (cfg.pauseOnManualInput && mc.gui.screen() == null) {
+            String manualReason = ManualInputGuard.detectManualTakeover(mc);
+            if (manualReason != null) {
+                pauseDigWithNotice(mc, "§e[Sleek] Digger paused (" + manualReason + ")");
+                return;
+            }
         }
 
         // Staff / server safety guards (server teleports, titles/prompts, unexpected face blocks, nearby players)
@@ -677,13 +681,19 @@ public final class AutoDigController {
             }
 
             if (!isBreakingActive) {
-                boolean stationaryReady = player.isInWater() || StationaryGate.isPlacementReady(player, false);
+                boolean allowFlow = cfg.naturalFlowPlacement
+                        && (cfg.vanillaParity == null || cfg.vanillaParity.allowSoftMotionClicks);
+                boolean stationaryReady = player.isInWater() || StationaryGate.isPlacementReady(player, false, allowFlow);
                 if (!stationaryReady && !player.isInWater()) {
                     HumanNavigator.applyIceBrakeIfSliding(mc, player, false, true);
                 } else {
                     HumanNavigator.releaseIceBrakeKeys(mc);
                 }
-                if ((HumanLookController.isFullySettled(2.6f) || aimTicks > 14) && stationaryReady) {
+                boolean aimReady = HumanLookController.isFullySettled(2.6f)
+                        || (allowFlow && HumanLookController.isClickWindowReady(2.6f))
+                        || (!HumanLookController.isSwingInProgress()
+                        && aimTicks > Math.max(14, HumanLookController.getPlannedSwingTicks() + 4));
+                if (aimReady && stationaryReady) {
                     if (++settleTicks >= requiredSettleTicks) {
                         if (HumanPlacer.performLegitAttackBlock(mc, player, pos, bhr.getDirection(),
                                 true, ClickArbiter.Source.AUTO_DIG)) {

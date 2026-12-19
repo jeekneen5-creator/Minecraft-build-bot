@@ -223,7 +223,9 @@ public final class XpBottleRepairController {
         HumanLookController.tick(player);
         if (actionCooldown > 0) return;
 
-        if (HumanLookController.isFullySettled(2.4f) || phaseTicks > 26) {
+        int aimTimeout = Math.max(26, HumanLookController.getPlannedSwingTicks() + 5);
+        if (HumanLookController.isFullySettled(2.4f)
+                || (!HumanLookController.isSwingInProgress() && phaseTicks > aimTimeout)) {
             int xpSlot = SurvivalSupplyManager.findHotbarItem(inv, Items.EXPERIENCE_BOTTLE);
             if (xpSlot < 0) {
                 beginFinish(mc, player);

@@ -1,6 +1,5 @@
 package com.sleek.human;
 
-import com.mojang.blaze3d.platform.InputConstants;
 import com.sleek.SleekClient;
 import com.sleek.blueprint.BlueprintManager;
 import com.sleek.blueprint.MaterialTracker;
@@ -154,6 +153,9 @@ public final class HumanPlacer {
     private static BlockPos lastAttemptedTargetPos = null;
     private static int activeActionRetryCount = 0;
     private static Vec3 activeWaterAnchor = null;
+    private static Direction strafeRowDir = null;
+    private static boolean strafeRowWalking = false;
+    private static int strafeRowStreak = 0;
 
     private static int cooldownTicks = 0;
     private static int hotbarSwapDelay = 0;
@@ -447,8 +449,12 @@ public final class HumanPlacer {
         invalidateReachableCache();
         pendingConfirmUntilTick.clear();
         wasPausedLastTick = false;
+        strafeRowDir = null;
+        strafeRowWalking = false;
+        strafeRowStreak = 0;
         Minecraft mc = Minecraft.getInstance();
         releaseAttackKey(mc);
+        HumanNavigator.releaseStrafeKeys(mc);
         if (mc != null && mc.options != null) {
             mc.options.keyUse.setDown(false);
         }
@@ -794,6 +800,7 @@ public final class HumanPlacer {
         if (wasPausedLastTick) {
             wasPausedLastTick = false;
             lastPauseReason = "";
+            ManualInputGuard.suppressMouseCheckMs(350L);
             BlueprintManager.recomputeStats();
             invalidateReachableCache();
             cooldownTicks = Math.max(cooldownTicks, HumanLookController.logNormalTicks(8.0, 0.35, 5, 16));
@@ -810,9 +817,12 @@ public final class HumanPlacer {
 
         SleekConfig cfg = SleekConfig.get();
 
-        if (cfg.pauseOnManualInput && isPhysicalMovementPressed(mc)) {
-            pauseWithNotice(mc, "§e[Sleek] Paused (manual movement detected)");
-            return;
+        if (cfg.pauseOnManualInput) {
+            String manualReason = ManualInputGuard.detectManualTakeover(mc);
+            if (manualReason != null) {
+                pauseWithNotice(mc, "§e[Sleek] Paused (" + manualReason + ")");
+                return;
+            }
         }
 
         if (WaterClutchController.isBusy() || WaterClutchController.checkEmergencyFall(mc)) {
@@ -1442,8 +1452,27 @@ public final class HumanPlacer {
             aimTicks++;
             boolean onScaffold = isStandingOnScaffolding(level, player);
             boolean inWater = player.isInWater() && !onScaffold;
+            boolean allowNaturalFlow = cfg.naturalFlowPlacement
+                    && (cfg.vanillaParity == null || cfg.vanillaParity.allowSoftMotionClicks);
+
+            boolean wantsStrafeRow = cfg.strafeRowBuilding
+                    && allowNaturalFlow
+                    && !onScaffold
+                    && !inWater
+                    && !activeAction.needsJump()
+                    && !activeAction.needsSneak()
+                    && strafeRowDir != null
+                    && isSimpleFlowCube(activeAction)
+                    && lastPlacedPos != null
+                    && activeAction.neededItem() == lastPlacedItem
+                    && isStepInDirection(lastPlacedPos, activeAction.targetPos(), strafeRowDir)
+                    && player.getEyePosition().distanceToSqr(activeAction.hitPoint()) <= 14.5;
 
             if (inWater) {
+                if (strafeRowWalking) {
+                    HumanNavigator.releaseStrafeKeys(mc);
+                    strafeRowWalking = false;
+                }
                 if (activeWaterAnchor == null) activeWaterAnchor = player.position();
                 HumanNavigator.holdStationInWater(mc, player, activeWaterAnchor.x, activeWaterAnchor.z, 0.16);
                 treadWaterIfFloating(mc, player, level);
@@ -1455,10 +1484,18 @@ public final class HumanPlacer {
                     postSneakHoldTicks = 0;
                     mc.options.keyShift.setDown(false);
                 }
-                if (!onScaffold && !activeAction.needsJump()) {
+                if (wantsStrafeRow) {
+                    double targetX = player.getX() + strafeRowDir.getStepX() * 1.1;
+                    double targetZ = player.getZ() + strafeRowDir.getStepZ() * 1.1;
+                    strafeRowWalking = HumanNavigator.applyStrafeToward(mc, player, level, targetX, targetZ, 0.20);
+                } else if (strafeRowWalking) {
+                    HumanNavigator.releaseStrafeKeys(mc);
+                    strafeRowWalking = false;
+                }
+                if (!onScaffold && !activeAction.needsJump() && !strafeRowWalking) {
                     boolean allowSneakBrake = activeAction.needsSneak()
                             || !(activeAction.desiredState().getBlock() instanceof ChestBlock);
-                    if (!StationaryGate.isPlacementReady(player, false)) {
+                    if (!StationaryGate.isPlacementReady(player, false, allowNaturalFlow)) {
                         HumanNavigator.applyIceBrakeIfSliding(mc, player, activeAction.needsSneak(), allowSneakBrake);
                     } else {
                         HumanNavigator.releaseIceBrakeKeys(mc);
@@ -1507,7 +1544,7 @@ public final class HumanPlacer {
             boolean aimReady = !waitingForJumpTakeoff
                     && (((activeAction.needsJump() && !player.onGround()) || inWater || scaffoldSneakTransition)
                     ? HumanLookController.isAirborneTrackingReady()
-                    : (requiredSettleTicks == 0
+                    : ((requiredSettleTicks == 0 || (allowNaturalFlow && requiredSettleTicks <= 1))
                     ? HumanLookController.isClickWindowReady(2.2f)
                     : HumanLookController.isFullySettled()));
 
@@ -1601,8 +1638,15 @@ public final class HumanPlacer {
                             ? requiredSettleTicks : ((activeAction.needsJump() || inWater) ? 1 : requiredSettleTicks);
 
                     if (settleTicks >= neededSettle) {
-                        if (!activeAction.needsJump() && !inWater
-                                && !StationaryGate.isPlacementReady(player, onScaffold)) {
+                        boolean moveReady = activeAction.needsJump() || inWater
+                                || (strafeRowWalking
+                                ? StationaryGate.isStrafePlaceReady(player)
+                                : StationaryGate.isPlacementReady(player, onScaffold, allowNaturalFlow));
+                        if (!moveReady) {
+                            if (strafeRowWalking) {
+                                HumanNavigator.releaseStrafeKeys(mc);
+                                strafeRowWalking = false;
+                            }
                             if (!onScaffold) {
                                 boolean allowSneakBrake = activeAction.needsSneak()
                                         || !(activeAction.desiredState().getBlock() instanceof ChestBlock);
@@ -1736,6 +1780,19 @@ public final class HumanPlacer {
                         long sectorKey = (((long) (placedAt.getX() >> 3)) << 32) ^ ((placedAt.getZ() >> 3) & 0xFFFFFFFFL);
                         boolean switchedSector = lastPlacedSectorKey != Long.MIN_VALUE && sectorKey != lastPlacedSectorKey;
 
+                        Direction stepDir = cardinalStepDirection(lastPlacedPos, placedAt);
+                        boolean continuingRow = sameMaterial && stepDir != null && placedState.getBlock() != null
+                                && RedstonePlacementRules.getBuildPhasePriority(placedState) <= 2;
+                        if (continuingRow && stepDir == strafeRowDir) {
+                            strafeRowStreak++;
+                        } else if (continuingRow && prevPlacedPos != null && cardinalStepDirection(prevPlacedPos, lastPlacedPos) == stepDir) {
+                            strafeRowDir = stepDir;
+                            strafeRowStreak = 2;
+                        } else {
+                            strafeRowDir = null;
+                            strafeRowStreak = 0;
+                        }
+
                         prevPlacedPos = lastPlacedPos;
                         lastPlacedPos = placedAt;
                         lastPlacedItem = placedItem;
@@ -1749,11 +1806,21 @@ public final class HumanPlacer {
                         if (cfg.microMistakes && !onScaffold && accidentalMisplacePos == null
                                 && localTick >= nextAllowedMistakeTick && RNG.nextFloat() < 0.018f
                                 && tryQueueSafeMicroMistake(player, level, placedAt, placedState, placedItem)) {
+                            strafeRowDir = null;
+                            strafeRowStreak = 0;
                             HumanRhythmEngine.recordMicroError();
                             return;
                         }
 
                         scheduleOrganicHumanDelay(mc, cfg, sameMaterial && adjacentBlock);
+                        if (cfg.strafeRowBuilding && allowNaturalFlow && strafeRowDir != null
+                                && strafeRowStreak >= 2 && strafeRowStreak <= 8
+                                && !deepAfkPauseActive && cooldownTicks <= 12) {
+                            cooldownTicks = Math.min(cooldownTicks, HumanRhythmEngine.exGaussianTicks(3.2, 0.9, 1.0, 2, 7));
+                        } else if (strafeRowStreak > 8) {
+                            strafeRowStreak = 0;
+                            strafeRowDir = null;
+                        }
                         // Add cognitive transition breathers for new Y-layers, new 8x8 build sectors, or material switches
                         if (cooldownTicks < 18) {
                             if (advancedLayer) {
@@ -3589,8 +3656,11 @@ public final class HumanPlacer {
         int delay = HumanRhythmEngine.exGaussianTicks(baseMu, sigma, tau, 2, 26);
 
         // True memoryless exponential session breaks (decoupled from fixed uniform windows)
+        // Never trigger long/medium AFK pauses while perched on scaffolding.
+        boolean onScaffoldNow = mc != null && mc.level != null && mc.player != null
+                && isStandingOnScaffolding(mc.level, mc.player);
         boolean intentionalBreak = false;
-        if (localTick >= nextLongAfkTick) {
+        if (!onScaffoldNow && localTick >= nextLongAfkTick) {
             nextLongAfkTick = localTick + HumanLookController.exponentialTicks(15000.0, 6000, 32000);
             nextMedPauseTick = localTick + HumanLookController.exponentialTicks(3800.0, 1400, 9600);
             nextShortPauseTick = localTick + HumanLookController.exponentialTicks(950.0, 360, 2400);
@@ -3608,7 +3678,7 @@ public final class HumanPlacer {
             intentionalBreak = true;
             statusText = multiMinAfk ? "AFK BREAK" : "INSPECTING";
             if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
-        } else if (localTick >= nextMedPauseTick) {
+        } else if (!onScaffoldNow && localTick >= nextMedPauseTick) {
             nextMedPauseTick = localTick + HumanLookController.exponentialTicks(3800.0, 1400, 9600);
             nextShortPauseTick = localTick + HumanLookController.exponentialTicks(950.0, 360, 2400);
             consecutiveBurst = 0;
@@ -3618,7 +3688,7 @@ public final class HumanPlacer {
             intentionalBreak = true;
             statusText = "INSPECTING";
             if (mc != null && mc.player != null && mc.level != null
-                    && !isStandingOnScaffolding(mc.level, mc.player) && !mc.player.isInWater()
+                    && !mc.player.isInWater()
                     && !ScaffoldController.isBusy() && RNG.nextFloat() < 0.40f) {
                 tryWalkStepBackAdmire(mc.player, mc.level);
             }
@@ -4708,6 +4778,10 @@ public final class HumanPlacer {
     }
 
     private static double safeFaceCoord(double min, double max, double frac, double jitterAmt) {
+        return safeFaceCoord(min, max, frac, jitterAmt, 0.0);
+    }
+
+    private static double safeFaceCoord(double min, double max, double frac, double jitterAmt, double approachDelta) {
         double span = max - min;
         if (span <= 0.0) return min;
         // Deterministic zero-jitter path for vantage planning, tower validators, and fallback retries
@@ -4718,9 +4792,9 @@ public final class HumanPlacer {
         if (span <= 0.26) return Mth.clamp((min + max) * 0.5 + (RNG.nextDouble() * 2.0 - 1.0) * span * 0.12, min + 0.01, max - 0.01);
         double margin = Math.min(0.045, span * 0.16);
         double j = Math.clamp(jitterAmt, 0.12f, 1.0f);
-        double spread = Math.min((0.28 * j + 0.04) * HumanRhythmEngine.getJitterScale(), span * 0.36);
-        double triNoise = ((RNG.nextDouble() + RNG.nextDouble()) - 1.0) * spread;
-        return Mth.clamp(Mth.lerp(frac, min, max) + triNoise, min + margin, max - margin);
+        double halfSpan = Math.min((0.30 * j + 0.06) * HumanRhythmEngine.getJitterScale(), span * 0.38);
+        double offset = HumanRhythmEngine.approachBiasedOffset(approachDelta, halfSpan);
+        return Mth.clamp(Mth.lerp(frac, min, max) + offset, min + margin, max - margin);
     }
 
     private static Vec3 computeShapeFacePoint(BlockPos supportPos, AABB box, Direction face,
@@ -4734,18 +4808,18 @@ public final class HumanPlacer {
         double approachX = 0.0, approachZ = 0.0;
         if (jitterAmt > 0.0f && !topHalf && !bottomHalf && lastPlacedPos != null
                 && lastPlacedPos.distManhattan(supportPos) <= 3) {
-            approachX = Mth.clamp((lastPlacedPos.getX() - supportPos.getX()) * 0.14, -0.18, 0.18);
-            approachZ = Mth.clamp((lastPlacedPos.getZ() - supportPos.getZ()) * 0.14, -0.18, 0.18);
+            approachX = lastPlacedPos.getX() - supportPos.getX();
+            approachZ = lastPlacedPos.getZ() - supportPos.getZ();
         }
         double ox = switch (face) {
             case EAST -> box.maxX;
             case WEST -> box.minX;
-            default -> safeFaceCoord(box.minX, box.maxX, Mth.clamp(horizUFrac + approachX, 0.12, 0.88), jitterAmt);
+            default -> safeFaceCoord(box.minX, box.maxX, Mth.clamp(horizUFrac, 0.12, 0.88), jitterAmt, approachX);
         };
         double oz = switch (face) {
             case SOUTH -> box.maxZ;
             case NORTH -> box.minZ;
-            default -> safeFaceCoord(box.minZ, box.maxZ, Mth.clamp(horizUFrac + approachZ, 0.12, 0.88), jitterAmt);
+            default -> safeFaceCoord(box.minZ, box.maxZ, Mth.clamp(horizUFrac, 0.12, 0.88), jitterAmt, approachZ);
         };
         double oy;
         if (face == Direction.UP) {
@@ -4767,7 +4841,9 @@ public final class HumanPlacer {
             double jy = (RNG.nextDouble() * 2.0 - 1.0) * spread;
             oy = Mth.clamp(Mth.lerp(Mth.clamp(horizYFrac, 0.15, 0.90), lo, hi) + jy, lo, hi);
         } else {
-            oy = safeFaceCoord(box.minY, box.maxY, horizYFrac, jitterAmt);
+            double approachY = (lastPlacedPos != null && lastPlacedPos.distManhattan(supportPos) <= 3)
+                    ? (lastPlacedPos.getY() - supportPos.getY()) : 0.0;
+            oy = safeFaceCoord(box.minY, box.maxY, horizYFrac, jitterAmt, approachY);
         }
 
         return new Vec3(supportPos.getX() + ox, supportPos.getY() + oy, supportPos.getZ() + oz);
@@ -4777,11 +4853,11 @@ public final class HumanPlacer {
                                                  double fracX, double fracZ, float jitterAmt) {
         double ax = 0.0, az = 0.0;
         if (jitterAmt > 0.0f && lastPlacedPos != null && lastPlacedPos.distManhattan(supportPos) <= 3) {
-            ax = Mth.clamp((lastPlacedPos.getX() - supportPos.getX()) * 0.14, -0.18, 0.18);
-            az = Mth.clamp((lastPlacedPos.getZ() - supportPos.getZ()) * 0.14, -0.18, 0.18);
+            ax = lastPlacedPos.getX() - supportPos.getX();
+            az = lastPlacedPos.getZ() - supportPos.getZ();
         }
-        double ox = safeFaceCoord(box.minX, box.maxX, Mth.clamp(fracX + ax, 0.12, 0.88), jitterAmt);
-        double oz = safeFaceCoord(box.minZ, box.maxZ, Mth.clamp(fracZ + az, 0.12, 0.88), jitterAmt);
+        double ox = safeFaceCoord(box.minX, box.maxX, Mth.clamp(fracX, 0.12, 0.88), jitterAmt, ax);
+        double oz = safeFaceCoord(box.minZ, box.maxZ, Mth.clamp(fracZ, 0.12, 0.88), jitterAmt, az);
         double oy = (face == Direction.UP) ? box.maxY : box.minY;
         return new Vec3(supportPos.getX() + ox, supportPos.getY() + oy, supportPos.getZ() + oz);
     }
@@ -5289,6 +5365,10 @@ public final class HumanPlacer {
         jumpAirTicks = 0;
         jumpAttempts = 0;
         releaseAttackKey(mc);
+        if (strafeRowWalking) {
+            HumanNavigator.releaseStrafeKeys(mc);
+            strafeRowWalking = false;
+        }
         if (hadWaterAnchor) {
             HumanNavigator.releaseAllKeys(mc);
         } else if (mc != null && mc.options != null) {
@@ -5299,6 +5379,30 @@ public final class HumanPlacer {
             }
         }
         HumanLookController.clear();
+    }
+
+    private static boolean isSimpleFlowCube(ActionCandidate action) {
+        if (action == null || action.kind() != ActionKind.PLACE) return false;
+        BlockState state = action.desiredState();
+        if (state == null || state.getBlock() instanceof ChestBlock || state.getBlock() instanceof NoteBlock) {
+            return false;
+        }
+        return RedstonePlacementRules.getBuildPhasePriority(state) <= 2;
+    }
+
+    private static Direction cardinalStepDirection(BlockPos from, BlockPos to) {
+        if (from == null || to == null || from.getY() != to.getY()) return null;
+        int dx = to.getX() - from.getX();
+        int dz = to.getZ() - from.getZ();
+        if (dx == 1 && dz == 0) return Direction.EAST;
+        if (dx == -1 && dz == 0) return Direction.WEST;
+        if (dx == 0 && dz == 1) return Direction.SOUTH;
+        if (dx == 0 && dz == -1) return Direction.NORTH;
+        return null;
+    }
+
+    private static boolean isStepInDirection(BlockPos from, BlockPos to, Direction dir) {
+        return dir != null && cardinalStepDirection(from, to) == dir;
     }
 
     private static Vec3 findOffEdgeAirPoint(ClientLevel level, LocalPlayer player, BlockPos clickedPos, Direction face) {
@@ -5357,24 +5461,7 @@ public final class HumanPlacer {
     }
 
     public static boolean isPhysicalMovementPressed(Minecraft mc) {
-        if (mc != null && mc.options != null) {
-            return isPhysicalKeyDown(mc.options.keyUp)
-                    || isPhysicalKeyDown(mc.options.keyDown)
-                    || isPhysicalKeyDown(mc.options.keyLeft)
-                    || isPhysicalKeyDown(mc.options.keyRight);
-        }
-        return InputConstants.isKeyDown(InputConstants.KEY_W)
-                || InputConstants.isKeyDown(InputConstants.KEY_A)
-                || InputConstants.isKeyDown(InputConstants.KEY_S)
-                || InputConstants.isKeyDown(InputConstants.KEY_D);
-    }
-
-    private static boolean isPhysicalKeyDown(KeyMapping mapping) {
-        if (mapping == null) return false;
-        InputConstants.Key bound = KeyMappingHelper.getBoundKeyOf(mapping);
-        if (bound == null || bound.getType() != InputConstants.Type.KEYBOARD) return false;
-        int code = bound.getValue();
-        return code != InputConstants.UNKNOWN.getValue() && InputConstants.isKeyDown(code);
+        return ManualInputGuard.isPhysicalMovementPressed(mc);
     }
 
     private static int evaluateSelfTrapRisk(ClientLevel level, BlockPos feet, BlockPos hypotheticalSolid) {
@@ -5447,6 +5534,10 @@ public final class HumanPlacer {
         SleekClient.setPaused(true);
         recordPauseReason(message);
         clearActiveAim(mc);
+        strafeRowDir = null;
+        strafeRowWalking = false;
+        strafeRowStreak = 0;
+        HumanNavigator.releaseStrafeKeys(mc);
         HumanNavigator.stop(mc);
         ScaffoldController.pause(mc);
         WaterClutchController.stop(mc);
