@@ -409,7 +409,7 @@ public final class HumanLookController {
         if (dist < getMouseGcd() * 0.5f) return;
 
         // S-curve velocity profile: brisk mid-arc, soft launch/arrival (breaks constant-ratio exponential tails)
-        double norm = HumanRhythmEngine.softBound(dist / Math.max(8.0, maxYawStep * 2.4), 0.10, 1.0);
+        double norm = Mth.clamp(dist / Math.max(8.0, maxYawStep * 2.4), 0.10, 1.0);
         double frac = (0.18 + 0.34 * Math.sin(norm * Math.PI * 0.5)) * Math.exp(RNG.nextGaussian() * 0.11);
         float stepY = HumanRhythmEngine.softBoundFloat((float) (dy * frac), -maxYawStep, maxYawStep);
         float stepP = HumanRhythmEngine.softBoundFloat((float) (dp * frac), -maxPitchStep, maxPitchStep);
@@ -749,15 +749,16 @@ public final class HumanLookController {
         lastFrameNanos = now;
         if (dtNanos <= 0.0) return;
 
-        // Remaining-tick proportional glide eliminates both mid-tick flat stalls (finishing early)
-        // and tick-boundary flush bursts while preserving subtle AR(1) USB polling variance.
-        double remainingNanos = Math.max(2_000_000.0, (tickStartNanos + TICK_NANOS) - now);
+        // Avoid dumping an entire queued tick burst on one frame after a lag hitch or minimize
+        double elapsedInTickNanos = Math.max(0.0, (double) (now - tickStartNanos));
+        double maxFrameStepFrac = dtNanos < TICK_NANOS * 0.90 ? 0.55 : 0.75;
+        double remainingNanos = Math.max(2_000_000.0, TICK_NANOS - Math.min(elapsedInTickNanos, TICK_NANOS));
         subTickRateNoise = HumanRhythmEngine.softBoundFloat(
                 subTickRateNoise * 0.72f + (float) (RNG.nextGaussian() * 0.055), -0.16f, 0.16f);
         double rateMod = (Math.abs(pendingCountsX) + Math.abs(pendingCountsY) >= 4)
                 ? (1.0 + subTickRateNoise)
                 : 1.0;
-        double stepFrac = Math.clamp((dtNanos / remainingNanos) * rateMod, 0.0, 1.0);
+        double stepFrac = Math.clamp((dtNanos / remainingNanos) * rateMod, 0.0, maxFrameStepFrac);
         carryX += pendingCountsX * stepFrac;
         carryY += pendingCountsY * stepFrac;
 
@@ -844,9 +845,8 @@ public final class HumanLookController {
             double errMag = Math.hypot(errYaw, errPitch);
             double velMag = Math.hypot(springVelYaw, springVelPitch);
 
-            // C0-continuous bell-shaped wrist bow that transitions smoothly across peak overshoot to zero
-            double progress = HumanRhythmEngine.softBound(
-                    1.0 - (errMag / Math.max(1.0, plannedDistDeg)), 0.0, 1.0);
+            // C0-continuous bell-shaped wrist bow that starts at zero and transitions smoothly across peak overshoot
+            double progress = LookTrajectoryMath.computeBowProgress(errMag, plannedDistDeg);
             double bowEnv = LookTrajectoryMath.computeBowEnvelope(
                     springCorrectivePhase, progress, errMag, bowEnvAtCorrectiveStart, errMagAtCorrectiveStart);
             if (!springCorrectivePhase) {

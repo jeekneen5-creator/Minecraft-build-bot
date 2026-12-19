@@ -190,7 +190,7 @@ public final class RhythmMath {
         double walkPitchBiasDeg = softBound(0.25 + rng.nextGaussian() * 0.35, -0.90, 1.40);
 
         double entryConcScale = nextLogNormalRaw(rng, 1.0, 0.12);
-        double faceNoiseCenterB = softBound(-0.06 + rng.nextGaussian() * 0.012, -0.095, -0.025);
+        double faceNoiseCenterB = softBound(sessionDominantDir * 0.036 + rng.nextGaussian() * 0.018, -0.085, 0.085);
 
         double slot4MedianTicks = nextLogNormalRaw(rng, 0.6354, 0.06);
         double slot4Sigma = nextLogNormalRaw(rng, 0.5984, 0.05);
@@ -294,7 +294,7 @@ public final class RhythmMath {
         initAnchor(IDX_ENTRY_CONC_SCALE, entryConcScale,
                 new int[]{LAT_STEADINESS, LAT_VITALITY}, new int[]{0, 0}, 0.085, 0.030, false, 0.0, 0.0);
         initAnchor(IDX_FACE_NOISE_CENTER_B, faceNoiseCenterB,
-                new int[]{LAT_STEADINESS}, new int[]{0}, 0.085, 0.030, true, -0.11, -0.015);
+                new int[]{LAT_STEADINESS}, new int[]{0}, 0.085, 0.030, true, -0.095, 0.095);
 
         initAnchor(IDX_SLOT4_MEDIAN_TICKS, slot4MedianTicks,
                 new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.055, 0.030, false, 0.0, 0.0);

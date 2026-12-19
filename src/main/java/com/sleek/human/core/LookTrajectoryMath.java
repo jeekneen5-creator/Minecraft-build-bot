@@ -118,6 +118,15 @@ public final class LookTrajectoryMath {
     }
 
     /**
+     * Computes clamped saccade progress in [0, 1] without tanh compression so the half-sine
+     * wrist-bow envelope starts cleanly at 0.0 on tick 1 and reaches 0.0 at target arrival.
+     */
+    public static double computeBowProgress(double errMag, double plannedDistDeg) {
+        double raw = 1.0 - (errMag / Math.max(1.0, plannedDistDeg));
+        return Math.max(0.0, Math.min(1.0, raw));
+    }
+
+    /**
      * Computes a C0-continuous wrist-bow envelope across the primary -> corrective transition.
      * In the primary phase it follows a smooth half-sine bell; in the corrective phase it decays
      * monotonically from {@code bowEnvAtCorrectiveStart} to zero as remaining error shrinks.

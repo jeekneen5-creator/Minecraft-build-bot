@@ -85,6 +85,8 @@ public final class AutoDigController {
     private static long nextShortPauseTick = 800L;
     private static long localTick = 0L;
     private static float lastKnownHealth = -1f;
+    private static int damageReactDelayTicks = -1;
+    private static float pendingDamageInitialHealth = -1f;
     private static boolean wasPausedLastTick = false;
     private static Vec3 lastObservedPlayerPos = null;
     private static int lastObservedPlayerId = -1;
@@ -168,6 +170,8 @@ public final class AutoDigController {
         HumanNavigator.clearFailedGoalMemory();
         Minecraft mc = Minecraft.getInstance();
         lastKnownHealth = mc.player != null ? mc.player.getHealth() : -1f;
+        damageReactDelayTicks = -1;
+        pendingDamageInitialHealth = -1f;
         statusText = SleekConfig.get().dig3x3Mode ? "DIGGING (3x3)" : "DIGGING (1x1)";
         recomputeDigStats(mc.level, true);
     }
@@ -185,6 +189,8 @@ public final class AutoDigController {
         lastObservedPlayerPos = null;
         lastObservedPlayerId = -1;
         lastObservedTimeMs = 0L;
+        damageReactDelayTicks = -1;
+        pendingDamageInitialHealth = -1f;
         StaffSafetyGuard.reset();
         statusText = "IDLE";
         Minecraft mc = Minecraft.getInstance();
@@ -209,6 +215,8 @@ public final class AutoDigController {
         postBreakReleaseLag = 0;
         lastObservedPlayerPos = null;
         lastObservedTimeMs = 0L;
+        damageReactDelayTicks = -1;
+        pendingDamageInitialHealth = -1f;
         StaffSafetyGuard.clearPendingAlerts();
         StaffSafetyGuard.playPauseAlertSound(mc);
         if (mc != null && mc.gui != null && mc.gui.hud != null && message != null) {
@@ -245,6 +253,8 @@ public final class AutoDigController {
             }
             lastObservedPlayerPos = null;
             lastObservedTimeMs = 0L;
+            damageReactDelayTicks = -1;
+            pendingDamageInitialHealth = -1f;
             statusText = "PAUSED";
             lastKnownHealth = player.getHealth();
             return;
@@ -255,29 +265,50 @@ public final class AutoDigController {
             ManualInputGuard.suppressMouseCheckMs(350L);
         }
 
-        // Main-account health / damage guard
+        // Main-account health / damage guard (humanized reaction delay unless health is critically low)
         float hp = player.getHealth();
-        if (cfg.pauseOnDamage && lastKnownHealth > 0f && hp < lastKnownHealth - 0.1f) {
-            float dmg = lastKnownHealth - hp;
-            var dmgSrc = player.getLastDamageSource();
-            boolean hasAttacker = (dmgSrc != null && (dmgSrc.getEntity() != null || dmgSrc.getDirectEntity() != null))
-                    || player.getLastHurtByPlayer() != null
-                    || player.getLastHurtByMob() != null;
-            boolean minorFall = cfg.ignoreMinorFallDamage && !hasAttacker && dmg <= 4.0f && dmgSrc != null
-                    && "fall".equals(dmgSrc.getMsgId());
-            boolean expectedPearlHit = EnderPearlEscapeController.tryConsumeExpectedPearlDamage(dmg, hp, hasAttacker);
-            if (!minorFall && !expectedPearlHit) {
-                lastKnownHealth = hp;
-                pauseDigWithNotice(mc, "§c[Sleek] Digger paused — damage taken!");
-                return;
-            }
-        }
-        lastKnownHealth = hp;
-
         if (hp < cfg.minHealthHearts * 2.0f) {
             pauseDigWithNotice(mc, "§c[Sleek] Digger paused — low health!");
             return;
         }
+        if (cfg.pauseOnDamage) {
+            if (lastKnownHealth > 0f && hp < lastKnownHealth - 0.1f && damageReactDelayTicks < 0) {
+                pendingDamageInitialHealth = lastKnownHealth;
+                if (hp <= 6.0f) {
+                    lastKnownHealth = hp;
+                    pauseDigWithNotice(mc, "§c[Sleek] Digger paused — damage taken!");
+                    return;
+                }
+                damageReactDelayTicks = HumanRhythmEngine.exGaussianTicks(3.0, 0.75, 0.9, 2, 6);
+            }
+            if (damageReactDelayTicks >= 0) {
+                HumanLookController.tick(player);
+                if (--damageReactDelayTicks < 0) {
+                    float initialHp = pendingDamageInitialHealth > 0f ? pendingDamageInitialHealth : lastKnownHealth;
+                    float dmg = Math.max(0f, initialHp - hp);
+                    pendingDamageInitialHealth = -1f;
+                    var dmgSrc = player.getLastDamageSource();
+                    boolean hasAttacker = (dmgSrc != null && (dmgSrc.getEntity() != null || dmgSrc.getDirectEntity() != null))
+                            || player.getLastHurtByPlayer() != null
+                            || player.getLastHurtByMob() != null;
+                    boolean minorFall = cfg.ignoreMinorFallDamage && !hasAttacker && dmg <= 4.0f && dmgSrc != null
+                            && "fall".equals(dmgSrc.getMsgId());
+                    boolean expectedPearlHit = EnderPearlEscapeController.tryConsumeExpectedPearlDamage(dmg, hp, hasAttacker);
+                    if (!minorFall && !expectedPearlHit) {
+                        lastKnownHealth = hp;
+                        pauseDigWithNotice(mc, "§c[Sleek] Digger paused — damage taken!");
+                        return;
+                    }
+                } else {
+                    lastKnownHealth = hp;
+                    return;
+                }
+            }
+        } else {
+            damageReactDelayTicks = -1;
+            pendingDamageInitialHealth = -1f;
+        }
+        lastKnownHealth = hp;
 
         // Manual WASD / mouse takeover instant-pause guard
         if (cfg.pauseOnManualInput && mc.gui.screen() == null) {

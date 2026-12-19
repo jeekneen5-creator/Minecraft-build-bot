@@ -135,6 +135,21 @@ class LookTrajectoryMathTest {
     }
 
     @Test
+    void bowProgressStartsAndEndsAtZeroWithoutTanhStep() {
+        double pStart = LookTrajectoryMath.computeBowProgress(30.0, 30.0);
+        double pBeyond = LookTrajectoryMath.computeBowProgress(40.0, 30.0);
+        double pMid = LookTrajectoryMath.computeBowProgress(15.0, 30.0);
+        double pEnd = LookTrajectoryMath.computeBowProgress(0.0, 30.0);
+        assertEquals(0.0, pStart, 1e-9);
+        assertEquals(0.0, pBeyond, 1e-9);
+        assertEquals(0.5, pMid, 1e-9);
+        assertEquals(1.0, pEnd, 1e-9);
+        assertEquals(0.0, LookTrajectoryMath.computeBowEnvelope(false, pStart, 30.0, 0.0, 1.0), 1e-9);
+        assertEquals(1.0, LookTrajectoryMath.computeBowEnvelope(false, pMid, 15.0, 0.0, 1.0), 1e-9);
+        assertEquals(0.0, LookTrajectoryMath.computeBowEnvelope(false, pEnd, 0.0, 0.0, 1.0), 1e-9);
+    }
+
+    @Test
     void orthogonalNudgeRespectsWristBowBias() {
         double degPerCount = LookTrajectoryMath.mouseGcd(0.5);
         int posCountPositiveBias = 0;

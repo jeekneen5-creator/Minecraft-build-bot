@@ -48,17 +48,32 @@ public final class ClickArbiter {
         }
         if (clickedThisTick) {
             deferredLastAttempt = true;
-            SleekClient.debugLog("[ClickArbiter t={}] DENIED {} ({}) — slot claimed by {} ({})",
-                    currentTick, source, actionDesc, winnerSource, winnerAction);
+            if (source != null && winnerSource != null && source.priority < winnerSource.priority) {
+                SleekClient.LOGGER.warn("[ClickArbiter t={}] PRIORITY INVERSION: {} (p={}) deferred behind {} (p={}) ({} vs {})",
+                        currentTick, source, source.priority, winnerSource, winnerSource.priority, actionDesc, winnerAction);
+            } else {
+                SleekClient.debugLog("[ClickArbiter t={}] DENIED {} ({}) — slot claimed by {} ({})",
+                        currentTick, source, actionDesc, winnerSource, winnerAction);
+            }
             return false;
         }
         clickedThisTick = true;
         winnerSource = source;
         winnerAction = actionDesc;
         if (SleekConfig.get().vanillaParity.traceMode) {
-            SleekClient.LOGGER.info("[ClickArbiter t={}] GRANTED {} ({})", currentTick, source, actionDesc);
+            SleekClient.LOGGER.info("[ClickArbiter t={}] GRANTED {} (p={}) ({})",
+                    currentTick, source, source != null ? source.priority : -1, actionDesc);
         }
         return true;
+    }
+
+    public static boolean hasHigherPriorityThanWinner(Source source) {
+        if (!clickedThisTick || winnerSource == null || source == null) return true;
+        return source.priority < winnerSource.priority;
+    }
+
+    public static Source getWinnerSource() {
+        return winnerSource;
     }
 
     public static boolean wasDeferredLastAttempt() {

@@ -34,6 +34,7 @@ public final class GuiCursorMotion {
     private static double tremorPhase = 0.0;
     private static long lastRenderNanos = 0L;
     private static boolean loggedReflectionFallback = false;
+    private static boolean loggedWarpFallback = false;
 
     private static boolean active = false;
     private static boolean userTookOverScreen = false;
@@ -242,6 +243,10 @@ public final class GuiCursorMotion {
         double nextWinX = curGuiX * scaleX;
         double nextWinY = curGuiY * scaleY;
         if (!ManualInputGuard.setCursorPos(mc, handle, nextWinX, nextWinY)) {
+            if (!loggedWarpFallback) {
+                loggedWarpFallback = true;
+                SleekClient.LOGGER.warn("[GuiCursorMotion] Native cursor warp unavailable on this platform; container clicks will proceed without OS cursor gliding.");
+            }
             active = false;
             return;
         }
@@ -292,12 +297,12 @@ public final class GuiCursorMotion {
             } catch (Throwable t) {
                 if (!loggedReflectionFallback) {
                     loggedReflectionFallback = true;
-                    SleekClient.debugLog("[GuiCursorMotion] Reflection read for container origin failed ({}); using vanilla layout fallback.", t.getMessage());
+                    SleekClient.LOGGER.warn("[GuiCursorMotion] Reflection read for container origin failed ({}); using vanilla layout fallback.", t.getMessage());
                 }
             }
         } else if (!loggedReflectionFallback) {
             loggedReflectionFallback = true;
-            SleekClient.debugLog("[GuiCursorMotion] Could not resolve leftPos/topPos on AbstractContainerScreen; using vanilla layout fallback.");
+            SleekClient.LOGGER.warn("[GuiCursorMotion] Could not resolve leftPos/topPos on AbstractContainerScreen; using vanilla layout fallback.");
         }
         // Vanilla standard layout fallback (176px wide; 166px for player inventory, 114 + rows*18 for chest)
         int imgW = 176;

@@ -131,7 +131,7 @@ class RhythmMathTest {
         double posMean = posSum / n;
         double zeroMean = zeroSum / n;
         double negMean = negSum / n;
-        // Compare against zero-approach baseline because session noise center (IDX_FACE_NOISE_CENTER_B) sits near -0.060b
+        // Compare against zero-approach baseline because session noise center (IDX_FACE_NOISE_CENTER_B) varies per session
         assertTrue(posMean > zeroMean + 0.03,
                 "Positive approach delta should shift mean above baseline: pos=" + posMean + ", zero=" + zeroMean);
         assertTrue(negMean < zeroMean - 0.03,
@@ -273,5 +273,21 @@ class RhythmMathTest {
         assertTrue(Math.abs(rm.getHeadSpringOmegaScale() - prevOmega) > 1.0e-9
                         || Math.abs(rm.getWalkPitchBiasDeg() - prevWalkPitch) > 1.0e-9,
                 "resetSessionPersonality should redraw session anchors");
+    }
+
+    @Test
+    void faceNoiseCenterBalancesAcrossSessions() {
+        RhythmMath rm = new RhythmMath(new Random(2028L));
+        int pos = 0;
+        int neg = 0;
+        for (int i = 0; i < 200; i++) {
+            rm.resetSessionPersonality();
+            double v = rm.composeAnchor(RhythmMath.IDX_FACE_NOISE_CENTER_B);
+            if (v > 0.0) pos++;
+            else if (v < 0.0) neg++;
+            assertTrue(v >= -0.095 && v <= 0.095, "Face noise center out of symmetric bounds: " + v);
+        }
+        assertTrue(pos > 60 && neg > 60,
+                "Expected balanced positive/negative face noise centers across sessions, got pos=" + pos + ", neg=" + neg);
     }
 }

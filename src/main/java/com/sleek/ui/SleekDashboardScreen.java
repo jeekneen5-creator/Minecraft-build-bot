@@ -1205,6 +1205,12 @@ public class SleekDashboardScreen extends Screen {
                         () -> cfg.emergencyWaterClutch, v -> cfg.emergencyWaterClutch = v),
                 new ToggleRow("pearl_escape", "Ender Pearl Escape", "Throw an inventory Ender Pearl when trapped with no way out",
                         () -> cfg.enderPearlEscape, v -> cfg.enderPearlEscape = v),
+                new ToggleRow("enforce_reach", "Per-Face Reach Cap", "Measure closest clicked block face & live raycast hit",
+                        () -> cfg.vanillaParity.enforcePerFaceReach, v -> cfg.vanillaParity.enforcePerFaceReach = v),
+                new ToggleRow("strict_reach", "Strict Reach Cap", "Enforce strict max reach (off = use soft reach ceiling)",
+                        () -> cfg.vanillaParity.strictReachCap, v -> cfg.vanillaParity.strictReachCap = v),
+                new ToggleRow("throttle_scaffold", "Throttle Scaffold Cadence", "Pace tower, bridge & temp clicks to survival intervals",
+                        () -> cfg.vanillaParity.throttleScaffoldCadence, v -> cfg.vanillaParity.throttleScaffoldCadence = v),
                 new ToggleRow("hud", "Show Minimal Corner HUD", "Display Sleek status pill while playing",
                         () -> cfg.showHud, v -> cfg.showHud = v),
                 new ToggleRow("next_block", "Next Block Target Pill", "Show next target block underneath top HUD bar",
@@ -1217,11 +1223,22 @@ public class SleekDashboardScreen extends Screen {
                         () -> cfg.debugLogs, v -> cfg.debugLogs = v)
         );
 
-        SliderRow minHp = new SliderRow("min_hp", "Emergency Pause Health", "Auto-pause if health drops under",
-                2.0f, 9.5f, () -> cfg.minHealthHearts, v -> cfg.minHealthHearts = v,
-                v -> String.format(Locale.US, "%.1f Hearts", v));
+        List<SliderRow> sliders = List.of(
+                new SliderRow("min_hp", "Emergency Pause Health", "Auto-pause if health drops under",
+                        2.0f, 9.5f, () -> cfg.minHealthHearts, v -> cfg.minHealthHearts = v,
+                        v -> String.format(Locale.US, "%.1f Hearts", v)),
+                new SliderRow("max_place_reach", "Strict Place Reach", "Max placement reach when strict cap is enabled",
+                        2.5f, 4.5f, () -> (float) cfg.vanillaParity.maxPlaceReach, v -> cfg.vanillaParity.maxPlaceReach = v,
+                        v -> String.format(Locale.US, "%.2f b", v)),
+                new SliderRow("max_break_reach", "Strict Break Reach", "Max mining reach when strict cap is enabled",
+                        2.5f, 4.5f, () -> (float) cfg.vanillaParity.maxBreakReach, v -> cfg.vanillaParity.maxBreakReach = v,
+                        v -> String.format(Locale.US, "%.2f b", v)),
+                new SliderRow("soft_reach", "Soft Reach Ceiling", "Reach ceiling when strict cap is disabled",
+                        3.0f, 4.1f, () -> (float) cfg.vanillaParity.softReachCeiling, v -> cfg.vanillaParity.softReachCeiling = v,
+                        v -> String.format(Locale.US, "%.2f b", v))
+        );
 
-        int totalContentH = toggles.size() * 34 + 38 + 34;
+        int totalContentH = toggles.size() * 34 + sliders.size() * 38 + 34;
         int maxScroll = Math.max(0, totalContentH - h);
         safetyScrollTarget = Math.clamp(safetyScrollTarget, 0.0, maxScroll);
         safetyScroll = SleekTheme.approachDouble(safetyScroll, safetyScrollTarget, 15.0, dt);
@@ -1237,10 +1254,12 @@ public class SleekDashboardScreen extends Screen {
             }
             drawY += 34;
         }
-        if (drawY + 34 > clipTop && drawY < clipBottom) {
-            drawSliderCard(g, x, drawY + 2, cardW, minHp, mouseX, mouseY, dt, alpha, clipTop, clipBottom);
+        for (SliderRow slider : sliders) {
+            if (drawY + 34 > clipTop && drawY < clipBottom) {
+                drawSliderCard(g, x, drawY + 2, cardW, slider, mouseX, mouseY, dt, alpha, clipTop, clipBottom);
+            }
+            drawY += 38;
         }
-        drawY += 38;
         if (drawY + 28 > clipTop && drawY < clipBottom) {
             SleekTheme.drawGlassCard(g, x, drawY, cardW, 28, 0.12f, alpha, mouseX, mouseY, displayTabAccent);
             g.text(this.font, "First-Time Onboarding", x + 10, drawY + 5, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);

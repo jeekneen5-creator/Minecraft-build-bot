@@ -3573,6 +3573,10 @@ public final class HumanPlacer {
      * Drives vanilla {@code mc.options.keyUse} natively so {@code Minecraft.handleKeybinds()}
      * executes {@code startUseItem()} at exact vanilla tick order with native {@code pick(1.0F)},
      * {@code rightClickDelay}, {@code swing}, and {@code itemUsed} handling.
+     *
+     * Note: Because this runs during {@code START_CLIENT_TICK}, {@code InteractionResult.SUCCESS}
+     * indicates the key click was queued for vanilla tick handling rather than confirmed server-side;
+     * callers verify actual block state changes asynchronously.
      */
     public static InteractionResult performLegitUseItemOn(Minecraft mc, LocalPlayer player, BlockHitResult hit,
                                                           boolean fallbackUseItem, boolean skipInteractiveUseOn) {
@@ -3583,9 +3587,16 @@ public final class HumanPlacer {
                                                           boolean fallbackUseItem, boolean skipInteractiveUseOn,
                                                           ClickArbiter.Source source) {
         if (mc == null || mc.options == null || player == null) return InteractionResult.PASS;
-        if (hit != null && hit.getType() == HitResult.Type.BLOCK && mc.level != null
-                && !ReachCheck.isLiveHitWithinReach(player, mc.level, hit, false)) {
-            return InteractionResult.PASS;
+        if (hit != null && hit.getType() == HitResult.Type.BLOCK && mc.level != null) {
+            if (!ReachCheck.isLiveHitWithinReach(player, mc.level, hit, false)) {
+                return InteractionResult.PASS;
+            }
+            // Vanilla startUseItem() consumes mc.hitResult rather than the passed hit, so guard both
+            if (!fallbackUseItem && mc.hitResult instanceof BlockHitResult liveHit
+                    && liveHit.getType() == HitResult.Type.BLOCK
+                    && !ReachCheck.isLiveHitWithinReach(player, mc.level, liveHit, false)) {
+                return InteractionResult.PASS;
+            }
         }
         ItemStack handStack = player.getMainHandItem();
         if (skipInteractiveUseOn && mc.level != null && !player.isShiftKeyDown()
