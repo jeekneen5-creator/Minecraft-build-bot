@@ -1359,6 +1359,15 @@ public final class HumanPlacer {
                     postSneakHoldTicks = 0;
                     mc.options.keyShift.setDown(false);
                 }
+                if (!onScaffold && !activeAction.needsJump()) {
+                    boolean allowSneakBrake = activeAction.needsSneak()
+                            || !(activeAction.desiredState().getBlock() instanceof ChestBlock);
+                    if (!StationaryGate.isPlacementReady(player, false)) {
+                        HumanNavigator.applyIceBrakeIfSliding(mc, player, activeAction.needsSneak(), allowSneakBrake);
+                    } else {
+                        HumanNavigator.releaseIceBrakeKeys(mc);
+                    }
+                }
 
                 if (activeAction.needsJump() && !onScaffold) {
                     boolean readyToLaunch = (jumpAttempts == 0)
@@ -1505,8 +1514,14 @@ public final class HumanPlacer {
                     if (settleTicks >= neededSettle) {
                         if (!activeAction.needsJump() && !inWater
                                 && !StationaryGate.isPlacementReady(player, onScaffold)) {
+                            if (!onScaffold) {
+                                boolean allowSneakBrake = activeAction.needsSneak()
+                                        || !(activeAction.desiredState().getBlock() instanceof ChestBlock);
+                                HumanNavigator.applyIceBrakeIfSliding(mc, player, activeAction.needsSneak(), allowSneakBrake);
+                            }
                             return;
                         }
+                        HumanNavigator.releaseIceBrakeKeys(mc);
                         if (ProtocolTrace.isUnconfirmedSupport(activeAction.clickedBlockPos())) {
                             return;
                         }
@@ -1707,7 +1722,8 @@ public final class HumanPlacer {
                 if (onScaffold) mc.options.keyJump.setDown(false);
             }
 
-            if (aimTicks > 52) {
+            int maxAimTicks = HumanNavigator.isStandingOnSlipperyFloor(level, player) ? 80 : 52;
+            if (aimTicks > maxAimTicks) {
                 if (activeActionIsMistake) {
                     activeActionIsMistake = false;
                     clearActiveAim(mc);
@@ -2610,6 +2626,11 @@ public final class HumanPlacer {
                 if (!isBreakingActive) {
                     int neededSettle = inWater ? 1 : 2;
                     boolean stationaryReady = inWater || StationaryGate.isPlacementReady(player, false);
+                    if (!stationaryReady && !inWater) {
+                        HumanNavigator.applyIceBrakeIfSliding(mc, player, false, true);
+                    } else {
+                        HumanNavigator.releaseIceBrakeKeys(mc);
+                    }
                     if (stationaryReady && ++settleTicks >= neededSettle) {
                         if (performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(), true, ClickArbiter.Source.HUMAN_PLACER)) {
                             isBreakingActive = true;
@@ -4596,6 +4617,7 @@ public final class HumanPlacer {
         if (hadWaterAnchor) {
             HumanNavigator.releaseAllKeys(mc);
         } else if (mc != null && mc.options != null) {
+            HumanNavigator.releaseIceBrakeKeys(mc);
             mc.options.keyJump.setDown(false);
             if (postSneakHoldTicks <= 0) {
                 mc.options.keyShift.setDown(false);

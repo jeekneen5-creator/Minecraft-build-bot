@@ -2991,6 +2991,11 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 }
                 int neededSettle = inWater ? 1 : 2;
                 boolean stationaryReady = inWater || StationaryGate.isPlacementReady(player, holdShift);
+                if (!stationaryReady && !inWater) {
+                    HumanNavigator.applyIceBrakeIfSliding(mc, player, holdShift, true);
+                } else {
+                    HumanNavigator.releaseIceBrakeKeys(mc);
+                }
                 if (stationaryReady && ++settleTicks >= neededSettle) {
                     InteractionResult res = HumanPlacer.performLegitUseItemOn(
                             mc, player, bhr, false, false, ClickArbiter.Source.SCAFFOLD);
@@ -3263,6 +3268,11 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 stackNoHitTicks = 0;
                 int neededSettle = inWater ? 1 : 2;
                 boolean stationaryReady = inWater || StationaryGate.isPlacementReady(player, false);
+                if (!stationaryReady && !inWater) {
+                    HumanNavigator.applyIceBrakeIfSliding(mc, player, false, true);
+                } else {
+                    HumanNavigator.releaseIceBrakeKeys(mc);
+                }
                 if (stationaryReady && ++settleTicks >= neededSettle) {
                     InteractionResult res = HumanPlacer.performLegitUseItemOn(
                             mc, player, bhr, false, false, ClickArbiter.Source.SCAFFOLD);

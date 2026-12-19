@@ -645,6 +645,7 @@ public final class AutoDigController {
 
         if (aimTicks > 55 && !isBreakingActive) {
             HumanPlacer.releaseAttackKey(mc);
+            HumanNavigator.releaseIceBrakeKeys(mc);
             skippedUntilTick.put(pos, localTick + 70L);
             activeTarget = null;
             sweepCarryAttack = false;
@@ -660,6 +661,7 @@ public final class AutoDigController {
             // In 3x3 mode, re-verify the actual hit face won't hit bedrock, chests, blueprint blocks, lava, or unsafe floor
             if (cfg.dig3x3Mode && !is3x3PlaneSafe(level, player, pos, bhr.getDirection(), true)) {
                 HumanPlacer.releaseAttackKey(mc);
+                HumanNavigator.releaseIceBrakeKeys(mc);
                 skippedUntilTick.put(pos, localTick + 80L);
                 activeTarget = null;
                 isBreakingActive = false;
@@ -668,8 +670,13 @@ public final class AutoDigController {
             }
 
             if (!isBreakingActive) {
-                if ((HumanLookController.isFullySettled(2.6f) || aimTicks > 14)
-                        && (player.isInWater() || StationaryGate.isPlacementReady(player, false))) {
+                boolean stationaryReady = player.isInWater() || StationaryGate.isPlacementReady(player, false);
+                if (!stationaryReady && !player.isInWater()) {
+                    HumanNavigator.applyIceBrakeIfSliding(mc, player, false, true);
+                } else {
+                    HumanNavigator.releaseIceBrakeKeys(mc);
+                }
+                if ((HumanLookController.isFullySettled(2.6f) || aimTicks > 14) && stationaryReady) {
                     if (++settleTicks >= requiredSettleTicks) {
                         if (HumanPlacer.performLegitAttackBlock(mc, player, pos, bhr.getDirection(),
                                 true, ClickArbiter.Source.AUTO_DIG)) {
@@ -693,6 +700,7 @@ public final class AutoDigController {
             int maxMine = prog > 0f ? Math.clamp((int) Math.ceil(2.4f / prog) + 35, 65, 900) : 160;
             if (miningTicks > maxMine) {
                 HumanPlacer.releaseAttackKey(mc);
+                HumanNavigator.releaseIceBrakeKeys(mc);
                 skippedUntilTick.put(pos, localTick + 100L);
                 activeTarget = null;
                 isBreakingActive = false;

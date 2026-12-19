@@ -1695,6 +1695,9 @@ public final class SurvivalSupplyManager {
         }
 
         mc.options.keyShift.setDown(false);
+        if (!player.isInWater() && !StationaryGate.isPlacementReady(player, false)) {
+            HumanNavigator.applyIceBrakeIfSliding(mc, player, false, false);
+        }
 
         if (!aimStarted) {
             Vec3 aim = findVisibleChestPoint(level, player, targetChest, chestOpenAttemptIndex);
@@ -1728,6 +1731,9 @@ public final class SurvivalSupplyManager {
                     && ReachCheck.isLiveHitWithinReach(player, level, bhr, false)) {
                 int neededSettle = player.isInWater() ? 1 : 2;
                 boolean stationaryReady = player.isInWater() || StationaryGate.isPlacementReady(player, false);
+                if (!stationaryReady && !player.isInWater()) {
+                    HumanNavigator.applyIceBrakeIfSliding(mc, player, false, false);
+                }
                 if (stationaryReady && !player.isShiftKeyDown() && ++settleTicks >= neededSettle) {
                     HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false, ClickArbiter.Source.SURVIVAL_SUPPLY);
                     actionCooldown = 8;
@@ -2228,6 +2234,8 @@ public final class SurvivalSupplyManager {
             if (!player.onGround() && (player.isUnderWater() || player.getY() < standSpot.getY() + 0.12)) {
                 mc.options.keyJump.setDown(true);
             }
+        } else if (!StationaryGate.isPlacementReady(player, false)) {
+            HumanNavigator.applyIceBrakeIfSliding(mc, player, false, false);
         }
         if (targetWaterSource == null || !level.getFluidState(targetWaterSource).isSource() || phaseTicks > 65) {
             stop(mc);
@@ -2301,6 +2309,9 @@ public final class SurvivalSupplyManager {
                     level.getBlockState(targetWaterSource), level, fluidHit.getDirection(), scoopReach)) {
                 int neededSettle = player.isInWater() ? 1 : 2;
                 boolean stationaryReady = player.isInWater() || StationaryGate.isPlacementReady(player, false);
+                if (!stationaryReady && !player.isInWater()) {
+                    HumanNavigator.applyIceBrakeIfSliding(mc, player, false, false);
+                }
                 if (stationaryReady && ++settleTicks >= neededSettle) {
                     BlockHitResult solidHit = (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) ? bhr : null;
                     HumanPlacer.performLegitUseItemOn(mc, player, solidHit, true, true, ClickArbiter.Source.SURVIVAL_SUPPLY);

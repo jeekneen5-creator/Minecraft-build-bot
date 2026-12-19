@@ -108,6 +108,12 @@ public final class HumanNavigator {
     private static double arrivalStopRadius = 0.42;
     private static double sprintStopDist = 4.2;
     private static int slipFinalSettleTicks = 0;
+    private static boolean iceBrakeKeysHeld = false;
+    private static boolean iceBrakeShiftHeld = false;
+    private static double lastIceBrakeVelX = 0.0;
+    private static double lastIceBrakeVelZ = 0.0;
+    private static double lastIceBrakeSpeed = -1.0;
+    private static int iceBrakeSuppressTicks = 0;
     private static float smoothSlopePitchBias = 0.0f;
     private static int waterNudgeTicks = 0;
     private static int waterNudgeRestTicks = 0;
@@ -297,6 +303,12 @@ public final class HumanNavigator {
         prevPressD = false;
         waterNudgeTicks = 0;
         waterNudgeRestTicks = 0;
+        iceBrakeKeysHeld = false;
+        iceBrakeShiftHeld = false;
+        lastIceBrakeVelX = 0.0;
+        lastIceBrakeVelZ = 0.0;
+        lastIceBrakeSpeed = -1.0;
+        iceBrakeSuppressTicks = 0;
         if (mc == null || mc.options == null) return;
         mc.options.keyUp.setDown(false);
         mc.options.keyDown.setDown(false);
@@ -398,10 +410,20 @@ public final class HumanNavigator {
         boolean dryGoalWhileWet = !isWaterFluid(level, finalGoal) && !floorWaterlogged && player.isInWater();
         boolean inWater = player.isInWater();
         boolean onSlipperyFloor = !inWater && isStandingOnSlipperyFloor(level, player);
+        double curHorizSpeed = Math.hypot(player.getDeltaMovement().x, player.getDeltaMovement().z);
         double effectiveGoalRadius = isWaterFluid(level, finalGoal)
                 ? Math.max(0.50, arrivalStopRadius + 0.14)
                 : (onSlipperyFloor ? Math.max(arrivalStopRadius, 0.36) : arrivalStopRadius);
         if (!dryGoalWhileWet && finalHoriz < effectiveGoalRadius && finalDy < 0.85) {
+            if (onSlipperyFloor && player.onGround() && curHorizSpeed > 0.010 && slipFinalSettleTicks < 36) {
+                slipFinalSettleTicks++;
+                ticksWithoutProgress = 0;
+                ticksOnWaypoint = 0;
+                boolean nearLedgeAtGoal = isNearLedgeOrLava(level, getPlayerFeetPos(player))
+                        || isNearLedgeOrLava(level, finalGoal);
+                applyIceBrakeIfSliding(mc, player, nearLedgeAtGoal, true);
+                return false;
+            }
             lastWalkFailed = false;
             stop(mc);
             return true;
@@ -412,10 +434,13 @@ public final class HumanNavigator {
             return true;
         }
 
-        // Anti-oscillation settle guard on ice/packed ice/blue ice: if we've been sliding back and forth
-        // right over the final goal tile within comfortable reach, accept arrival cleanly.
-        if (onSlipperyFloor && pathIndex >= Math.max(0, path.size() - 1) && finalHoriz < 0.72 && finalDy < 0.85) {
-            if (++slipFinalSettleTicks >= 16) {
+        // Anti-oscillation settle guard on ice/packed ice/blue ice/frosted ice: actively bleed off velocity
+        // and accept arrival cleanly once nearly stopped within comfortable reach (or after safety cap).
+        if (onSlipperyFloor && pathIndex >= Math.max(0, path.size() - 1) && finalHoriz < 0.80 && finalDy < 0.85) {
+            slipFinalSettleTicks++;
+            if ((curHorizSpeed <= 0.016 && finalHoriz < 0.62 && slipFinalSettleTicks >= 6)
+                    || (curHorizSpeed <= 0.020 && finalHoriz < 0.72 && slipFinalSettleTicks >= 18)
+                    || slipFinalSettleTicks >= 34) {
                 lastWalkFailed = false;
                 stop(mc);
                 return true;
@@ -424,7 +449,7 @@ public final class HumanNavigator {
             slipFinalSettleTicks = 0;
         }
 
-        if (totalWalkTicks > maxWalkTicks) {
+        if (totalWalkTicks > maxWalkTicks && !(onSlipperyFloor && slipFinalSettleTicks > 0 && finalHoriz < 0.85)) {
             abortWalk(mc);
             return true;
         }
@@ -515,6 +540,16 @@ public final class HumanNavigator {
                 abortWalk(mc);
                 return true;
             }
+            if (onSlipperyFloor && !dryGoalWhileWet && player.onGround()
+                    && finalHoriz < 1.25 && finalDy < 0.85 && curHorizSpeed > 0.010 && slipFinalSettleTicks < 36) {
+                slipFinalSettleTicks++;
+                ticksWithoutProgress = 0;
+                ticksOnWaypoint = 0;
+                boolean nearLedgeAtGoal = isNearLedgeOrLava(level, getPlayerFeetPos(player))
+                        || isNearLedgeOrLava(level, finalGoal);
+                applyIceBrakeIfSliding(mc, player, nearLedgeAtGoal, true);
+                return false;
+            }
             lastWalkFailed = false;
             stop(mc);
             return true;
@@ -587,7 +622,18 @@ public final class HumanNavigator {
                 double sx = (nxt.getX() + 0.5 + nxtOx) - targetX;
                 double sz = (nxt.getZ() + 0.5 + nxtOz) - targetZ;
                 double segLen = Math.hypot(sx, sz);
-                if (segLen > 0.25) {
+                boolean bendOk = true;
+                if (onSlipperyFloor && pathIndex > 0 && segLen > 0.25) {
+                    BlockPos prv = path.get(pathIndex - 1);
+                    double pvx = targetX - (prv.getX() + 0.5);
+                    double pvz = targetZ - (prv.getZ() + 0.5);
+                    if (Math.hypot(pvx, pvz) > 0.25) {
+                        float prevAng = (float) Math.toDegrees(Math.atan2(pvz, pvx));
+                        float nextAng = (float) Math.toDegrees(Math.atan2(sz, sx));
+                        bendOk = Math.abs(Mth.wrapDegrees(nextAng - prevAng)) < 40.0f;
+                    }
+                }
+                if (bendOk && segLen > 0.25) {
                     double ux = sx / segLen;
                     double uz = sz / segLen;
                     double px = player.getX() - targetX;
@@ -602,6 +648,8 @@ public final class HumanNavigator {
 
             if (wpClosedDoor) {
                 break; // Do not skip past a closed door/gate until opened
+            } else if (!hasNext && onSlipperyFloor && player.onGround() && curHorizSpeed > 0.010 && slipFinalSettleTicks < 36) {
+                break; // Keep the final waypoint active while counter-braking on ice
             } else if (wpDryExit) {
                 if (dHoriz < Math.min(0.48, advRadius + 0.12) && player.getY() >= wpSurfaceY - 0.15) {
                     pathIndex++;
@@ -633,6 +681,16 @@ public final class HumanNavigator {
                 markGoalFailed(getPlayerFeetPos(player), finalGoal);
                 abortWalk(mc);
                 return true;
+            }
+            if (onSlipperyFloor && !dryGoalWhileWet && player.onGround()
+                    && finalHoriz < 1.25 && finalDy < 0.85 && curHorizSpeed > 0.010 && slipFinalSettleTicks < 36) {
+                slipFinalSettleTicks++;
+                ticksWithoutProgress = 0;
+                ticksOnWaypoint = 0;
+                boolean nearLedgeAtGoal = isNearLedgeOrLava(level, getPlayerFeetPos(player))
+                        || isNearLedgeOrLava(level, finalGoal);
+                applyIceBrakeIfSliding(mc, player, nearLedgeAtGoal, true);
+                return false;
             }
             lastWalkFailed = false;
             stop(mc);
@@ -667,9 +725,10 @@ public final class HumanNavigator {
             doorAimTicks = 0;
         }
 
-        int noProgressLimit = inWater ? 42 : 24;
-        int waypointLimit = Math.max(inWater ? 64 : 38, (int) Math.ceil(currentWpStartDist * 14.0) + 26);
-        int netLimit = inWater ? 82 : 50;
+        int noProgressLimit = inWater ? 42 : (onSlipperyFloor ? 48 : 24);
+        int waypointLimit = Math.max(inWater ? 64 : (onSlipperyFloor ? 68 : 38),
+                (int) Math.ceil(currentWpStartDist * (onSlipperyFloor ? 18.0 : 14.0)) + (onSlipperyFloor ? 42 : 26));
+        int netLimit = inWater ? 82 : (onSlipperyFloor ? 78 : 50);
         if (ticksWithoutProgress >= noProgressLimit
                 || ticksOnWaypoint >= waypointLimit
                 || ticksWithoutNetProgress >= netLimit) {
@@ -860,6 +919,40 @@ public final class HumanNavigator {
         float relAngle = 0.0f;
         double moveDist = Math.hypot(moveDx, moveDz);
         boolean iceBrakeShift = onSlipperyFloor && nextWpOrNull == null && horizToWp < 1.35;
+        if (onSlipperyFloor && player.onGround() && !inWater && !climbingNow) {
+            double vx = player.getDeltaMovement().x;
+            double vz = player.getDeltaMovement().z;
+            double horizSpeed = Math.hypot(vx, vz);
+            if (nextWpOrNull == null) {
+                double dotToward = vx * rawMoveDx + vz * rawMoveDz;
+                boolean onBlueIce = isOnBlueIceFloor(level, player);
+                double iceStopDist = horizSpeed * (onBlueIce ? 3.5 : 2.9) + 0.06;
+                boolean overshooting = dotToward < 0.0 && horizSpeed > 0.014 && horizToWp < 2.2;
+                // Only engage forward approach braking strictly above sneak-creep speed (0.042) with no
+                // oversized floor radius so we never stutter brake/push/brake between 0.36 and 0.45 blocks.
+                boolean approachingStop = dotToward > 0.0 && horizSpeed > 0.042 && horizToWp <= iceStopDist;
+                boolean settlingNearGoal = finalHoriz < effectiveGoalRadius && horizSpeed > 0.008;
+                if (overshooting || approachingStop || settlingNearGoal) {
+                    if (applyIceBrakeIfSliding(mc, player, nearLedgeOrLavaNow, true)) {
+                        if (settlingNearGoal) ticksWithoutProgress = 0;
+                        return false;
+                    }
+                    iceBrakeShift = true;
+                }
+            } else if (horizToWp < 1.85 && horizSpeed > 0.10) {
+                double toNextX = (nextWpOrNull.getX() + 0.5) - curTargetX;
+                double toNextZ = (nextWpOrNull.getZ() + 0.5) - curTargetZ;
+                if (Math.hypot(toNextX, toNextZ) > 0.25) {
+                    float velAng = (float) Math.toDegrees(Math.atan2(vz, vx));
+                    float nextAng = (float) Math.toDegrees(Math.atan2(toNextZ, toNextX));
+                    if (Math.abs(Mth.wrapDegrees(nextAng - velAng)) > 48.0f) {
+                        if (applyIceBrakeIfSliding(mc, player, nearLedgeOrLavaNow, false)) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
         if (moveDist > stopDeadzone || horizToWp > stopDeadzone) {
             float moveYaw = (float) (Math.toDegrees(Math.atan2(moveDz, moveDx)) - 90.0);
             relAngle = Mth.wrapDegrees(moveYaw - player.getYRot());
@@ -878,7 +971,8 @@ public final class HumanNavigator {
                 pressS = false;
                 pressA = false;
                 pressD = false;
-            } else if (!nearLedgeOrLavaNow && horizToWp <= 1.30 && Math.abs(relAngle) > 132.0f) {
+            } else if (!nearLedgeOrLavaNow && !(onSlipperyFloor && nextWpOrNull == null)
+                    && horizToWp <= 1.30 && Math.abs(relAngle) > 132.0f) {
                 pressS = true;
             } else {
                 // Continuous corner flow: blend W + A/D strafe instead of halting dead on safe turns
@@ -890,33 +984,21 @@ public final class HumanNavigator {
                 pressD = allowStrafe && (prevPressD
                         ? (relAngle > 18.0f && relAngle < 135.0f)
                         : (relAngle > 32.0f && relAngle < 132.0f));
+                if (onSlipperyFloor && nextWpOrNull == null && Math.abs(relAngle) > 132.0f) {
+                    // On final ice creep, allow gentle S backing (shift-damped) instead of stalling at 0
+                    pressS = true;
+                    pressW = false;
+                    pressA = false;
+                    pressD = false;
+                    iceBrakeShift = true;
+                }
                 // Clean natural stop-coasting on final approach of a dry walk so we don't overshoot & backstep
-                if (nextWpOrNull == null && player.onGround()) {
+                if (!onSlipperyFloor && nextWpOrNull == null && player.onGround()) {
                     double vx = player.getDeltaMovement().x;
                     double vz = player.getDeltaMovement().z;
                     double horizSpeed = Math.hypot(vx, vz);
                     double dotToward = vx * rawMoveDx + vz * rawMoveDz;
-                    if (onSlipperyFloor) {
-                        // On ice, velocity decays slowly (~0.89x/tick): sneak-damp inside 1.35b and coast early
-                        // before sliding past the goal tile instead of accelerating into a pendulum loop.
-                        if (horizToWp < 1.35) {
-                            iceBrakeShift = true;
-                        }
-                        if (dotToward > 0.0 && horizToWp <= Math.max(0.55, horizSpeed * 6.5)) {
-                            pressW = false;
-                            pressS = false;
-                            pressA = false;
-                            pressD = false;
-                            iceBrakeShift = true;
-                        } else if (dotToward < 0.0 && horizSpeed > 0.11 && horizToWp < 1.45) {
-                            // Already sliding past the goal — hold sneak and let ice bleed off speed first
-                            pressW = false;
-                            pressS = false;
-                            pressA = false;
-                            pressD = false;
-                            iceBrakeShift = true;
-                        }
-                    } else if (horizToWp < 0.58 && horizSpeed > 0.14 && dotToward > 0.0) {
+                    if (horizToWp < 0.58 && horizSpeed > 0.14 && dotToward > 0.0) {
                         pressW = false;
                         pressS = false;
                         pressA = false;
@@ -944,15 +1026,26 @@ public final class HumanNavigator {
         boolean approachingDrop = (wpSurfaceY < player.getY() - 0.45)
                 || (nextWpOrNull != null && getSurfaceY(level, nextWpOrNull) < wpSurfaceY - 0.45);
         boolean sharpTurnAhead = false;
-        if (nextWpOrNull != null && horizToWp < 2.6) {
+        double turnLookDist = onSlipperyFloor ? 4.5 : 2.6;
+        if (nextWpOrNull != null && horizToWp < turnLookDist) {
             float a1 = (float) Math.toDegrees(Math.atan2(rawMoveDz, rawMoveDx));
             float a2 = (float) Math.toDegrees(Math.atan2(
                     (nextWpOrNull.getZ() + 0.5) - curTargetZ,
                     (nextWpOrNull.getX() + 0.5) - curTargetX));
             sharpTurnAhead = Math.abs(Mth.wrapDegrees(a2 - a1)) > 35.0f;
+            if (!sharpTurnAhead && onSlipperyFloor && pathIndex + 2 < path.size()) {
+                BlockPos afterNext = path.get(pathIndex + 2);
+                double dAfter = Math.hypot((afterNext.getX() + 0.5) - player.getX(), (afterNext.getZ() + 0.5) - player.getZ());
+                if (dAfter < turnLookDist + 1.0) {
+                    float a3 = (float) Math.toDegrees(Math.atan2(
+                            (afterNext.getZ() + 0.5) - (nextWpOrNull.getZ() + 0.5),
+                            (afterNext.getX() + 0.5) - (nextWpOrNull.getX() + 0.5)));
+                    sharpTurnAhead = Math.abs(Mth.wrapDegrees(a3 - a2)) > 35.0f;
+                }
+            }
         }
         boolean sprintReady = SESSION_TOGGLE_SPRINT || forwardWalkTicks >= sprintDelayThreshold || player.isSprinting();
-        double effSprintStopDist = onSlipperyFloor ? Math.max(sprintStopDist, 5.5) : sprintStopDist;
+        double effSprintStopDist = onSlipperyFloor ? Math.max(sprintStopDist, 6.5) : sprintStopDist;
         boolean safeToSprint = !inWater && !climbingNow
                 && !nearLedgeOrLavaNow
                 && !approachingDrop
@@ -1004,7 +1097,7 @@ public final class HumanNavigator {
             double stepJumpRange = nearLavaNow ? 0.88 : (nearLedgeOrLavaNow ? 0.96 : (player.isSprinting() ? 1.30 : 1.18));
             boolean hasJumpHeadroom = isTraversableBlock(level, getPlayerFeetPos(player).above(2));
             boolean lipRecoveryHop = hasJumpHeadroom && ((player.horizontalCollision && ticksWithoutProgress >= 4)
-                    || (!nearLedgeOrLavaNow && ticksWithoutProgress >= 10 && ticksWithoutProgress % 8 == 2));
+                    || (!nearLedgeOrLavaNow && !iceBrakeShift && !onSlipperyFloor && ticksWithoutProgress >= 10 && ticksWithoutProgress % 8 == 2));
             boolean gapTakeoff = isGapJump && Math.abs(relAngle) < 22.0f
                     && ((horizToWp <= 1.72 && horizToWp >= 0.85)
                     || (horizToWp <= 2.78 && horizToWp >= 1.82));
@@ -1326,6 +1419,9 @@ public final class HumanNavigator {
                     interactingDoorAim = null;
                     doorAimTicks = 0;
                     return true;
+                }
+                if (!player.isInWater()) {
+                    applyIceBrakeIfSliding(mc, player, false, false);
                 }
                 return true;
             }
@@ -2667,21 +2763,192 @@ private static double wallHugPenalty(ClientLevel level, BlockPos feet) {
         return !belowShape.isEmpty() && belowShape != Shapes.block() && belowShape.max(Direction.Axis.Y) > 1.05;
     }
 
-    public static boolean isSlipperyBlock(BlockState state) {
-        if (state == null) return false;
-        return state.getBlock() instanceof IceBlock
+    public static double getIceFriction(BlockState state) {
+        if (state == null) return 0.0;
+        if (state.is(Blocks.BLUE_ICE)) return 0.989;
+        if (state.is(Blocks.PACKED_ICE)
                 || state.is(Blocks.ICE)
-                || state.is(Blocks.PACKED_ICE)
-                || state.is(Blocks.BLUE_ICE)
-                || state.is(Blocks.FROSTED_ICE);
+                || state.is(Blocks.FROSTED_ICE)
+                || state.getBlock() instanceof IceBlock) {
+            return 0.98;
+        }
+        return 0.0;
+    }
+
+    public static boolean isSlipperyBlock(BlockState state) {
+        return getIceFriction(state) > 0.0;
     }
 
     public static boolean isStandingOnSlipperyFloor(ClientLevel level, LocalPlayer player) {
         if (level == null || player == null) return false;
+        // Match vanilla Entity.getBlockPosBelowThatAffectsMyMovement() (y - 0.500001) so carpets, rails,
+        // snow layers, pressure plates, and bottom slabs sitting over ice/packed ice/blue ice are detected.
+        BlockPos affecting = BlockPos.containing(player.getX(), player.getY() - 0.500001, player.getZ());
+        if (level.isLoaded(affecting) && isSlipperyBlock(level.getBlockState(affecting))) return true;
         BlockPos under = BlockPos.containing(player.getX(), player.getY() - 0.15, player.getZ());
         if (level.isLoaded(under) && isSlipperyBlock(level.getBlockState(under))) return true;
-        BlockPos feetBelow = getPlayerFeetPos(player).below();
-        return level.isLoaded(feetBelow) && isSlipperyBlock(level.getBlockState(feetBelow));
+        return false;
+    }
+
+    public static boolean isOnBlueIceFloor(ClientLevel level, LocalPlayer player) {
+        if (level == null || player == null) return false;
+        BlockPos affecting = BlockPos.containing(player.getX(), player.getY() - 0.500001, player.getZ());
+        if (level.isLoaded(affecting) && level.getBlockState(affecting).is(Blocks.BLUE_ICE)) return true;
+        BlockPos under = BlockPos.containing(player.getX(), player.getY() - 0.15, player.getZ());
+        return level.isLoaded(under) && level.getBlockState(under).is(Blocks.BLUE_ICE);
+    }
+
+    public static void releaseIceBrakeKeys(Minecraft mc) {
+        lastIceBrakeSpeed = -1.0;
+        if (!iceBrakeKeysHeld && !iceBrakeShiftHeld) return;
+        boolean clearShift = iceBrakeShiftHeld;
+        iceBrakeKeysHeld = false;
+        iceBrakeShiftHeld = false;
+        prevPressW = false;
+        prevPressS = false;
+        prevPressA = false;
+        prevPressD = false;
+        if (mc == null || mc.options == null) return;
+        mc.options.keyUp.setDown(false);
+        mc.options.keyDown.setDown(false);
+        mc.options.keyLeft.setDown(false);
+        mc.options.keyRight.setDown(false);
+        mc.options.keySprint.setDown(false);
+        if (clearShift) mc.options.keyShift.setDown(false);
+    }
+
+    /**
+     * Sneak-aware vanilla counter-braking for all ice types (ice, packed ice, blue ice, frosted ice).
+     * Matches live sneak state (player.isShiftKeyDown()) and detects direction reversals (e.g., from
+     * Swift Sneak, Speed potions, or knockback) so it never oscillates in place before placing blocks.
+     *
+     * @return true if actively holding brake/sneak keys this tick to cancel horizontal sliding
+     */
+    public static boolean applyIceBrakeIfSliding(Minecraft mc, LocalPlayer player, boolean nearLedge, boolean allowSneak) {
+        if (mc == null || mc.options == null || mc.level == null || player == null) {
+            iceBrakeSuppressTicks = 0;
+            releaseIceBrakeKeys(mc);
+            return false;
+        }
+        if (!player.onGround() || player.isInWater() || !isStandingOnSlipperyFloor(mc.level, player)) {
+            iceBrakeSuppressTicks = 0;
+            releaseIceBrakeKeys(mc);
+            return false;
+        }
+
+        Vec3 vel = player.getDeltaMovement();
+        double horizSpeed = Math.hypot(vel.x, vel.z);
+        if (horizSpeed <= 0.005) {
+            iceBrakeSuppressTicks = 0;
+            releaseIceBrakeKeys(mc);
+            return false;
+        }
+
+        // If the previous counter-brake tick flipped velocity direction or failed to reduce speed
+        // (e.g. Swift Sneak III, Speed effect, water push, or lag), coast passively to zero instead.
+        if (lastIceBrakeSpeed >= 0.0) {
+            double sameDirDot = vel.x * lastIceBrakeVelX + vel.z * lastIceBrakeVelZ;
+            if (sameDirDot <= 0.0 || horizSpeed >= lastIceBrakeSpeed * 0.98) {
+                iceBrakeSuppressTicks = 12;
+                releaseIceBrakeKeys(mc);
+            }
+        }
+        if (iceBrakeSuppressTicks > 0) {
+            iceBrakeSuppressTicks--;
+            lastIceBrakeSpeed = -1.0;
+            if (nearLedge) {
+                iceBrakeKeysHeld = true;
+                iceBrakeShiftHeld = false;
+                prevPressW = false;
+                prevPressS = false;
+                prevPressA = false;
+                prevPressD = false;
+                mc.options.keyUp.setDown(false);
+                mc.options.keyDown.setDown(false);
+                mc.options.keyLeft.setDown(false);
+                mc.options.keyRight.setDown(false);
+                mc.options.keyJump.setDown(false);
+                mc.options.keySprint.setDown(false);
+                mc.options.keyShift.setDown(true);
+                return true;
+            }
+            releaseIceBrakeKeys(mc);
+            return false;
+        }
+
+        boolean currentlySneaking = player.isShiftKeyDown();
+        boolean wantSneak = nearLedge || (allowSneak && horizSpeed <= 0.042);
+
+        // If transitioning into sneak for gentle precision braking, spend 1 tick entering crouch with
+        // no WASD so Minecraft doesn't apply standing-strength thrust to a tiny velocity.
+        if (wantSneak && !currentlySneaking && horizSpeed <= 0.036) {
+            lastIceBrakeSpeed = -1.0;
+            prevPressW = false;
+            prevPressS = false;
+            prevPressA = false;
+            prevPressD = false;
+            iceBrakeKeysHeld = true;
+            iceBrakeShiftHeld = !nearLedge;
+            mc.options.keyUp.setDown(false);
+            mc.options.keyDown.setDown(false);
+            mc.options.keyLeft.setDown(false);
+            mc.options.keyRight.setDown(false);
+            mc.options.keyJump.setDown(false);
+            mc.options.keySprint.setDown(false);
+            mc.options.keyShift.setDown(true);
+            return true;
+        }
+
+        // Below safe single-tick thrust threshold, release WASD and let natural ice friction snap to 0.
+        double minThrustSpeed = currentlySneaking ? 0.006 : 0.036;
+        if (horizSpeed <= minThrustSpeed) {
+            lastIceBrakeSpeed = -1.0;
+            if (wantSneak && currentlySneaking) {
+                prevPressW = false;
+                prevPressS = false;
+                prevPressA = false;
+                prevPressD = false;
+                iceBrakeKeysHeld = true;
+                iceBrakeShiftHeld = !nearLedge;
+                mc.options.keyUp.setDown(false);
+                mc.options.keyDown.setDown(false);
+                mc.options.keyLeft.setDown(false);
+                mc.options.keyRight.setDown(false);
+                mc.options.keyJump.setDown(false);
+                mc.options.keySprint.setDown(false);
+                mc.options.keyShift.setDown(true);
+                return nearLedge;
+            }
+            releaseIceBrakeKeys(mc);
+            return false;
+        }
+
+        float brakeYaw = (float) (Math.toDegrees(Math.atan2(-vel.z, -vel.x)) - 90.0);
+        double relRad = Math.toRadians(Mth.wrapDegrees(brakeYaw - player.getYRot()));
+        double fwd = Math.cos(relRad);
+        double strafe = -Math.sin(relRad);
+        boolean bW = fwd > 0.35;
+        boolean bS = fwd < -0.35;
+        boolean bA = strafe > 0.35;
+        boolean bD = strafe < -0.35;
+
+        prevPressW = bW;
+        prevPressS = bS;
+        prevPressA = bA;
+        prevPressD = bD;
+        lastIceBrakeVelX = vel.x;
+        lastIceBrakeVelZ = vel.z;
+        lastIceBrakeSpeed = horizSpeed;
+        iceBrakeKeysHeld = true;
+        iceBrakeShiftHeld = wantSneak && !nearLedge;
+        mc.options.keyUp.setDown(bW);
+        mc.options.keyDown.setDown(bS);
+        mc.options.keyLeft.setDown(bA);
+        mc.options.keyRight.setDown(bD);
+        mc.options.keyJump.setDown(false);
+        mc.options.keySprint.setDown(false);
+        mc.options.keyShift.setDown(wantSneak);
+        return true;
     }
 
     public static boolean isPassableBlock(ClientLevel level, BlockPos pos) {
