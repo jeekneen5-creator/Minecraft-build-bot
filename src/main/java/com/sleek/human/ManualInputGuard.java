@@ -1,6 +1,7 @@
 package com.sleek.human;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import com.sleek.SleekClient;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -12,6 +13,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
 import java.nio.IntBuffer;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Unified physical hardware input takeover guard and platform window/mouse bridge
@@ -52,6 +55,8 @@ public final class ManualInputGuard {
     private static volatile boolean windowHandleResolved = false;
     private static volatile Method cachedWindowHandleMethod = null;
 
+    private static final Set<String> LOGGED_REFLECTION_MISSES = ConcurrentHashMap.newKeySet();
+
     private static final ThreadLocal<FloatBuffer> TL_X = ThreadLocal.withInitial(
             () -> ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asFloatBuffer());
     private static final ThreadLocal<FloatBuffer> TL_Y = ThreadLocal.withInitial(
@@ -62,6 +67,12 @@ public final class ManualInputGuard {
             () -> ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asIntBuffer());
 
     private ManualInputGuard() {}
+
+    private static void logReflectionMissOnce(String key, String message, Object... args) {
+        if (LOGGED_REFLECTION_MISSES.add(key)) {
+            SleekClient.LOGGER.warn("[ManualInputGuard] " + message, args);
+        }
+    }
 
     public static void reset() {
         expectedLookValid = false;
@@ -201,14 +212,18 @@ public final class ManualInputGuard {
                     default -> (mcButtonCode >= 3 && mcButtonCode < 31) ? (1 << mcButtonCode) : 0;
                 };
                 if (mask != 0) return (buttons & mask) != 0;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("sdl-mouse-state", "Failed invoking SDL_GetMouseState: {}", t.getMessage());
+            }
         }
         if (glfwGetMouseButton != null) {
             long handle = resolveWindowHandle(mc);
             if (handle != 0L) {
                 try {
                     return (Integer) glfwGetMouseButton.invoke(null, handle, mcButtonCode) == GLFW_PRESS;
-                } catch (Throwable ignored) {}
+                } catch (Throwable t) {
+                    logReflectionMissOnce("glfw-mouse-btn", "Failed invoking glfwGetMouseButton: {}", t.getMessage());
+                }
             }
         }
         Object mouseHandler = getMouseHandler(mc);
@@ -224,7 +239,11 @@ public final class ManualInputGuard {
                     Method m = mouseHandler.getClass().getMethod(methodName);
                     Object r = m.invoke(mouseHandler);
                     return r instanceof Boolean b && b;
-                } catch (Throwable ignored) {}
+                } catch (NoSuchMethodException ignored) {
+                    logReflectionMissOnce("mh-miss:" + methodName, "Missing MouseHandler method {}()", methodName);
+                } catch (Throwable t) {
+                    logReflectionMissOnce("mh-err:" + methodName, "Failed invoking MouseHandler.{}(): {}", methodName, t.getMessage());
+                }
             }
         }
         return false;
@@ -234,7 +253,8 @@ public final class ManualInputGuard {
         if (mc == null) return null;
         try {
             return mc.getClass().getField("mouseHandler").get(mc);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            logReflectionMissOnce("mc-mouseHandler", "Failed reading Minecraft.mouseHandler: {}", t.getMessage());
             return null;
         }
     }
@@ -269,19 +289,25 @@ public final class ManualInputGuard {
                         if (h != 0L) return h;
                     }
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("win-handle", "Failed resolving window handle via Minecraft.getWindow(): {}", t.getMessage());
+            }
         }
         if (sdlGetKeyboardFocus != null) {
             try {
                 long focus = (Long) sdlGetKeyboardFocus.invoke(null);
                 if (focus != 0L) return focus;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("sdl-kbd-focus", "Failed invoking SDL_GetKeyboardFocus: {}", t.getMessage());
+            }
         }
         if (glfwGetCurrentContext != null) {
             try {
                 long ctx = (Long) glfwGetCurrentContext.invoke(null);
                 if (ctx != 0L) return ctx;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("glfw-ctx", "Failed invoking glfwGetCurrentContext: {}", t.getMessage());
+            }
         }
         return 0L;
     }
@@ -292,19 +318,25 @@ public final class ManualInputGuard {
             try {
                 long flags = ((Number) sdlGetWindowFlags.invoke(null, handle)).longValue();
                 return (flags & SDL_WINDOW_INPUT_FOCUS) != 0L;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("sdl-win-flags", "Failed invoking SDL_GetWindowFlags: {}", t.getMessage());
+            }
         }
         if (handle != 0L && glfwGetWindowAttrib != null) {
             try {
                 return (Integer) glfwGetWindowAttrib.invoke(null, handle, GLFW_FOCUSED) == GLFW_TRUE;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("glfw-win-attrib", "Failed invoking glfwGetWindowAttrib: {}", t.getMessage());
+            }
         }
         if (mc != null) {
             try {
                 Method m = mc.getClass().getMethod("isWindowActive");
                 Object r = m.invoke(mc);
                 if (r instanceof Boolean b) return b;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("mc-win-active", "Failed invoking Minecraft.isWindowActive(): {}", t.getMessage());
+            }
         }
         return false;
     }
@@ -319,7 +351,9 @@ public final class ManualInputGuard {
                 yb.clear();
                 sdlGetMouseStateBuf.invoke(null, xb, yb);
                 return new double[]{xb.get(0), yb.get(0)};
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("sdl-cursor-pos", "Failed reading cursor via SDL_GetMouseState: {}", t.getMessage());
+            }
         }
         if (handle != 0L && glfwGetCursorPos != null) {
             try {
@@ -327,7 +361,9 @@ public final class ManualInputGuard {
                 double[] ys = new double[1];
                 glfwGetCursorPos.invoke(null, handle, xs, ys);
                 return new double[]{xs[0], ys[0]};
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("glfw-cursor-pos", "Failed reading cursor via glfwGetCursorPos: {}", t.getMessage());
+            }
         }
         Object mouseHandler = getMouseHandler(mc);
         if (mouseHandler != null) {
@@ -335,7 +371,9 @@ public final class ManualInputGuard {
                 double x = ((Number) mouseHandler.getClass().getMethod("xpos").invoke(mouseHandler)).doubleValue();
                 double y = ((Number) mouseHandler.getClass().getMethod("ypos").invoke(mouseHandler)).doubleValue();
                 return new double[]{x, y};
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("mh-cursor-pos", "Failed reading MouseHandler.xpos/ypos: {}", t.getMessage());
+            }
         }
         return null;
     }
@@ -352,7 +390,9 @@ public final class ManualInputGuard {
                 int w = wb.get(0);
                 int h = hb.get(0);
                 if (w > 0 && h > 0) return new int[]{w, h};
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("sdl-win-size-buf", "Failed invoking SDL_GetWindowSize (Buffer): {}", t.getMessage());
+            }
         }
         if (handle != 0L && sdlGetWindowSizeArr != null) {
             try {
@@ -360,7 +400,9 @@ public final class ManualInputGuard {
                 int[] h = new int[1];
                 sdlGetWindowSizeArr.invoke(null, handle, w, h);
                 if (w[0] > 0 && h[0] > 0) return new int[]{w[0], h[0]};
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("sdl-win-size-arr", "Failed invoking SDL_GetWindowSize (array): {}", t.getMessage());
+            }
         }
         if (handle != 0L && glfwGetWindowSize != null) {
             try {
@@ -368,7 +410,9 @@ public final class ManualInputGuard {
                 int[] h = new int[1];
                 glfwGetWindowSize.invoke(null, handle, w, h);
                 if (w[0] > 0 && h[0] > 0) return new int[]{w[0], h[0]};
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("glfw-win-size", "Failed invoking glfwGetWindowSize: {}", t.getMessage());
+            }
         }
         if (mc != null) {
             try {
@@ -378,7 +422,9 @@ public final class ManualInputGuard {
                     int h = ((Number) win.getClass().getMethod("getScreenHeight").invoke(win)).intValue();
                     if (w > 0 && h > 0) return new int[]{w, h};
                 }
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("mc-win-size", "Failed reading Window.getScreenWidth/Height: {}", t.getMessage());
+            }
         }
         return null;
     }
@@ -389,13 +435,17 @@ public final class ManualInputGuard {
             try {
                 sdlWarpMouse.invoke(null, handle, (float) winX, (float) winY);
                 return true;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("sdl-warp-mouse", "Failed invoking SDL_WarpMouseInWindow: {}", t.getMessage());
+            }
         }
         if (handle != 0L && glfwSetCursorPos != null) {
             try {
                 glfwSetCursorPos.invoke(null, handle, winX, winY);
                 return true;
-            } catch (Throwable ignored) {}
+            } catch (Throwable t) {
+                logReflectionMissOnce("glfw-set-cursor", "Failed invoking glfwSetCursorPos: {}", t.getMessage());
+            }
         }
         return false;
     }
@@ -408,14 +458,22 @@ public final class ManualInputGuard {
                 Class<?> sdlMouse = Class.forName("org.lwjgl.sdl.SDLMouse");
                 sdlGetMouseStateBuf = findMethod(sdlMouse, "SDL_GetMouseState", FloatBuffer.class, FloatBuffer.class);
                 sdlWarpMouse = findMethod(sdlMouse, "SDL_WarpMouseInWindow", long.class, float.class, float.class);
-            } catch (Throwable ignored) {}
+            } catch (ClassNotFoundException ignored) {
+                // Expected when running on legacy GLFW instead of SDL3
+            } catch (Throwable t) {
+                logReflectionMissOnce("resolve-sdl-mouse", "Unexpected error resolving org.lwjgl.sdl.SDLMouse: {}", t.getMessage());
+            }
             try {
                 Class<?> sdlVideo = Class.forName("org.lwjgl.sdl.SDLVideo");
                 sdlGetWindowFlags = findMethod(sdlVideo, "SDL_GetWindowFlags", long.class);
                 sdlGetWindowSizeBuf = findMethod(sdlVideo, "SDL_GetWindowSize", long.class, IntBuffer.class, IntBuffer.class);
                 sdlGetWindowSizeArr = findMethod(sdlVideo, "SDL_GetWindowSize", long.class, int[].class, int[].class);
                 sdlGetKeyboardFocus = findMethod(sdlVideo, "SDL_GetKeyboardFocus");
-            } catch (Throwable ignored) {}
+            } catch (ClassNotFoundException ignored) {
+                // Expected when running on legacy GLFW instead of SDL3
+            } catch (Throwable t) {
+                logReflectionMissOnce("resolve-sdl-video", "Unexpected error resolving org.lwjgl.sdl.SDLVideo: {}", t.getMessage());
+            }
             try {
                 Class<?> glfw = Class.forName("org.lwjgl.glfw.GLFW");
                 glfwGetCurrentContext = findMethod(glfw, "glfwGetCurrentContext");
@@ -424,7 +482,11 @@ public final class ManualInputGuard {
                 glfwGetCursorPos = findMethod(glfw, "glfwGetCursorPos", long.class, double[].class, double[].class);
                 glfwSetCursorPos = findMethod(glfw, "glfwSetCursorPos", long.class, double.class, double.class);
                 glfwGetWindowSize = findMethod(glfw, "glfwGetWindowSize", long.class, int[].class, int[].class);
-            } catch (Throwable ignored) {}
+            } catch (ClassNotFoundException ignored) {
+                // Expected when running on SDL3 without legacy GLFW
+            } catch (Throwable t) {
+                logReflectionMissOnce("resolve-glfw", "Unexpected error resolving org.lwjgl.glfw.GLFW: {}", t.getMessage());
+            }
             platformResolved = true;
         }
     }

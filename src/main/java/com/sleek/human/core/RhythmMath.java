@@ -3,13 +3,15 @@ package com.sleek.human.core;
 import java.util.Random;
 
 /**
- * Pure, Minecraft-independent biomechanical timing and stochastic sampling primitives shared
- * directly by {@code HumanRhythmEngine}: 3 shared bounded Ornstein–Uhlenbeck latent factors
- * (VITALITY, AROUSAL, STEADINESS) scaled by the true bounded stationary SD (0.890),
- * 65–80% latent / 20–35% residual anchor variance split, additive soft-bounded drift for
- * signed/zero-centered anchors, tanh soft bounds, Marsaglia–Tsang Gamma/Beta samplers,
- * rejection-sampled ex-Gaussian / log-normal / exponential / truncated-Gaussian integer samplers,
- * non-saturating exponential approach dynamics, and Beta(2.2, 3.4) entry-biased approach offset math.
+ * Pure, Minecraft-independent biomechanical timing, 1/f pink-noise flow, ex-Gaussian / log-normal
+ * latency, stochastic volatility clustering, post-error slowing, and full 43-anchor drifting
+ * per-session personality engine shared directly by {@code HumanRhythmEngine}:
+ * - 3 shared bounded Ornstein–Uhlenbeck latent factors (VITALITY, AROUSAL, STEADINESS)
+ *   scaled by the true bounded stationary SD (0.890)
+ * - 65–80% latent / 20–35% residual anchor variance split with per-session sign ties
+ * - Additive soft-bounded drift for signed/zero-centered anchors
+ * - Tanh soft bounds, Marsaglia–Tsang Gamma/Beta samplers, rejection-sampled discrete timers
+ * - Non-saturating exponential approach dynamics and Beta(2.2, 3.4) entry-biased face offset math
  */
 public final class RhythmMath {
     public static final int PINK_OCTAVES = 6;
@@ -23,23 +25,84 @@ public final class RhythmMath {
     public static final double LATENT_BOUNDED_SD = 0.890;
 
     public static final double ENTRY_BETA_ALPHA_BASE = 2.2;
-    public static final double ENTRY_BETA_BETA_BASE = 3.4;
+    public static final double ENTRY_BETA_BETA_BASE = 3.4; // exact mean = 2.2 / 5.6 = 0.392857
 
-    private static final int IDX_PACE_BIAS = 0;
-    private static final int IDX_FACE_NOISE_CENTER_B = 1;
-    private static final int IDX_ENTRY_CONC_SCALE = 2;
-    private static final int IDX_VOL_MEAN = 3;
-    private static final int IDX_OVERSHOOT_BASE = 4;
-    private static final int IDX_OVERSHOOT_GROWTH = 5;
-    private static final int IDX_HEAD_DAMPING = 6;
-    private static final int NUM_ANCHORS = 7;
+    // Complete 43-anchor session personality schema
+    public static final int IDX_HANDEDNESS_ASYM = 0;
+    public static final int IDX_BOW_RATIO = 1;
+    public static final int IDX_BOW_DEG_PER_UNIT = 2;
+    public static final int IDX_PACE_BIAS = 3;
+    public static final int IDX_SCROLL_PREF_BIAS = 4;
+    public static final int IDX_SPRINT_JUMP_HABIT = 5;
+    public static final int IDX_TOGGLE_SPRINT_PROB = 6;
+    public static final int IDX_RECOIL_MAG_X_COUNTS = 7;
+    public static final int IDX_RECOIL_Y_COUNTS = 8;
+    public static final int IDX_WARMUP_CEILING = 9;
+    public static final int IDX_WARMUP_LENGTH = 10;
+    public static final int IDX_ERROR_CEILING = 11;
+    public static final int IDX_ERROR_MAGNITUDE = 12;
+    public static final int IDX_ERROR_DECAY_ACTIONS = 13;
+    public static final int IDX_FATIGUE_SLOPE = 14;
+    public static final int IDX_FATIGUE_CEILING = 15;
+    public static final int IDX_REST_RECOVERY_TAU = 16;
+    public static final int IDX_VOL_MEAN = 17;
+    public static final int IDX_VOL_LO_OFFSET = 18;
+    public static final int IDX_VOL_HI_OFFSET = 19;
+    public static final int IDX_VOL_THETA = 20;
+    public static final int IDX_VOL_SIGMA = 21;
+    public static final int IDX_SWITCH_SIMPLE_SCALE = 22;
+    public static final int IDX_SWITCH_COMPLEX_SCALE = 23;
+    public static final int IDX_HEAD_DAMPING = 24;
+    public static final int IDX_HEAD_OMEGA_SCALE = 25;
+    public static final int IDX_AIM_END_BIAS_YAW_DEG = 26;
+    public static final int IDX_AIM_END_BIAS_PITCH_DEG = 27;
+    public static final int IDX_WP_PERTURB_SCALE = 28;
+    public static final int IDX_WP_LATERAL_BIAS = 29;
+    public static final int IDX_BACKTRACK_PROB = 30;
+    public static final int IDX_ROUTE_TEMP = 31;
+    public static final int IDX_ROUTE_NOISE_SCALE = 32;
+    public static final int IDX_WALK_YAW_BIAS_DEG = 33;
+    public static final int IDX_WALK_PITCH_BIAS_DEG = 34;
+    public static final int IDX_ENTRY_CONC_SCALE = 35;
+    public static final int IDX_FACE_NOISE_CENTER_B = 36;
+    public static final int IDX_SLOT4_MEDIAN_TICKS = 37;
+    public static final int IDX_SLOT4_SIGMA = 38;
+    public static final int IDX_HOME_MEDIAN_TICKS = 39;
+    public static final int IDX_HOME_SIGMA = 40;
+    public static final int IDX_OVERSHOOT_BASE = 41;
+    public static final int IDX_OVERSHOOT_GROWTH = 42;
+    public static final int NUM_ANCHORS = 43;
+
+    private static final int[] ACTION_ANCHOR_INDICES = new int[]{
+            IDX_PACE_BIAS, IDX_SCROLL_PREF_BIAS, IDX_SPRINT_JUMP_HABIT, IDX_TOGGLE_SPRINT_PROB,
+            IDX_WARMUP_CEILING, IDX_WARMUP_LENGTH,
+            IDX_ERROR_CEILING, IDX_ERROR_MAGNITUDE, IDX_ERROR_DECAY_ACTIONS,
+            IDX_FATIGUE_SLOPE, IDX_FATIGUE_CEILING, IDX_REST_RECOVERY_TAU,
+            IDX_VOL_MEAN, IDX_VOL_LO_OFFSET, IDX_VOL_HI_OFFSET, IDX_VOL_THETA, IDX_VOL_SIGMA,
+            IDX_SWITCH_SIMPLE_SCALE, IDX_SWITCH_COMPLEX_SCALE,
+            IDX_ENTRY_CONC_SCALE, IDX_FACE_NOISE_CENTER_B,
+            IDX_SLOT4_MEDIAN_TICKS, IDX_SLOT4_SIGMA, IDX_HOME_MEDIAN_TICKS, IDX_HOME_SIGMA
+    };
+    private static final int[] LOOK_ANCHOR_INDICES = new int[]{
+            IDX_HANDEDNESS_ASYM, IDX_BOW_RATIO, IDX_BOW_DEG_PER_UNIT,
+            IDX_RECOIL_MAG_X_COUNTS, IDX_RECOIL_Y_COUNTS,
+            IDX_HEAD_DAMPING, IDX_HEAD_OMEGA_SCALE,
+            IDX_AIM_END_BIAS_YAW_DEG, IDX_AIM_END_BIAS_PITCH_DEG,
+            IDX_OVERSHOOT_BASE, IDX_OVERSHOOT_GROWTH
+    };
+    private static final int[] NAV_ANCHOR_INDICES = new int[]{
+            IDX_WP_PERTURB_SCALE, IDX_WP_LATERAL_BIAS, IDX_BACKTRACK_PROB,
+            IDX_ROUTE_TEMP, IDX_ROUTE_NOISE_SCALE,
+            IDX_WALK_YAW_BIAS_DEG, IDX_WALK_PITCH_BIAS_DEG
+    };
 
     private final Random rng;
 
-    private final double dominantDir;
+    private double sessionDominantDir = 1.0; // dimensionless sign {-1, +1}
     private final double[] latentTheta = new double[NUM_LATENTS];
     private final double[] rawLatents = new double[NUM_LATENTS];
     private final double[] anchorBases = new double[NUM_ANCHORS];
+    private final double[][] anchorNormLoadings = new double[NUM_ANCHORS][NUM_LATENTS];
     private final double[][] anchorLoadings = new double[NUM_ANCHORS][NUM_LATENTS];
     private final double[] residualScales = new double[NUM_ANCHORS];
     private final double[] residualThetas = new double[NUM_ANCHORS];
@@ -57,7 +120,7 @@ public final class RhythmMath {
     private double fatigueLevel = 0.0;
     private double volatilityScale = 1.0;
     private double postErrorSlowdown = 0.0;
-    private double posturalPhase;
+    private double posturalPhase = 0.0;
 
     public RhythmMath() {
         this(new Random());
@@ -65,44 +128,216 @@ public final class RhythmMath {
 
     public RhythmMath(Random rng) {
         this.rng = rng;
-        this.dominantDir = rng.nextBoolean() ? 1.0 : -1.0;
-        this.posturalPhase = rng.nextDouble() * Math.PI * 2.0;
+        resetSessionPersonality();
+    }
 
-        latentTheta[LAT_VITALITY] = 0.009 + rng.nextDouble() * 0.006;
-        latentTheta[LAT_AROUSAL] = 0.015 + rng.nextDouble() * 0.009;
-        latentTheta[LAT_STEADINESS] = 0.011 + rng.nextDouble() * 0.008;
+    /**
+     * Draws a fresh set of all 43 per-session biomechanical anchors, latent OU factors,
+     * pink-noise history, and motor states so reconnecting never reuses a prior session signature.
+     */
+    public synchronized void resetSessionPersonality() {
+        sessionDominantDir = rng.nextBoolean() ? 1.0 : -1.0;
 
+        latentTheta[LAT_VITALITY] = 0.009 + rng.nextDouble() * 0.006;   // [0.009, 0.015]
+        latentTheta[LAT_AROUSAL] = 0.015 + rng.nextDouble() * 0.009;    // [0.015, 0.024]
+        latentTheta[LAT_STEADINESS] = 0.011 + rng.nextDouble() * 0.008; // [0.011, 0.019]
         for (int i = 0; i < NUM_LATENTS; i++) {
             rawLatents[i] = rng.nextGaussian();
         }
 
-        initAnchor(IDX_PACE_BIAS, softBound(rng.nextGaussian() * 0.045, -0.10, 0.10),
-                new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.160, 0.025, true, -0.14, 0.14);
-        initAnchor(IDX_FACE_NOISE_CENTER_B, softBound(-0.060 + rng.nextGaussian() * 0.012, -0.095, -0.025),
-                new int[]{LAT_STEADINESS}, new int[]{0}, 0.085, 0.030, true, -0.11, -0.015);
-        initAnchor(IDX_ENTRY_CONC_SCALE, nextLogNormalRaw(rng, 1.0, 0.12),
-                new int[]{LAT_STEADINESS, LAT_VITALITY}, new int[]{0, 0}, 0.085, 0.030, false, 0.0, 0.0);
-        initAnchor(IDX_VOL_MEAN, nextLogNormalRaw(rng, 1.0, 0.045),
-                new int[]{LAT_AROUSAL, LAT_VITALITY}, new int[]{0, 0}, 0.048, 0.030, false, 0.0, 0.0);
-        initAnchor(IDX_OVERSHOOT_BASE, softBound(nextLogNormalRaw(rng, 0.060, 0.30), 0.035, 0.095),
-                new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{+1, -1}, 0.115, 0.050, true, 0.035, 0.095);
-        initAnchor(IDX_OVERSHOOT_GROWTH, softBound(nextLogNormalRaw(rng, 1.30, 0.09), 1.05, 1.45),
-                new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{+1, -1}, 0.060, 0.050, true, 1.05, 1.45);
-        initAnchor(IDX_HEAD_DAMPING, softBound(0.64 + rng.nextGaussian() * 0.045, 0.54, 0.74),
-                new int[]{LAT_STEADINESS, LAT_AROUSAL}, new int[]{+1, 0}, 0.060, 0.055, true, 0.50, 0.78);
+        double handednessAsym = nextLogNormalRaw(rng, 0.068, 0.22);
+        double bowRatio = softBound(rng.nextGaussian() * 0.11, -0.26, 0.26);
+        double bowDegPerUnit = nextLogNormalRaw(rng, 0.14, 0.18);
+        double paceBias = softBound(rng.nextGaussian() * 0.045, -0.10, 0.10);
+        double scrollPrefBias = softBound(rng.nextGaussian() * 0.08, -0.18, 0.18);
+        double sprintJumpHabit = 0.56 + nextBeta(rng, 2.4, 2.0) * 0.34;
+        double toggleSprintProb = 0.22 + nextBeta(rng, 1.8, 1.8) * 0.56;
 
+        double recoilMagXCounts = nextLogNormalRaw(rng, 0.24, 0.22);
+        double recoilYCounts = nextLogNormalRaw(rng, 0.26, 0.20);
+
+        double warmUpCeiling = nextLogNormalRaw(rng, 0.092, 0.18);
+        double warmUpLength = nextLogNormalRaw(rng, 6.5, 0.28);
+
+        double errorCeiling = nextLogNormalRaw(rng, 0.29, 0.18);
+        double errorMagnitude = nextLogNormalRaw(rng, 0.16, 0.22);
+        double errorDecayActions = nextLogNormalRaw(rng, 1.85, 0.20);
+
+        double fatigueSlope = nextLogNormalRaw(rng, 0.00055, 0.28);
+        double fatigueCeiling = nextLogNormalRaw(rng, 0.275, 0.20);
+        double restRecoveryTau = nextLogNormalRaw(rng, 5600.0, 0.22);
+
+        double volMean = nextLogNormalRaw(rng, 1.0, 0.045);
+        double volLoOffset = nextLogNormalRaw(rng, 0.22, 0.16);
+        double volHiOffset = nextLogNormalRaw(rng, 0.32, 0.16);
+        double volTheta = nextLogNormalRaw(rng, 0.14, 0.18);
+        double volSigma = nextLogNormalRaw(rng, 0.065, 0.16);
+
+        double switchSimpleScale = nextLogNormalRaw(rng, 1.0, 0.18);
+        double switchComplexScale = nextLogNormalRaw(rng, 1.0, 0.20);
+
+        double headDamping = softBound(0.64 + rng.nextGaussian() * 0.045, 0.54, 0.74);
+        double headOmegaScale = nextLogNormalRaw(rng, 1.0, 0.12);
+        double aimEndBiasYawDeg = -sessionDominantDir * nextLogNormalRaw(rng, 0.09, 0.30);
+        double aimEndBiasPitchDeg = softBound(0.04 + rng.nextGaussian() * 0.07, -0.18, 0.22);
+
+        double wpPerturbScale = nextLogNormalRaw(rng, 0.135, 0.22);
+        double wpLateralBias = softBound(sessionDominantDir * 0.024 + rng.nextGaussian() * 0.016, -0.065, 0.065);
+        double backtrackProb = nextLogNormalRaw(rng, 0.045, 0.28);
+        double routeTemp = nextLogNormalRaw(rng, 0.38, 0.25);
+        double routeNoiseScale = nextLogNormalRaw(rng, 0.30, 0.20);
+        double walkYawBiasDeg = softBound(sessionDominantDir * 0.18 + rng.nextGaussian() * 0.14, -0.55, 0.55);
+        double walkPitchBiasDeg = softBound(0.25 + rng.nextGaussian() * 0.35, -0.90, 1.40);
+
+        double entryConcScale = nextLogNormalRaw(rng, 1.0, 0.12);
+        double faceNoiseCenterB = softBound(-0.06 + rng.nextGaussian() * 0.012, -0.095, -0.025);
+
+        double slot4MedianTicks = nextLogNormalRaw(rng, 0.6354, 0.06);
+        double slot4Sigma = nextLogNormalRaw(rng, 0.5984, 0.05);
+        double homeMedianTicks = nextLogNormalRaw(rng, 0.340, 0.06);
+        double homeSigma = nextLogNormalRaw(rng, 0.500, 0.05);
+
+        double overshootBase = softBound(nextLogNormalRaw(rng, 0.060, 0.30), 0.035, 0.095);
+        double overshootGrowth = softBound(nextLogNormalRaw(rng, 1.30, 0.09), 1.05, 1.45);
+
+        // Shared per-session sign ties for coupled biomechanical pairs
+        int bowSteadinessSign = rng.nextBoolean() ? 1 : -1;
+        int recoilArousalSign = rng.nextBoolean() ? 1 : -1;
+
+        for (int i = 0; i < NUM_ANCHORS; i++) {
+            for (int j = 0; j < NUM_LATENTS; j++) {
+                anchorNormLoadings[i][j] = 0.0;
+                anchorLoadings[i][j] = 0.0;
+            }
+        }
+
+        initAnchor(IDX_HANDEDNESS_ASYM, handednessAsym,
+                new int[]{LAT_STEADINESS, LAT_AROUSAL}, new int[]{0, 0}, 0.085, 0.045, false, 0.0, 0.0);
+        initAnchorWeighted(IDX_BOW_RATIO, bowRatio,
+                new int[]{LAT_STEADINESS, LAT_AROUSAL}, new double[]{0.30, 0.70},
+                new int[]{bowSteadinessSign, 0}, 0.140, 0.045, true, -0.32, 0.32);
+        initAnchor(IDX_BOW_DEG_PER_UNIT, bowDegPerUnit,
+                new int[]{LAT_STEADINESS}, new int[]{bowSteadinessSign}, 0.085, 0.045, false, 0.0, 0.0);
+        initAnchor(IDX_PACE_BIAS, paceBias,
+                new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.160, 0.025, true, -0.14, 0.14);
+        initAnchor(IDX_SCROLL_PREF_BIAS, scrollPrefBias,
+                new int[]{LAT_AROUSAL, LAT_VITALITY}, new int[]{0, 0}, 0.140, 0.025, true, -0.24, 0.24);
+        initAnchor(IDX_SPRINT_JUMP_HABIT, sprintJumpHabit,
+                new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.065, 0.025, true, 0.45, 0.94);
+        initAnchor(IDX_TOGGLE_SPRINT_PROB, toggleSprintProb,
+                new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.095, 0.025, true, 0.12, 0.88);
+
+        initAnchor(IDX_RECOIL_MAG_X_COUNTS, recoilMagXCounts,
+                new int[]{LAT_STEADINESS, LAT_AROUSAL}, new int[]{0, recoilArousalSign}, 0.100, 0.050, false, 0.0, 0.0);
+        initAnchor(IDX_RECOIL_Y_COUNTS, recoilYCounts,
+                new int[]{LAT_STEADINESS, LAT_AROUSAL}, new int[]{0, recoilArousalSign}, 0.100, 0.050, false, 0.0, 0.0);
+
+        initAnchor(IDX_WARMUP_CEILING, warmUpCeiling,
+                new int[]{LAT_VITALITY}, new int[]{0}, 0.090, 0.030, false, 0.0, 0.0);
+        initAnchor(IDX_WARMUP_LENGTH, warmUpLength,
+                new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.105, 0.030, false, 0.0, 0.0);
+
+        initAnchor(IDX_ERROR_CEILING, errorCeiling,
+                new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.090, 0.030, false, 0.0, 0.0);
+        initAnchor(IDX_ERROR_MAGNITUDE, errorMagnitude,
+                new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, +1}, 0.105, 0.030, false, 0.0, 0.0);
+        initAnchor(IDX_ERROR_DECAY_ACTIONS, errorDecayActions,
+                new int[]{LAT_VITALITY}, new int[]{0}, 0.090, 0.030, false, 0.0, 0.0);
+
+        initAnchor(IDX_FATIGUE_SLOPE, fatigueSlope,
+                new int[]{LAT_VITALITY}, new int[]{-1}, 0.160, 0.025, false, 0.0, 0.0);
+        initAnchor(IDX_FATIGUE_CEILING, fatigueCeiling,
+                new int[]{LAT_VITALITY}, new int[]{-1}, 0.090, 0.025, false, 0.0, 0.0);
+        initAnchor(IDX_REST_RECOVERY_TAU, restRecoveryTau,
+                new int[]{LAT_VITALITY}, new int[]{-1}, 0.095, 0.025, false, 0.0, 0.0);
+
+        initAnchor(IDX_VOL_MEAN, volMean,
+                new int[]{LAT_AROUSAL, LAT_VITALITY}, new int[]{0, 0}, 0.048, 0.030, false, 0.0, 0.0);
+        initAnchor(IDX_VOL_LO_OFFSET, volLoOffset,
+                new int[]{LAT_AROUSAL}, new int[]{0}, 0.085, 0.030, false, 0.0, 0.0);
+        initAnchor(IDX_VOL_HI_OFFSET, volHiOffset,
+                new int[]{LAT_AROUSAL}, new int[]{0}, 0.085, 0.030, false, 0.0, 0.0);
+        initAnchor(IDX_VOL_THETA, volTheta,
+                new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{0, 0}, 0.085, 0.030, false, 0.0, 0.0);
+        initAnchor(IDX_VOL_SIGMA, volSigma,
+                new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{0, 0}, 0.085, 0.030, false, 0.0, 0.0);
+
+        initAnchor(IDX_SWITCH_SIMPLE_SCALE, switchSimpleScale,
+                new int[]{LAT_AROUSAL, LAT_VITALITY}, new int[]{0, 0}, 0.095, 0.030, false, 0.0, 0.0);
+        initAnchor(IDX_SWITCH_COMPLEX_SCALE, switchComplexScale,
+                new int[]{LAT_AROUSAL, LAT_VITALITY}, new int[]{0, 0}, 0.095, 0.030, false, 0.0, 0.0);
+
+        initAnchor(IDX_HEAD_DAMPING, headDamping,
+                new int[]{LAT_STEADINESS, LAT_AROUSAL}, new int[]{+1, 0}, 0.060, 0.055, true, 0.50, 0.78);
+        initAnchor(IDX_HEAD_OMEGA_SCALE, headOmegaScale,
+                new int[]{LAT_AROUSAL, LAT_VITALITY}, new int[]{0, 0}, 0.075, 0.050, false, 0.0, 0.0);
+        initAnchor(IDX_AIM_END_BIAS_YAW_DEG, aimEndBiasYawDeg,
+                new int[]{LAT_STEADINESS, LAT_VITALITY}, new int[]{0, 0}, 0.130, 0.050, true, -0.32, 0.32);
+        initAnchor(IDX_AIM_END_BIAS_PITCH_DEG, aimEndBiasPitchDeg,
+                new int[]{LAT_STEADINESS, LAT_VITALITY}, new int[]{0, 0}, 0.130, 0.050, true, -0.26, 0.30);
+
+        initAnchor(IDX_WP_PERTURB_SCALE, wpPerturbScale,
+                new int[]{LAT_STEADINESS, LAT_AROUSAL}, new int[]{-1, 0}, 0.105, 0.055, false, 0.0, 0.0);
+        initAnchor(IDX_WP_LATERAL_BIAS, wpLateralBias,
+                new int[]{LAT_STEADINESS}, new int[]{0}, 0.140, 0.050, true, -0.085, 0.085);
+        initAnchor(IDX_BACKTRACK_PROB, backtrackProb,
+                new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{0, 0}, 0.105, 0.055, true, 0.008, 0.12);
+        initAnchor(IDX_ROUTE_TEMP, routeTemp,
+                new int[]{LAT_AROUSAL, LAT_VITALITY}, new int[]{0, 0}, 0.115, 0.055, false, 0.0, 0.0);
+        initAnchor(IDX_ROUTE_NOISE_SCALE, routeNoiseScale,
+                new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{0, 0}, 0.105, 0.055, false, 0.0, 0.0);
+        initAnchor(IDX_WALK_YAW_BIAS_DEG, walkYawBiasDeg,
+                new int[]{LAT_STEADINESS}, new int[]{0}, 0.140, 0.050, true, -0.80, 0.80);
+        initAnchor(IDX_WALK_PITCH_BIAS_DEG, walkPitchBiasDeg,
+                new int[]{LAT_STEADINESS}, new int[]{0}, 0.140, 0.050, true, -1.20, 1.80);
+
+        initAnchor(IDX_ENTRY_CONC_SCALE, entryConcScale,
+                new int[]{LAT_STEADINESS, LAT_VITALITY}, new int[]{0, 0}, 0.085, 0.030, false, 0.0, 0.0);
+        initAnchor(IDX_FACE_NOISE_CENTER_B, faceNoiseCenterB,
+                new int[]{LAT_STEADINESS}, new int[]{0}, 0.085, 0.030, true, -0.11, -0.015);
+
+        initAnchor(IDX_SLOT4_MEDIAN_TICKS, slot4MedianTicks,
+                new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.055, 0.030, false, 0.0, 0.0);
+        initAnchor(IDX_SLOT4_SIGMA, slot4Sigma,
+                new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{0, 0}, 0.050, 0.030, false, 0.0, 0.0);
+        initAnchor(IDX_HOME_MEDIAN_TICKS, homeMedianTicks,
+                new int[]{LAT_VITALITY, LAT_AROUSAL}, new int[]{0, 0}, 0.055, 0.030, false, 0.0, 0.0);
+        initAnchor(IDX_HOME_SIGMA, homeSigma,
+                new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{0, 0}, 0.050, 0.030, false, 0.0, 0.0);
+
+        initAnchor(IDX_OVERSHOOT_BASE, overshootBase,
+                new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{+1, -1}, 0.115, 0.050, true, 0.035, 0.095);
+        initAnchor(IDX_OVERSHOOT_GROWTH, overshootGrowth,
+                new int[]{LAT_AROUSAL, LAT_STEADINESS}, new int[]{+1, -1}, 0.060, 0.050, true, 1.05, 1.45);
+
+        pinkCounter = 0;
+        pinkSum = 0.0;
         for (int i = 0; i < PINK_OCTAVES; i++) {
             double v = rng.nextDouble() * 2.0 - 1.0;
             pinkRows[i] = v;
             pinkSum += v;
         }
         currentPink = Math.tanh(pinkSum / PINK_OCTAVES);
+        flowWarmth = 0.0;
+        fatigueLevel = 0.0;
         volatilityScale = composeAnchor(IDX_VOL_MEAN);
+        postErrorSlowdown = 0.0;
+        posturalPhase = rng.nextDouble() * Math.PI * 2.0;
     }
 
     private void initAnchor(int idx, double base, int[] latents, int[] fixedSigns,
                             double totalFracSd, double residTheta,
                             boolean hasBound, double lo, double hi) {
+        double[] rawMags = new double[latents.length];
+        for (int j = 0; j < latents.length; j++) {
+            rawMags[j] = nextLogNormalRaw(rng, 0.7, 0.30);
+        }
+        initAnchorWeighted(idx, base, latents, rawMags, fixedSigns, totalFracSd, residTheta, hasBound, lo, hi);
+    }
+
+    private void initAnchorWeighted(int idx, double base, int[] latents, double[] rawMags, int[] fixedSigns,
+                                    double totalFracSd, double residTheta,
+                                    boolean hasBound, double lo, double hi) {
         anchorBases[idx] = base;
         residualThetas[idx] = residTheta;
         rawResiduals[idx] = rng.nextGaussian();
@@ -110,26 +345,24 @@ public final class RhythmMath {
         anchorLo[idx] = lo;
         anchorHi[idx] = hi;
 
-        double[] rawMags = new double[latents.length];
         double magSum = 0.0;
-        for (int j = 0; j < latents.length; j++) {
-            rawMags[j] = nextLogNormalRaw(rng, 0.7, 0.30);
-            magSum += rawMags[j];
+        for (double m : rawMags) {
+            magSum += Math.abs(m);
         }
         double normSq = 0.0;
-        double[] norm = new double[NUM_LATENTS];
         for (int j = 0; j < latents.length; j++) {
             int lat = latents[j];
             double sign = fixedSigns[j] != 0 ? fixedSigns[j] : (rng.nextBoolean() ? 1.0 : -1.0);
-            double u = sign * (rawMags[j] / magSum);
-            norm[lat] = u;
+            double u = sign * (Math.abs(rawMags[j]) / magSum);
+            anchorNormLoadings[idx][lat] = u;
             normSq += u * u;
         }
         double normL2 = Math.sqrt(Math.max(1.0e-12, normSq));
+        // Target latent variance share strictly inside [0.69, 0.77] (within 65-80% latent / 20-35% residual)
         double latentVarShare = 0.69 + rng.nextDouble() * 0.08;
         double latentScale = (totalFracSd * Math.sqrt(latentVarShare)) / (normL2 * LATENT_BOUNDED_SD);
         for (int i = 0; i < NUM_LATENTS; i++) {
-            anchorLoadings[idx][i] = norm[i] * latentScale;
+            anchorLoadings[idx][i] = anchorNormLoadings[idx][i] * latentScale;
         }
         residualScales[idx] = (totalFracSd * Math.sqrt(1.0 - latentVarShare)) / LATENT_BOUNDED_SD;
     }
@@ -144,8 +377,24 @@ public final class RhythmMath {
         }
     }
 
-    private void stepResidual(int idx) {
-        rawResiduals[idx] = stepOrnsteinUhlenbeck(rawResiduals[idx], residualThetas[idx], 1.0, rng);
+    private void stepResiduals(int[] indices) {
+        for (int idx : indices) {
+            rawResiduals[idx] = stepOrnsteinUhlenbeck(rawResiduals[idx], residualThetas[idx], 1.0, rng);
+        }
+    }
+
+    private void evolveVolatility(double externalPush) {
+        volatilityScale = stepVolatility(
+                volatilityScale,
+                composeAnchor(IDX_VOL_MEAN),
+                composeAnchor(IDX_VOL_LO_OFFSET),
+                composeAnchor(IDX_VOL_HI_OFFSET),
+                composeAnchor(IDX_VOL_THETA),
+                composeAnchor(IDX_VOL_SIGMA),
+                currentPink,
+                externalPush,
+                rng
+        );
     }
 
     public double composeAnchor(int idx) {
@@ -157,12 +406,24 @@ public final class RhythmMath {
                 anchorHasBound[idx], anchorLo[idx], anchorHi[idx]);
     }
 
+    public boolean hasAnchorBound(int idx) {
+        return anchorHasBound[idx];
+    }
+
+    public double getAnchorLo(int idx) {
+        return anchorLo[idx];
+    }
+
+    public double getAnchorHi(int idx) {
+        return anchorHi[idx];
+    }
+
     public double composeSignedAnchorForTest(double base, double lo, double hi, double latentSum, double residual) {
         return composeBoundedAnchor(base, latentSum, residual, true, lo, hi);
     }
 
     // -------------------------------------------------------------------------
-    // Static pure primitives shared directly by HumanRhythmEngine
+    // Static pure primitives shared directly across controllers & tests
     // -------------------------------------------------------------------------
 
     public static double stepOrnsteinUhlenbeck(double current, double theta, double dt, Random rng) {
@@ -331,10 +592,6 @@ public final class RhythmMath {
         return (float) (Math.sin(phase) * 0.70 + Math.sin(phase * 2.37 + 0.8) * 0.30);
     }
 
-    /**
-     * Evolves burst flow warmth exponentially toward per-session ceiling during bursts,
-     * or cools exponentially between bursts (never saturates or snaps to zero).
-     */
     public static double stepFlowWarmth(double current, boolean inBurst, double warmUpLength,
                                         double warmUpCeiling, Random rng) {
         if (inBurst) {
@@ -346,10 +603,6 @@ public final class RhythmMath {
         return current * Math.exp(-1.0 / Math.max(1.0, warmUpLength * 0.36));
     }
 
-    /**
-     * Updates volatilityScale using draw-dependent soft bounds (tanh compression) so no
-     * exact boundary float is ever absorbed or repeated.
-     */
     public static double stepVolatility(double current, double volMean, double volLoOffset,
                                         double volHiOffset, double volTheta, double volSigma,
                                         double currentPink, double externalPush, Random rng) {
@@ -364,9 +617,6 @@ public final class RhythmMath {
         return softBound(rawVol, dynLo, dynHi);
     }
 
-    /**
-     * Applies Rabbitt's post-error slowing impulse via exponential approach toward per-session ceiling.
-     */
     public static double stepPostErrorImpulse(double current, double errorMagnitude,
                                               double errorCeiling, Random rng) {
         double impulse = errorMagnitude * Math.exp(rng.nextGaussian() * 0.22);
@@ -374,24 +624,15 @@ public final class RhythmMath {
         return current + (errorCeiling - current) * approachFrac;
     }
 
-    /**
-     * Applies one action step of smooth exponential decay to post-error slowing.
-     */
     public static double stepPostErrorDecay(double current, double errorDecayActions) {
         return current * Math.exp(-1.0 / Math.max(0.8, errorDecayActions));
     }
 
-    /**
-     * Advances session fatigue asymptotically toward the per-session ceiling.
-     */
     public static double stepFatigue(double current, double fatigueSlope, double fatigueCeiling) {
         double fatRate = fatigueSlope / Math.max(0.08, fatigueCeiling);
         return current + (fatigueCeiling - current) * (1.0 - Math.exp(-fatRate));
     }
 
-    /**
-     * Combined human pace multiplier (location scale only; orthogonal to volatility spread).
-     */
     public static float computePaceMultiplier(double paceBias, double currentPink,
                                               double fatigueLevel, double postErrorSlowdown,
                                               double flowWarmth) {
@@ -399,40 +640,27 @@ public final class RhythmMath {
         return (float) softBound(1.0 + paceBias + wave + fatigueLevel + postErrorSlowdown - flowWarmth, 0.74, 1.58);
     }
 
-    /**
-     * Spatial/motor amplitude jitter scale softly widened by gradual fatigue.
-     */
     public static float computeJitterScale(double volatilityScale, double fatigueLevel) {
         return (float) softBound(volatilityScale + fatigueLevel * 0.35, 0.74, 1.54);
     }
 
-    /**
-     * Converts a 6-octave Voss–McCartney pink sum plus small white component into a softly
-     * bounded sample in (-1, 1) with no absorbing clamp.
-     */
     public static double computePinkNoiseSample(double pinkSum, Random rng) {
         double white = rng.nextGaussian() * 0.14;
         return Math.tanh((pinkSum / PINK_OCTAVES) * 0.85 + white);
     }
 
-    /**
-     * Drifting probability of finger micro-recoil after a click (modulated by arousal, steadiness & fatigue).
-     */
     public static float computeClickRecoilProb(double arousal, double steadiness, double fatigueLevel) {
         double raw = 0.38 + 0.08 * arousal - 0.06 * steadiness + fatigueLevel * 0.32;
         return (float) softBound(raw, 0.22, 0.62);
     }
 
-    /**
-     * Drifting probability of a ±1 orthogonal wrist nudge on cardinal mouse swipes.
-     */
     public static float computeOrthoNudgeProb(double arousal, double steadiness, double fatigueLevel) {
         double raw = 0.31 + 0.06 * arousal - 0.05 * steadiness + fatigueLevel * 0.24;
         return (float) softBound(raw, 0.16, 0.52);
     }
 
     // -------------------------------------------------------------------------
-    // Instance API used by unit tests (now aligned with production constants & non-saturating dynamics)
+    // Unified 43-anchor instance API (shared directly by HumanRhythmEngine & tests)
     // -------------------------------------------------------------------------
 
     public double nextGamma(double shape) {
@@ -441,6 +669,21 @@ public final class RhythmMath {
 
     public double nextBeta(double alpha, double beta) {
         return nextBeta(rng, alpha, beta);
+    }
+
+    public void driftActionParams() {
+        stepLatents(1.0);
+        stepResiduals(ACTION_ANCHOR_INDICES);
+    }
+
+    public void driftLookParams() {
+        stepLatents(0.35);
+        stepResiduals(LOOK_ANCHOR_INDICES);
+    }
+
+    public void driftNavigationParams() {
+        stepLatents(0.35);
+        stepResiduals(NAV_ANCHOR_INDICES);
     }
 
     public float nextPinkNoise() {
@@ -460,38 +703,46 @@ public final class RhythmMath {
     }
 
     public void recordAction(boolean inBurst) {
-        stepLatents(1.0);
-        for (int i = 0; i < NUM_ANCHORS; i++) {
-            stepResidual(i);
-        }
         nextPinkNoise();
-        flowWarmth = stepFlowWarmth(flowWarmth, inBurst, 6.5, 0.092, rng);
-        volatilityScale = stepVolatility(volatilityScale, composeAnchor(IDX_VOL_MEAN),
-                0.22, 0.32, 0.14, 0.065, currentPink, 0.0, rng);
-        postErrorSlowdown = stepPostErrorDecay(postErrorSlowdown, 1.85);
-        fatigueLevel = stepFatigue(fatigueLevel, 0.00055, 0.275);
+        driftActionParams();
+        flowWarmth = stepFlowWarmth(flowWarmth, inBurst,
+                composeAnchor(IDX_WARMUP_LENGTH),
+                composeAnchor(IDX_WARMUP_CEILING),
+                rng);
+        evolveVolatility(0.0);
+        postErrorSlowdown = stepPostErrorDecay(postErrorSlowdown, composeAnchor(IDX_ERROR_DECAY_ACTIONS));
+        fatigueLevel = stepFatigue(fatigueLevel,
+                composeAnchor(IDX_FATIGUE_SLOPE),
+                composeAnchor(IDX_FATIGUE_CEILING));
     }
 
     public void recordMicroError() {
+        driftActionParams();
         flowWarmth *= Math.exp(-1.05);
-        postErrorSlowdown = stepPostErrorImpulse(postErrorSlowdown, 0.16, 0.29, rng);
-        volatilityScale = stepVolatility(volatilityScale, composeAnchor(IDX_VOL_MEAN),
-                0.22, 0.32, 0.14, 0.065, currentPink, 0.07 + nextGamma(2.0) * 0.015, rng);
+        postErrorSlowdown = stepPostErrorImpulse(postErrorSlowdown,
+                composeAnchor(IDX_ERROR_MAGNITUDE),
+                composeAnchor(IDX_ERROR_CEILING),
+                rng);
+        evolveVolatility(0.07 + nextGamma(2.0) * 0.015);
     }
 
     public void recordRestTicks(int ticks) {
         if (ticks <= 0) return;
+        double restRecoveryTau = composeAnchor(IDX_REST_RECOVERY_TAU);
         flowWarmth *= Math.exp(-ticks / 12.0);
         postErrorSlowdown *= Math.exp(-ticks / 18.0);
-        fatigueLevel *= Math.exp(-ticks / 5600.0);
-        if (ticks >= 40) nextPinkNoise();
+        fatigueLevel *= Math.exp(-ticks / Math.max(600.0, restRecoveryTau));
+        if (ticks >= 40) {
+            nextPinkNoise();
+            driftActionParams();
+        }
     }
 
     public void resetSessionFatigue() {
         fatigueLevel *= Math.exp(-4.5);
         flowWarmth *= Math.exp(-4.5);
         postErrorSlowdown *= Math.exp(-4.5);
-        volatilityScale = composeAnchor(IDX_VOL_MEAN);
+        evolveVolatility(0.0);
     }
 
     public float getPaceMultiplier() {
@@ -519,16 +770,40 @@ public final class RhythmMath {
         return (float) postErrorSlowdown;
     }
 
-    public double getOvershootBase() {
-        return composeAnchor(IDX_OVERSHOOT_BASE);
+    public double getErrorCeiling() {
+        return composeAnchor(IDX_ERROR_CEILING);
     }
 
-    public double getOvershootGrowth() {
-        return composeAnchor(IDX_OVERSHOOT_GROWTH);
+    public int materialSwitchCostTicks(boolean isComplexBlock) {
+        double scale = isComplexBlock ? composeAnchor(IDX_SWITCH_COMPLEX_SCALE) : composeAnchor(IDX_SWITCH_SIMPLE_SCALE);
+        double mu = (isComplexBlock ? 2.4 : 1.1) * scale;
+        double sigma = (isComplexBlock ? 0.85 : 0.55) * Math.sqrt(scale);
+        double tau = (isComplexBlock ? 1.4 : 0.75) * scale;
+        return exGaussianTicks(mu, sigma, tau, 0, isComplexBlock ? 7 : 4);
     }
 
-    public double getHeadDampingRatio() {
-        return composeAnchor(IDX_HEAD_DAMPING);
+    public int layerTransitionBreathTicks() {
+        int ticks = exGaussianTicks(7.5, 2.2, 3.4, 4, 20);
+        recordRestTicks(ticks);
+        return ticks;
+    }
+
+    public int chunkCompletionBreathTicks() {
+        int ticks = exGaussianTicks(5.2, 1.6, 2.4, 3, 14);
+        recordRestTicks(ticks);
+        return ticks;
+    }
+
+    public int hotkeyReachPreDelayTicks(int targetSlot, boolean urgent) {
+        if (urgent || targetSlot < 0 || targetSlot >= 9) return 0;
+        if (targetSlot <= 3) {
+            return pinkLogNormalTicks(composeAnchor(IDX_HOME_MEDIAN_TICKS), composeAnchor(IDX_HOME_SIGMA), 0, 1);
+        }
+        if (targetSlot == 4) {
+            return pinkLogNormalTicks(composeAnchor(IDX_SLOT4_MEDIAN_TICKS), composeAnchor(IDX_SLOT4_SIGMA), 0, 2);
+        }
+        double mu = 1.25 + (targetSlot - 5) * 0.28;
+        return exGaussianTicks(mu, 0.45, 0.55, 1, 3);
     }
 
     public int exGaussianTicks(double mu, double sigma, double tau, int min, int max) {
@@ -551,6 +826,10 @@ public final class RhythmMath {
         return sampleLogNormalTicks(rng, medEff, sigEff, min, max);
     }
 
+    public int exponentialTicks(double mean, int min, int max) {
+        return sampleExponentialTicks(rng, mean, min, max);
+    }
+
     public long sampleTruncatedGaussianLong(double mean, double sigma, long min, long max) {
         return sampleTruncatedGaussianLong(rng, mean, sigma, min, max);
     }
@@ -560,7 +839,110 @@ public final class RhythmMath {
                 composeAnchor(IDX_ENTRY_CONC_SCALE), composeAnchor(IDX_FACE_NOISE_CENTER_B), getJitterScale());
     }
 
+    public float nextPosturalWave(float stepRad) {
+        posturalPhase += stepRad * (0.85 + rng.nextDouble() * 0.30);
+        if (posturalPhase > Math.PI * 200.0) {
+            posturalPhase -= Math.PI * 200.0;
+        }
+        return computePosturalWave(posturalPhase);
+    }
+
     public float getDominantDir() {
-        return (float) dominantDir;
+        return (float) sessionDominantDir;
+    }
+
+    public float getHandednessMultiplier(float yawDiff) {
+        if (Math.abs(yawDiff) < 1.0e-3f) return 1.0f;
+        boolean dominant = Math.signum(yawDiff) == (float) sessionDominantDir;
+        double asym = composeAnchor(IDX_HANDEDNESS_ASYM);
+        return (float) (dominant ? (1.0 + asym) : (1.0 - asym));
+    }
+
+    public float getWristBowRatio() {
+        return (float) composeAnchor(IDX_BOW_RATIO);
+    }
+
+    public float getWristBowSteerDeg() {
+        return (float) (composeAnchor(IDX_BOW_RATIO) * composeAnchor(IDX_BOW_DEG_PER_UNIT));
+    }
+
+    public float getScrollPrefBias() {
+        return (float) composeAnchor(IDX_SCROLL_PREF_BIAS);
+    }
+
+    public float getSprintJumpHabit() {
+        return (float) composeAnchor(IDX_SPRINT_JUMP_HABIT);
+    }
+
+    public double getToggleSprintProb() {
+        return composeAnchor(IDX_TOGGLE_SPRINT_PROB);
+    }
+
+    public float getRecoilBiasCountsX() {
+        return (float) (-sessionDominantDir * composeAnchor(IDX_RECOIL_MAG_X_COUNTS));
+    }
+
+    public float getRecoilBiasCountsY() {
+        return (float) composeAnchor(IDX_RECOIL_Y_COUNTS);
+    }
+
+    public double getHeadDampingRatio() {
+        return composeAnchor(IDX_HEAD_DAMPING);
+    }
+
+    public double getHeadSpringOmegaScale() {
+        return composeAnchor(IDX_HEAD_OMEGA_SCALE);
+    }
+
+    public double getOvershootBase() {
+        return composeAnchor(IDX_OVERSHOOT_BASE);
+    }
+
+    public double getOvershootGrowth() {
+        return composeAnchor(IDX_OVERSHOOT_GROWTH);
+    }
+
+    public float getAimEndBiasYawDeg() {
+        return (float) composeAnchor(IDX_AIM_END_BIAS_YAW_DEG);
+    }
+
+    public float getAimEndBiasPitchDeg() {
+        return (float) composeAnchor(IDX_AIM_END_BIAS_PITCH_DEG);
+    }
+
+    public double getWaypointPerturbScale() {
+        return composeAnchor(IDX_WP_PERTURB_SCALE);
+    }
+
+    public double getWaypointLateralBias() {
+        return composeAnchor(IDX_WP_LATERAL_BIAS);
+    }
+
+    public double getBacktrackProb() {
+        return composeAnchor(IDX_BACKTRACK_PROB);
+    }
+
+    public double getRouteWeightTemp() {
+        return composeAnchor(IDX_ROUTE_TEMP);
+    }
+
+    public double getRouteNoiseScale() {
+        return composeAnchor(IDX_ROUTE_NOISE_SCALE);
+    }
+
+    public float getWalkYawBiasDeg() {
+        return (float) composeAnchor(IDX_WALK_YAW_BIAS_DEG);
+    }
+
+    public float getWalkPitchBiasDeg() {
+        return (float) composeAnchor(IDX_WALK_PITCH_BIAS_DEG);
+    }
+
+    public float getClickRecoilProb() {
+        return computeClickRecoilProb(getLatent(LAT_AROUSAL), getLatent(LAT_STEADINESS), fatigueLevel);
+    }
+
+    public float getOrthoNudgeProb() {
+        return computeOrthoNudgeProb(getLatent(LAT_AROUSAL), getLatent(LAT_STEADINESS), fatigueLevel);
     }
 }

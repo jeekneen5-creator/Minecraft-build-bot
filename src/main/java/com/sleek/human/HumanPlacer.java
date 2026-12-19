@@ -163,8 +163,6 @@ public final class HumanPlacer {
     private static int blockedAimTicks = 0;
     private static int lostLosGraceTicks = 0;
     private static int clickNoOpCount = 0;
-    private static boolean scaffoldSneakCommitted = false;
-    private static double scaffoldSneakStartY = 0.0;
     private static int settleTicks = 0;
     private static int requiredSettleTicks = 3;
     private static int miningTicks = 0;
@@ -330,7 +328,6 @@ public final class HumanPlacer {
         blockedAimTicks = 0;
         lostLosGraceTicks = 0;
         clickNoOpCount = 0;
-        scaffoldSneakCommitted = false;
         settleTicks = 0;
         miningTicks = 0;
         isBreakingActive = false;
@@ -1581,20 +1578,13 @@ public final class HumanPlacer {
             }
 
             boolean waitingForJumpTakeoff = activeAction.needsJump() && !onScaffold && !inWater && player.onGround();
-            boolean scaffoldSneakTransition = onScaffold && activeAction.needsSneak() && (scaffoldSneakCommitted || sneakHeldTicks > 0);
+            boolean scaffoldSneakTransition = onScaffold && activeAction.needsSneak() && sneakHeldTicks > 0;
             boolean aimReady = !waitingForJumpTakeoff
                     && (((activeAction.needsJump() && !player.onGround()) || inWater || scaffoldSneakTransition)
                     ? HumanLookController.isAirborneTrackingReady()
                     : ((requiredSettleTicks == 0 || (allowNaturalFlow && requiredSettleTicks <= 1))
                     ? HumanLookController.isClickWindowReady(2.2f)
                     : HumanLookController.isFullySettled()));
-
-            if (scaffoldSneakCommitted && sneakHeldTicks >= 22) {
-                badVantageUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 220);
-                skippedUntilTick.put(activeAction.targetPos(), localTick + 45);
-                clearActiveAim(mc);
-                return;
-            }
 
             if (aimReady) {
                 // Uses strictly synchronized mc.hitResult (refreshed via gameRenderer.pick(1.0F) after flush)
@@ -1878,21 +1868,13 @@ public final class HumanPlacer {
                     }
                     return;
                 } else {
-                    if (scaffoldSneakCommitted && ++lostLosGraceTicks <= 12) {
-                        mc.options.keyShift.setDown(true);
-                        mc.options.keyJump.setDown(player.getY() < scaffoldSneakStartY - 0.04);
-                        return;
-                    }
-                    if (scaffoldSneakCommitted) {
-                        mc.options.keyShift.setDown(true);
-                        mc.options.keyJump.setDown(player.getY() < scaffoldSneakStartY - 0.04);
-                    } else if (onScaffold || inWater) {
+                    if (onScaffold || inWater) {
                         mc.options.keyShift.setDown(false);
                         if (onScaffold) mc.options.keyJump.setDown(false);
                     }
 
                     boolean waitingForCrouch = activeAction.needsSneak() && !onScaffold && !player.isCrouching() && aimTicks < 12;
-                    if (!activeAction.needsJump() && !scaffoldSneakCommitted && !waitingForCrouch && ++blockedAimTicks >= 10) {
+                    if (!activeAction.needsJump() && !waitingForCrouch && ++blockedAimTicks >= 10) {
                         if (activeActionIsMistake) {
                             activeActionIsMistake = false;
                             clearActiveAim(mc);
@@ -1936,9 +1918,6 @@ public final class HumanPlacer {
                         return;
                     }
                 }
-            } else if (scaffoldSneakCommitted) {
-                mc.options.keyShift.setDown(true);
-                mc.options.keyJump.setDown(player.getY() < scaffoldSneakStartY - 0.04);
             } else if (onScaffold || inWater) {
                 mc.options.keyShift.setDown(false);
                 if (onScaffold) mc.options.keyJump.setDown(false);
@@ -2015,10 +1994,7 @@ public final class HumanPlacer {
                     && nextAction.kind() == ActionKind.PLACE
                     && !nextAction.needsJump() && !nextAction.needsSneak()
                     && localTick >= nextAllowedChangeMindTick && RNG.nextFloat() < 0.045f) {
-                Vec3 decoyPt = nextAction.hitPoint().add(
-                        (RNG.nextDouble() * 2.0 - 1.0) * 2.4,
-                        (RNG.nextDouble() * 2.0 - 0.5) * 1.4,
-                        (RNG.nextDouble() * 2.0 - 1.0) * 2.4);
+                Vec3 decoyPt = pickNaturalGlancePoint(mc, player, level, nextAction);
                 activeAction = new ActionCandidate(ActionKind.PLACE, nextAction.targetPos(), nextAction.desiredState(),
                         nextAction.clickedBlockPos(), nextAction.clickedFace(), decoyPt, Items.AIR, false, false, -50.0);
                 activeHotbarSlot = -1;
@@ -2048,9 +2024,10 @@ public final class HumanPlacer {
             }
 
             // Non-clicking glance false-start (~5.5%): look briefly at a real nearby block, friend, or horizon point
+            // Safe even while crouching on solid ground (never clicks or releases sneak keys)
             if (cfg.microMistakes && !standingScaffold && !player.isInWater()
                     && nextAction.kind() == ActionKind.PLACE
-                    && !nextAction.needsJump() && !nextAction.needsSneak()
+                    && !nextAction.needsJump()
                     && localTick >= nextAllowedLookOnlyTick && RNG.nextFloat() < 0.055f) {
                 Vec3 glancePt = pickNaturalGlancePoint(mc, player, level, nextAction);
                 activeAction = new ActionCandidate(ActionKind.PLACE, nextAction.targetPos(), nextAction.desiredState(),
@@ -2194,7 +2171,6 @@ public final class HumanPlacer {
             blockedAimTicks = 0;
             lostLosGraceTicks = 0;
             clickNoOpCount = 0;
-            scaffoldSneakCommitted = false;
             settleTicks = 0;
             miningTicks = 0;
             isBreakingActive = false;
@@ -2855,7 +2831,6 @@ public final class HumanPlacer {
         blockedAimTicks = 0;
         lostLosGraceTicks = 0;
         clickNoOpCount = 0;
-        scaffoldSneakCommitted = false;
         settleTicks = 0;
         miningTicks = 0;
         isBreakingActive = false;
@@ -4827,7 +4802,11 @@ public final class HumanPlacer {
             double safeMargin = (span <= 0.26) ? Math.min(0.015, span * 0.20) : Math.min(0.06, span * 0.18);
             return Mth.clamp(Mth.lerp(frac, min, max), min + safeMargin, max - safeMargin);
         }
-        if (span <= 0.26) return Mth.clamp((min + max) * 0.5 + (RNG.nextDouble() * 2.0 - 1.0) * span * 0.12, min + 0.01, max - 0.01);
+        if (span <= 0.26) {
+            double thinOffset = HumanRhythmEngine.softBound(RNG.nextGaussian() * span * 0.08, -span * 0.28, span * 0.28);
+            double thinMargin = Math.min(0.01, span * 0.15);
+            return Mth.clamp((min + max) * 0.5 + thinOffset, min + thinMargin, max - thinMargin);
+        }
         double margin = Math.min(0.045, span * 0.16);
         double j = Math.clamp(jitterAmt, 0.12f, 1.0f);
         double halfSpan = Math.min((0.30 * j + 0.06) * HumanRhythmEngine.getJitterScale(), span * 0.38);
@@ -5359,7 +5338,6 @@ public final class HumanPlacer {
         clickNoOpCount = 0;
         settleTicks = 0;
         requiredSettleTicks = 1;
-        scaffoldSneakCommitted = false;
         jumpTriggered = false;
         jumpAirTicks = 0;
         jumpAttempts = 0;
@@ -5395,7 +5373,6 @@ public final class HumanPlacer {
         blockedAimTicks = 0;
         lostLosGraceTicks = 0;
         clickNoOpCount = 0;
-        scaffoldSneakCommitted = false;
         settleTicks = 0;
         miningTicks = 0;
         isBreakingActive = false;

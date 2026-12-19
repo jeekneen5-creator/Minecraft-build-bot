@@ -20,14 +20,19 @@ public final class ReachCheck {
 
     private ReachCheck() {}
 
+    private static double effectiveReach(SleekConfig.VanillaParityConfig vp, double strictCap) {
+        if (vp.strictReachCap) return strictCap;
+        return Math.max(strictCap, Math.min(4.1, vp.softReachCeiling));
+    }
+
     public static double getPlaceReach(double fallback) {
         SleekConfig.VanillaParityConfig vp = SleekConfig.get().vanillaParity;
-        return vp.enforcePerFaceReach ? vp.maxPlaceReach : fallback;
+        return vp.enforcePerFaceReach ? effectiveReach(vp, vp.maxPlaceReach) : fallback;
     }
 
     public static double getBreakReach(double fallback) {
         SleekConfig.VanillaParityConfig vp = SleekConfig.get().vanillaParity;
-        return vp.enforcePerFaceReach ? vp.maxBreakReach : fallback;
+        return vp.enforcePerFaceReach ? effectiveReach(vp, vp.maxBreakReach) : fallback;
     }
 
     public static double getBuildReach(double fallback) {
@@ -115,7 +120,7 @@ public final class ReachCheck {
         if (player == null || hit == null || hit.getType() != HitResult.Type.BLOCK) return false;
         SleekConfig.VanillaParityConfig vp = SleekConfig.get().vanillaParity;
         double maxReach = vp.enforcePerFaceReach
-                ? (isBreak ? vp.maxBreakReach : vp.maxPlaceReach)
+                ? effectiveReach(vp, isBreak ? vp.maxBreakReach : vp.maxPlaceReach)
                 : 4.5;
         Vec3 eye = player.getEyePosition();
         BlockPos pos = hit.getBlockPos();

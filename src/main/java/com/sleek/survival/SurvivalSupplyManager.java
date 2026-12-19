@@ -1373,22 +1373,29 @@ public final class SurvivalSupplyManager {
                                     actionCooldown = humanUiDelayTicks(3, 6, 0.15f, 8, 13);
                                     return;
                                 }
+                                if (!ensureCursorHovered(mc, player.inventoryMenu, pendingSwapBagSlot, 0.18f)) return;
+                                if (!tryAcquireContainerClick("inv-merge-pickup")) { actionCooldown = 1; return; }
                                 mc.gameMode.handleContainerInput(
                                         player.inventoryMenu.containerId, pendingSwapBagSlot, 0, ContainerInput.PICKUP, player);
                                 mergeStage = 1;
-                                actionCooldown = fittsUiDelayTicks(player.inventoryMenu, 36 + pendingSwapHotbarSlot, 0.18f);
+                                actionCooldown = postClickDelayTicks(player.inventoryMenu, pendingSwapBagSlot, 0.18f);
                                 return;
                             } else if (mergeStage == 1) {
+                                int hotbarMenuSlot = 36 + pendingSwapHotbarSlot;
+                                if (!ensureCursorHovered(mc, player.inventoryMenu, hotbarMenuSlot, 0.18f)) return;
+                                if (!tryAcquireContainerClick("inv-merge-place")) { actionCooldown = 1; return; }
                                 mc.gameMode.handleContainerInput(
-                                        player.inventoryMenu.containerId, 36 + pendingSwapHotbarSlot, 0, ContainerInput.PICKUP, player);
+                                        player.inventoryMenu.containerId, hotbarMenuSlot, 0, ContainerInput.PICKUP, player);
                                 if (!player.containerMenu.getCarried().isEmpty()) {
                                     mergeStage = 2;
-                                    actionCooldown = fittsUiDelayTicks(player.inventoryMenu, pendingSwapBagSlot, 0.18f);
+                                    actionCooldown = postClickDelayTicks(player.inventoryMenu, hotbarMenuSlot, 0.18f);
                                     return;
                                 }
                                 mergeStage = 0;
                             } else {
                                 if (!player.containerMenu.getCarried().isEmpty()) {
+                                    if (!ensureCursorHovered(mc, player.inventoryMenu, pendingSwapBagSlot, 0.16f)) return;
+                                    if (!tryAcquireContainerClick("inv-merge-return")) { actionCooldown = 1; return; }
                                     mc.gameMode.handleContainerInput(
                                             player.inventoryMenu.containerId, pendingSwapBagSlot, 0, ContainerInput.PICKUP, player);
                                 }
@@ -1403,20 +1410,24 @@ public final class SurvivalSupplyManager {
                                     actionCooldown = humanUiDelayTicks(3, 6, 0.15f, 8, 13);
                                     return;
                                 }
+                                if (!ensureCursorHovered(mc, player.inventoryMenu, pendingSwapBagSlot, 0.20f)) return;
+                                if (!tryAcquireContainerClick("inv-swap-pickup")) { actionCooldown = 1; return; }
                                 mc.gameMode.handleContainerInput(
                                         player.inventoryMenu.containerId, pendingSwapBagSlot, 0, ContainerInput.PICKUP, player);
                                 if (dragSlipEmptySlot >= 9 && dragSlipEmptySlot < 36
                                         && player.getInventory().getItem(dragSlipEmptySlot).isEmpty()) {
                                     mergeStage = 10; // Accidental drop into neighbor empty slot before correcting
-                                    actionCooldown = fittsUiDelayTicks(player.inventoryMenu, dragSlipEmptySlot, 0.15f);
+                                    actionCooldown = postClickDelayTicks(player.inventoryMenu, pendingSwapBagSlot, 0.15f);
                                 } else {
                                     mergeStage = 1;
-                                    actionCooldown = fittsUiDelayTicks(player.inventoryMenu, 36 + pendingSwapHotbarSlot, 0.20f);
+                                    actionCooldown = postClickDelayTicks(player.inventoryMenu, pendingSwapBagSlot, 0.20f);
                                 }
                                 return;
                             } else if (mergeStage == 10) {
                                 if (!player.containerMenu.getCarried().isEmpty()
                                         && player.getInventory().getItem(dragSlipEmptySlot).isEmpty()) {
+                                    if (!ensureCursorHovered(mc, player.inventoryMenu, dragSlipEmptySlot, 0.15f)) return;
+                                    if (!tryAcquireContainerClick("inv-swap-slip-drop")) { actionCooldown = 1; return; }
                                     mc.gameMode.handleContainerInput(
                                             player.inventoryMenu.containerId, dragSlipEmptySlot, 0, ContainerInput.PICKUP, player);
                                     mergeStage = 11;
@@ -1427,30 +1438,39 @@ public final class SurvivalSupplyManager {
                                 actionCooldown = fittsUiDelayTicks(player.inventoryMenu, 36 + pendingSwapHotbarSlot, 0.18f);
                                 return;
                             } else if (mergeStage == 11) {
+                                if (!ensureCursorHovered(mc, player.inventoryMenu, dragSlipEmptySlot, 0.20f)) return;
+                                if (!tryAcquireContainerClick("inv-swap-slip-pickup")) { actionCooldown = 1; return; }
                                 mc.gameMode.handleContainerInput(
                                         player.inventoryMenu.containerId, dragSlipEmptySlot, 0, ContainerInput.PICKUP, player);
                                 dragSlipEmptySlot = -1;
                                 mergeStage = 1;
-                                actionCooldown = fittsUiDelayTicks(player.inventoryMenu, 36 + pendingSwapHotbarSlot, 0.20f);
+                                actionCooldown = postClickDelayTicks(player.inventoryMenu, 36 + pendingSwapHotbarSlot, 0.20f);
                                 return;
                             } else if (mergeStage == 1) {
+                                int hotbarMenuSlot = 36 + pendingSwapHotbarSlot;
+                                if (!ensureCursorHovered(mc, player.inventoryMenu, hotbarMenuSlot, 0.18f)) return;
+                                if (!tryAcquireContainerClick("inv-swap-place")) { actionCooldown = 1; return; }
                                 mc.gameMode.handleContainerInput(
-                                        player.inventoryMenu.containerId, 36 + pendingSwapHotbarSlot, 0, ContainerInput.PICKUP, player);
+                                        player.inventoryMenu.containerId, hotbarMenuSlot, 0, ContainerInput.PICKUP, player);
                                 if (!player.containerMenu.getCarried().isEmpty()) {
                                     mergeStage = 2;
-                                    actionCooldown = fittsUiDelayTicks(player.inventoryMenu, pendingSwapBagSlot, 0.18f);
+                                    actionCooldown = postClickDelayTicks(player.inventoryMenu, hotbarMenuSlot, 0.18f);
                                     return;
                                 }
                                 mergeStage = 0;
                             } else {
                                 if (!player.containerMenu.getCarried().isEmpty()) {
+                                    if (!ensureCursorHovered(mc, player.inventoryMenu, pendingSwapBagSlot, 0.16f)) return;
+                                    if (!tryAcquireContainerClick("inv-swap-return")) { actionCooldown = 1; return; }
                                     mc.gameMode.handleContainerInput(
                                             player.inventoryMenu.containerId, pendingSwapBagSlot, 0, ContainerInput.PICKUP, player);
                                 }
                                 mergeStage = 0;
                             }
                         } else {
-                            swapBagToHotbar(mc, player, pendingSwapBagSlot, pendingSwapHotbarSlot);
+                            if (!swapBagToHotbar(mc, player, pendingSwapBagSlot, pendingSwapHotbarSlot)) {
+                                return;
+                            }
                         }
                     }
                 }
@@ -1477,20 +1497,26 @@ public final class SurvivalSupplyManager {
                             actionCooldown = humanUiDelayTicks(3, 6, 0.20f, 8, 14);
                             return;
                         }
+                        if (!ensureCursorHovered(mc, player.inventoryMenu, tidyBagFromSlot, 0.18f)) return;
+                        if (!tryAcquireContainerClick("inv-tidy-pickup")) { actionCooldown = 1; return; }
                         mc.gameMode.handleContainerInput(
                                 player.inventoryMenu.containerId, tidyBagFromSlot, 0, ContainerInput.PICKUP, player);
                         tidyStage = 1;
-                        actionCooldown = fittsUiDelayTicks(player.inventoryMenu, tidyBagToSlot, 0.18f);
+                        actionCooldown = postClickDelayTicks(player.inventoryMenu, tidyBagFromSlot, 0.18f);
                         return;
                     } else if (tidyStage == 1) {
+                        if (!ensureCursorHovered(mc, player.inventoryMenu, tidyBagToSlot, 0.16f)) return;
+                        if (!tryAcquireContainerClick("inv-tidy-place")) { actionCooldown = 1; return; }
                         mc.gameMode.handleContainerInput(
                                 player.inventoryMenu.containerId, tidyBagToSlot, 0, ContainerInput.PICKUP, player);
                         if (!player.containerMenu.getCarried().isEmpty()) {
                             tidyStage = 2;
-                            actionCooldown = fittsUiDelayTicks(player.inventoryMenu, tidyBagFromSlot, 0.16f);
+                            actionCooldown = postClickDelayTicks(player.inventoryMenu, tidyBagToSlot, 0.16f);
                             return;
                         }
                     } else if (!player.containerMenu.getCarried().isEmpty()) {
+                        if (!ensureCursorHovered(mc, player.inventoryMenu, tidyBagFromSlot, 0.15f)) return;
+                        if (!tryAcquireContainerClick("inv-tidy-return")) { actionCooldown = 1; return; }
                         mc.gameMode.handleContainerInput(
                                 player.inventoryMenu.containerId, tidyBagFromSlot, 0, ContainerInput.PICKUP, player);
                     }
@@ -1509,8 +1535,10 @@ public final class SurvivalSupplyManager {
                             ? pendingSwapBagSlot
                             : findEmptyPlayerMenuSlot(player.inventoryMenu, player.getInventory(), player.containerMenu.getCarried());
                     if (putBack >= 0) {
+                        if (!ensureCursorHovered(mc, player.inventoryMenu, putBack, 0.10f)) return;
+                        if (!tryAcquireContainerClick("inv-close-putback")) { actionCooldown = 1; return; }
                         mc.gameMode.handleContainerInput(player.inventoryMenu.containerId, putBack, 0, ContainerInput.PICKUP, player);
-                        actionCooldown = humanUiDelayTicks(2, 5, 0.10f, 6, 9);
+                        actionCooldown = postClickDelayTicks(player.inventoryMenu, putBack, 0.10f);
                         return;
                     }
                 }
@@ -1833,10 +1861,12 @@ public final class SurvivalSupplyManager {
             ItemStack carried = menu.getCarried();
             if (pendingPickupAll && pickupAllSlot >= 0 && pickupAllSlot < menu.slots.size()) {
                 int gatherSlot = pickupAllSlot;
+                if (!ensureCursorHovered(mc, menu, gatherSlot, 0.12f)) return;
+                if (!tryAcquireContainerClick("chest-pickup-all")) { actionCooldown = 1; return; }
                 pendingPickupAll = false;
                 pickupAllSlot = -1;
                 mc.gameMode.handleContainerInput(menu.containerId, gatherSlot, 0, ContainerInput.PICKUP_ALL, player);
-                actionCooldown = fittsUiDelayTicks(menu, Math.max(0, cursorSwapPlayerMenuSlot), 0.16f);
+                actionCooldown = postClickDelayTicks(menu, Math.max(0, cursorSwapPlayerMenuSlot), 0.16f);
                 return;
             }
             pendingPickupAll = false;
@@ -1846,6 +1876,7 @@ public final class SurvivalSupplyManager {
                 if (ps.container == inv && ps.mayPlace(carried)) {
                     int clickedSlot = cursorSwapPlayerMenuSlot;
                     if (!ensureCursorHovered(mc, menu, clickedSlot, 0.20f)) return;
+                    if (!tryAcquireContainerClick("chest-swap-player-place")) { actionCooldown = 1; return; }
                     mc.gameMode.handleContainerInput(menu.containerId, clickedSlot, 0, ContainerInput.PICKUP, player);
                     cursorSwapPlayerMenuSlot = -1;
                     actionCooldown = postClickDelayTicks(menu, clickedSlot, 0.20f);
@@ -1858,6 +1889,7 @@ public final class SurvivalSupplyManager {
                 if (cs.mayPlace(carried)) {
                     int clickedSlot = cursorSwapChestMenuSlot;
                     if (!ensureCursorHovered(mc, menu, clickedSlot, 0.20f)) return;
+                    if (!tryAcquireContainerClick("chest-swap-chest-place")) { actionCooldown = 1; return; }
                     mc.gameMode.handleContainerInput(menu.containerId, clickedSlot, 0, ContainerInput.PICKUP, player);
                     cursorSwapChestMenuSlot = -1;
                     actionCooldown = postClickDelayTicks(menu, clickedSlot, 0.20f);
@@ -1869,6 +1901,7 @@ public final class SurvivalSupplyManager {
             if (returnSlot < 0) returnSlot = findEmptyPlayerMenuSlot(menu, inv, carried);
             if (returnSlot >= 0) {
                 if (!ensureCursorHovered(mc, menu, returnSlot, 0.15f)) return;
+                if (!tryAcquireContainerClick("chest-carried-return")) { actionCooldown = 1; return; }
                 mc.gameMode.handleContainerInput(menu.containerId, returnSlot, 0, ContainerInput.PICKUP, player);
                 actionCooldown = postClickDelayTicks(menu, returnSlot, 0.15f);
                 return;
@@ -1892,6 +1925,7 @@ public final class SurvivalSupplyManager {
             }
             if (emptyChestSlot >= 0) {
                 if (!ensureCursorHovered(mc, menu, emptyChestSlot, 0.45f)) return;
+                if (!tryAcquireContainerClick("chest-empty-misclick")) { actionCooldown = 1; return; }
                 chestMisclickDoneThisTrip = true;
                 mc.gameMode.handleContainerInput(menu.containerId, emptyChestSlot, 0, ContainerInput.PICKUP, player);
                 actionCooldown = postClickDelayTicks(menu, emptyChestSlot, 0.45f);
@@ -1994,6 +2028,7 @@ public final class SurvivalSupplyManager {
 
             if (bestFitSlot >= 0) {
                 if (!ensureCursorHovered(mc, menu, bestFitSlot, 0.26f)) return;
+                if (!tryAcquireContainerClick("chest-take-item")) { actionCooldown = 1; return; }
                 ItemStack fitStack = menu.slots.get(bestFitSlot).getItem();
                 Item takenItem = fitStack.getItem();
                 int reqCount = needed.getOrDefault(takenItem, 0);
@@ -2050,6 +2085,7 @@ public final class SurvivalSupplyManager {
                     int emptyChestSlot = findEmptyContainerSlot(menu, inv, depositStack);
                     if (emptyChestSlot >= 0) {
                         if (!ensureCursorHovered(mc, menu, depositMenuSlot, 0.24f)) return;
+                        if (!tryAcquireContainerClick("chest-deposit-quick")) { actionCooldown = 1; return; }
                         depositedItemsThisTrip.add(depositItem);
                         lootBlockedDepositSlots.add(bestSwapDepositInv);
                         mc.gameMode.handleContainerInput(menu.containerId, depositMenuSlot, 0, ContainerInput.QUICK_MOVE, player);
@@ -2057,6 +2093,7 @@ public final class SurvivalSupplyManager {
                         return;
                     } else if (menu.slots.get(bestSwapSlot).mayPlace(depositStack)) {
                         if (!ensureCursorHovered(mc, menu, bestSwapSlot, 0.22f)) return;
+                        if (!tryAcquireContainerClick("chest-swap-pickup")) { actionCooldown = 1; return; }
                         depositedItemsThisTrip.add(depositItem);
                         withdrawnItemsThisTrip.add(takeItem);
                         ToolKind takenTool = classifyUtilityTool(takeItem);
@@ -2089,8 +2126,10 @@ public final class SurvivalSupplyManager {
                 int putSlot = findEmptyContainerSlot(player.containerMenu, player.getInventory(), carried);
                 if (putSlot < 0) putSlot = findEmptyPlayerMenuSlot(player.containerMenu, player.getInventory(), carried);
                 if (putSlot >= 0) {
+                    if (!ensureCursorHovered(mc, player.containerMenu, putSlot, 0.15f)) return;
+                    if (!tryAcquireContainerClick("chest-close-putback")) { actionCooldown = 1; return; }
                     mc.gameMode.handleContainerInput(player.containerMenu.containerId, putSlot, 0, ContainerInput.PICKUP, player);
-                    actionCooldown = humanUiDelayTicks(3, 6, 0.15f, 8, 13);
+                    actionCooldown = postClickDelayTicks(player.containerMenu, putSlot, 0.15f);
                     return;
                 }
             }
@@ -3561,8 +3600,17 @@ public final class SurvivalSupplyManager {
         return StationaryGate.getConsecutiveStationaryTicks() >= 1;
     }
 
-    private static void swapBagToHotbar(Minecraft mc, LocalPlayer player, int mainBagSlot, int hotbarSlot) {
-        if (!isSafeForInventoryClick(mc, player, true)) return;
+    private static boolean tryAcquireContainerClick(String actionDesc) {
+        return ClickArbiter.tryAcquireClick(ClickArbiter.Source.SURVIVAL_SUPPLY, actionDesc);
+    }
+
+    private static boolean swapBagToHotbar(Minecraft mc, LocalPlayer player, int mainBagSlot, int hotbarSlot) {
+        if (!isSafeForInventoryClick(mc, player, true)) return true;
+        if (!ensureCursorHovered(mc, player.inventoryMenu, mainBagSlot, 0.18f)) return false;
+        if (!tryAcquireContainerClick("inv-hotkey-swap")) {
+            actionCooldown = 1;
+            return false;
+        }
         mc.gameMode.handleContainerInput(
                 player.inventoryMenu.containerId,
                 mainBagSlot,
@@ -3570,6 +3618,7 @@ public final class SurvivalSupplyManager {
                 ContainerInput.SWAP,
                 player
         );
+        return true;
     }
 
     private static int findHotbarFood(Inventory inv) {

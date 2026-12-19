@@ -59,6 +59,16 @@ public final class StaffSafetyGuard {
             "[staff]", "[mod]", "[moderator]", "[admin]", "[helper]", "[sr.mod]", "[owner]"
     };
 
+    private static final String[] BENIGN_BROADCAST_PATTERNS = {
+            "has made the advancement", "has completed the challenge", "has reached the goal",
+            "welcome back", "welcome to ", "joined the game", "left the game",
+            "was slain by", "was shot by", "was blown up by", "was killed by",
+            "fell from a high place", "hit the ground too hard", "drowned", "tried to swim in lava",
+            "burned to death", "went up in flames", "starved to death", "suffocated in a wall",
+            "discovered the floor was lava", "experienced kinetic energy", "froze to death",
+            "withered away", "fell out of the world", "voted for the server", "is now sleeping"
+    };
+
     private StaffSafetyGuard() {}
 
     /**
@@ -182,10 +192,11 @@ public final class StaffSafetyGuard {
 
         if (!cfg.pauseOnServerPrompt) return;
 
-        // 3. Server Title / Subtitle
+        // 3. Server Title / Subtitle (scoped to prompt, direct/staff, or player-mention keywords so routine banners don't false-trigger)
         if (simple.contains("SetTitleText") || simple.contains("SetSubtitleText")) {
             String text = extractPacketText(packet);
-            if (text != null && !text.isBlank()) {
+            if (text != null && !text.isBlank()
+                    && (containsPromptKeyword(text) || containsDirectOrStaffMarker(text) || mentionsLocalPlayer(text))) {
                 pendingPromptNotice.compareAndSet(null,
                         "§e[Sleek] Paused — server title alert: " + abbreviate(text, 44));
             }
@@ -319,6 +330,13 @@ public final class StaffSafetyGuard {
         return false;
     }
 
+    private static boolean isBenignBroadcast(String lowerClean) {
+        for (String p : BENIGN_BROADCAST_PATTERNS) {
+            if (lowerClean.contains(p)) return true;
+        }
+        return false;
+    }
+
     private static boolean mentionsLocalPlayer(String text) {
         try {
             Minecraft mc = Minecraft.getInstance();
@@ -329,6 +347,9 @@ public final class StaffSafetyGuard {
             String lowerName = myName.toLowerCase(Locale.ROOT);
             // Avoid matching our own outgoing chat prefix "<MyName> ..."
             if (clean.startsWith("<" + lowerName + ">") || clean.startsWith(lowerName + ":")) {
+                return false;
+            }
+            if (isBenignBroadcast(clean)) {
                 return false;
             }
             Pattern pattern = cachedMentionPattern;

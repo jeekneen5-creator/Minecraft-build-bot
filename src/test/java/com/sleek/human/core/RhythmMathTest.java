@@ -85,7 +85,9 @@ class RhythmMathTest {
 
         rm.recordMicroError();
         float afterError = rm.getPostErrorSlowdown();
-        assertTrue(afterError > 0.06f && afterError < 0.29f, "Unexpected post-error slowdown: " + afterError);
+        double ceiling = rm.getErrorCeiling();
+        assertTrue(afterError > 0.05f && afterError < ceiling * 1.05,
+                "Unexpected post-error slowdown: " + afterError + " (ceiling=" + ceiling + ")");
 
         for (int i = 0; i < 10; i++) {
             rm.recordAction(true);
@@ -203,5 +205,73 @@ class RhythmMathTest {
         float orthoFatigued = RhythmMath.computeOrthoNudgeProb(+2.0, -2.0, 0.25);
         assertTrue(orthoFatigued > orthoCalm);
         assertTrue(orthoCalm >= 0.16f && orthoFatigued <= 0.52f);
+    }
+
+    @Test
+    void all43AnchorsStayFiniteAndWithinBoundsAcrossDrift() {
+        assertEquals(43, RhythmMath.NUM_ANCHORS, "Expected unified 43-anchor schema in RhythmMath");
+        RhythmMath rm = new RhythmMath(new Random(2027L));
+        double[] initial = new double[RhythmMath.NUM_ANCHORS];
+        for (int i = 0; i < RhythmMath.NUM_ANCHORS; i++) {
+            double v = rm.composeAnchor(i);
+            assertTrue(Double.isFinite(v), "Initial anchor " + i + " must be finite");
+            if (rm.hasAnchorBound(i)) {
+                assertTrue(v > rm.getAnchorLo(i) && v < rm.getAnchorHi(i),
+                        "Initial anchor " + i + " out of soft bounds: " + v);
+            }
+            initial[i] = v;
+        }
+
+        for (int step = 0; step < 1500; step++) {
+            rm.recordAction(step % 4 != 0);
+            rm.driftLookParams();
+            rm.driftNavigationParams();
+            if (step % 150 == 0) {
+                for (int i = 0; i < RhythmMath.NUM_ANCHORS; i++) {
+                    double v = rm.composeAnchor(i);
+                    assertTrue(Double.isFinite(v), "Anchor " + i + " became non-finite at step " + step);
+                    if (rm.hasAnchorBound(i)) {
+                        assertTrue(v >= rm.getAnchorLo(i) && v <= rm.getAnchorHi(i),
+                                "Anchor " + i + " exceeded soft bounds at step " + step + ": " + v);
+                    }
+                }
+            }
+        }
+
+        int driftedCount = 0;
+        for (int i = 0; i < RhythmMath.NUM_ANCHORS; i++) {
+            if (Math.abs(rm.composeAnchor(i) - initial[i]) > 1.0e-9) {
+                driftedCount++;
+            }
+        }
+        assertEquals(RhythmMath.NUM_ANCHORS, driftedCount,
+                "Expected all 43 anchors to drift across action/look/navigation updates");
+    }
+
+    @Test
+    void resetSessionPersonalityRedrawsStateAndPreservesSignCoupling() {
+        RhythmMath rm = new RhythmMath(new Random(555L));
+        for (int i = 0; i < 40; i++) {
+            rm.recordAction(true);
+        }
+        rm.recordMicroError();
+        assertTrue(rm.getFatigueLevel() > 0.0f);
+        assertTrue(rm.getPostErrorSlowdown() > 0.0f);
+
+        float domBefore = rm.getDominantDir();
+        assertEquals(-Math.signum(domBefore), Math.signum(rm.getRecoilBiasCountsX()), 1e-6f);
+        assertTrue(rm.getHandednessMultiplier(domBefore * 10.0f) > rm.getHandednessMultiplier(-domBefore * 10.0f));
+
+        double prevOmega = rm.getHeadSpringOmegaScale();
+        double prevWalkPitch = rm.getWalkPitchBiasDeg();
+        rm.resetSessionPersonality();
+
+        assertEquals(0.0f, rm.getFatigueLevel(), 1e-7f);
+        assertEquals(0.0f, rm.getPostErrorSlowdown(), 1e-7f);
+        float domAfter = rm.getDominantDir();
+        assertEquals(-Math.signum(domAfter), Math.signum(rm.getRecoilBiasCountsX()), 1e-6f);
+        assertTrue(Math.abs(rm.getHeadSpringOmegaScale() - prevOmega) > 1.0e-9
+                        || Math.abs(rm.getWalkPitchBiasDeg() - prevWalkPitch) > 1.0e-9,
+                "resetSessionPersonality should redraw session anchors");
     }
 }

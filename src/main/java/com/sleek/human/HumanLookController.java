@@ -559,25 +559,37 @@ public final class HumanLookController {
      */
     public static boolean isClickWindowReady(float maxTolDeg) {
         SleekConfig cfg = SleekConfig.get();
+        boolean freezeRot = cfg.vanillaParity != null && cfg.vanillaParity.freezeRotationOnClick;
         boolean allowSoftFlow = cfg.naturalFlowPlacement
                 && cfg.vanillaParity != null
                 && cfg.vanillaParity.allowSoftMotionClicks;
-        if (cfg.vanillaParity != null && cfg.vanillaParity.freezeRotationOnClick && !allowSoftFlow) {
+        if (freezeRot && !allowSoftFlow) {
             return isFrozenSettled(maxTolDeg);
         }
         Minecraft mc = Minecraft.getInstance();
         if (!active || targetPoint == null || mc.player == null) return false;
         if (pendingCountsX != 0L || pendingCountsY != 0L) return false;
-        long maxLastCounts = allowSoftFlow ? 5L : 10L;
+        long maxLastCounts = allowSoftFlow ? 2L : 6L;
         if (lastFlushedCountsMag > maxLastCounts) return false;
         if (!springSettled && (!springCorrectivePhase || springCorrectDwellTicks > 0 || elapsedTicks < minSpringTicks)) {
             return false;
+        }
+        if (freezeRot) {
+            LocalPlayerAccessor acc = (LocalPlayerAccessor) mc.player;
+            float maxSentDrift = Math.min(1.25f, Math.max(0.35f, getMouseGcd() * 2.5f + 0.15f));
+            if (Math.abs(Mth.wrapDegrees(mc.player.getYRot() - acc.sleek$getLastSentYRot())) > maxSentDrift
+                    || Math.abs(mc.player.getXRot() - acc.sleek$getLastSentXRot()) > maxSentDrift) {
+                return false;
+            }
         }
 
         float[] ideal = computeAngles(effectiveAimEye(mc.player), targetPoint);
         float dy = Math.abs(Mth.wrapDegrees(ideal[0] + endBiasYaw - mc.player.getYRot()));
         float dp = Math.abs(Mth.clamp(ideal[1] + endBiasPitch, -90.0f, 90.0f) - mc.player.getXRot());
-        return dy < maxTolDeg && dp < maxTolDeg;
+        float effTol = allowSoftFlow
+                ? Math.min(maxTolDeg, Math.max(1.25f, getMouseGcd() * 1.5f + 0.35f))
+                : maxTolDeg;
+        return dy < effTol && dp < effTol;
     }
 
     /**
@@ -666,24 +678,46 @@ public final class HumanLookController {
             return false;
         }
         boolean turned = false;
-        lastFlushedCountsMag = Math.abs(pendingCountsX) + Math.abs(pendingCountsY);
         double sensCube8 = getVanillaSensitivityFactor();
         double degPerCount = sensCube8 * 0.15;
         lastTickDeltaYaw = (float) (tickTotalCountsX * degPerCount);
         lastTickDeltaPitch = (float) (tickTotalCountsY * degPerCount);
-        if (player != null && (mc == null || mc.gui.screen() == null)
-                && (pendingCountsX != 0L || pendingCountsY != 0L)) {
+        long totalPendingMag = Math.abs(pendingCountsX) + Math.abs(pendingCountsY);
+        if (player != null && (mc == null || mc.gui.screen() == null) && totalPendingMag > 0L) {
+            double maxTickDeg = Mth.lerp(SleekConfig.get().aimSmoothness, 26.0f, 15.5f);
+            long maxFlushCounts = degPerCount > 1.0e-7
+                    ? Math.max(8L, Math.round(maxTickDeg / degPerCount))
+                    : totalPendingMag;
             long flushedX = pendingCountsX;
             long flushedY = pendingCountsY;
+            if (totalPendingMag > maxFlushCounts) {
+                double scale = (double) maxFlushCounts / (double) totalPendingMag;
+                flushedX = Math.round(pendingCountsX * scale);
+                flushedY = Math.round(pendingCountsY * scale);
+                if (flushedX == 0L && flushedY == 0L) {
+                    if (Math.abs(pendingCountsX) >= Math.abs(pendingCountsY)) {
+                        flushedX = Long.signum(pendingCountsX);
+                    } else {
+                        flushedY = Long.signum(pendingCountsY);
+                    }
+                }
+                flushedX = clampTowardPending(flushedX, pendingCountsX);
+                flushedY = clampTowardPending(flushedY, pendingCountsY);
+            }
+            lastFlushedCountsMag = Math.abs(flushedX) + Math.abs(flushedY);
             player.turn(flushedX * sensCube8, flushedY * sensCube8);
             ManualInputGuard.advanceExpectedLook(player, (float) (flushedX * degPerCount), (float) (flushedY * degPerCount));
+            pendingCountsX -= flushedX;
+            pendingCountsY -= flushedY;
             turned = true;
+        } else {
+            lastFlushedCountsMag = 0L;
+            pendingCountsX = 0L;
+            pendingCountsY = 0L;
         }
-        pendingCountsX = 0L;
-        pendingCountsY = 0L;
-        tickTotalCountsX = 0L;
-        tickTotalCountsY = 0L;
-        tickTraveledCountsMag = 0.0;
+        tickTotalCountsX = pendingCountsX;
+        tickTotalCountsY = pendingCountsY;
+        tickTraveledCountsMag = Math.hypot(pendingCountsX, pendingCountsY);
         carryX = 0.0;
         carryY = 0.0;
         long now = System.nanoTime();

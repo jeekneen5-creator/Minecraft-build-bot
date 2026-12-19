@@ -100,8 +100,10 @@ public class SleekConfig {
 
         // Commit 5: Per-Face Reach Cap (FarPlace)
         public boolean enforcePerFaceReach = true;      // Measure closest point on clicked block face + live hit point
-        public double maxPlaceReach = 3.0;              // Hard place/interact reach cap (blocks)
-        public double maxBreakReach = 3.0;              // Hard break reach cap (blocks)
+        public boolean strictReachCap = true;           // true = enforce maxPlaceReach/maxBreakReach strictly (default 3.0b); false = allow softReachCeiling (up to 4.1b)
+        public double maxPlaceReach = 3.0;              // Strict place/interact reach cap (blocks)
+        public double maxBreakReach = 3.0;              // Strict break reach cap (blocks)
+        public double softReachCeiling = 3.8;           // Natural soft reach ceiling when strictReachCap is false (blocks, clamped 3.0..4.1)
 
         // Commit 6: ±180° Yaw Unwrap + Walk-Blend Continuity
         public boolean unwrapYawTurns = true;           // Continuous yaw unwrapping + per-tick speed cap + walk-blend tick
@@ -129,6 +131,7 @@ public class SleekConfig {
             this.minStationaryTicks = Math.clamp(this.minStationaryTicks, 1, 5);
             this.maxPlaceReach = Math.clamp(Double.isFinite(this.maxPlaceReach) ? this.maxPlaceReach : 3.0, 2.5, 4.5);
             this.maxBreakReach = Math.clamp(Double.isFinite(this.maxBreakReach) ? this.maxBreakReach : 3.0, 2.5, 4.5);
+            this.softReachCeiling = Math.clamp(Double.isFinite(this.softReachCeiling) ? this.softReachCeiling : 3.8, 3.0, 4.1);
             if (this.registerChannelWhitelist == null) this.registerChannelWhitelist = new ArrayList<>();
             if (this.suppressedTranslationPrefixes == null) {
                 this.suppressedTranslationPrefixes = new ArrayList<>(List.of("key.sleek.", "sleek.", "key.category.sleek."));
