@@ -497,9 +497,7 @@ public final class HumanRhythmEngine {
             pinkSum = pinkSum - PINK_ROWS[changed] + nextVal;
             PINK_ROWS[changed] = nextVal;
         }
-        double white = RNG.nextGaussian() * 0.14;
-        double raw = (pinkSum / PINK_OCTAVES) * 0.85 + white;
-        currentPink = Math.tanh(raw);
+        currentPink = RhythmMath.computePinkNoiseSample(pinkSum, RNG);
         return (float) currentPink;
     }
 
@@ -864,13 +862,11 @@ public final class HumanRhythmEngine {
 
     /** Drifting probability of finger micro-recoil after a click (modulated by arousal, steadiness & fatigue). */
     public static float getClickRecoilProb() {
-        double raw = 0.38 + 0.08 * getLatent(LAT_AROUSAL) - 0.06 * getLatent(LAT_STEADINESS) + fatigueLevel * 0.32;
-        return (float) softBound(raw, 0.22, 0.62);
+        return RhythmMath.computeClickRecoilProb(getLatent(LAT_AROUSAL), getLatent(LAT_STEADINESS), fatigueLevel);
     }
 
     /** Drifting probability of a ±1 orthogonal wrist nudge on horizontal swipes. */
     public static float getOrthoNudgeProb() {
-        double raw = 0.31 + 0.06 * getLatent(LAT_AROUSAL) - 0.05 * getLatent(LAT_STEADINESS) + fatigueLevel * 0.24;
-        return (float) softBound(raw, 0.16, 0.52);
+        return RhythmMath.computeOrthoNudgeProb(getLatent(LAT_AROUSAL), getLatent(LAT_STEADINESS), fatigueLevel);
     }
 }

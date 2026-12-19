@@ -205,6 +205,8 @@ public final class HumanPlacer {
     private static int deepAfkInitialTicks = 0;
     private static int damageReactDelayTicks = -1;
     private static float pendingDamageInitialHealth = -1f;
+    private static int hazardReactDelayTicks = -1;
+    private static String pendingHazardPauseMessage = null;
     private static long lastIgnoredFallTick = -1000L;
     private static Vec3 lastObservedPlayerPos = null;
     private static int lastObservedPlayerId = -1;
@@ -380,6 +382,8 @@ public final class HumanPlacer {
         deepAfkInitialTicks = 0;
         damageReactDelayTicks = -1;
         pendingDamageInitialHealth = -1f;
+        hazardReactDelayTicks = -1;
+        pendingHazardPauseMessage = null;
         lastObservedPlayerPos = null;
         surfaceAirThreshold = HumanRhythmEngine.exGaussianTicks(118.0, 18.0, 24.0, 80, 195);
         postSneakHoldTicks = 0;
@@ -934,12 +938,32 @@ public final class HumanPlacer {
 
         float hp = player.getHealth();
         if (cfg.pauseOnDamage) {
-            if (player.isInLava() || (player.isOnFire() && !player.fireImmune()) || hp < cfg.minHealthHearts * 2.0f) {
+            if (hazardReactDelayTicks >= 0) {
+                HumanLookController.tick(player);
+                if (--hazardReactDelayTicks < 0) {
+                    String msg = pendingHazardPauseMessage != null
+                            ? pendingHazardPauseMessage
+                            : "§c[Sleek] Emergency Pause — Hazard Detected!";
+                    pendingHazardPauseMessage = null;
+                    pauseWithNotice(mc, msg);
+                }
+                lastKnownHealth = hp;
+                return;
+            }
+            boolean inFireOrLava = player.isInLava() || (player.isOnFire() && !player.fireImmune());
+            if (inFireOrLava || hp < cfg.minHealthHearts * 2.0f) {
                 damageReactDelayTicks = -1;
                 pendingDamageInitialHealth = -1f;
-                pauseWithNotice(mc, (player.isInLava() || (player.isOnFire() && !player.fireImmune()))
+                String msg = inFireOrLava
                         ? "§c[Sleek] Emergency Pause — Fire / Lava Hazard!"
-                        : "§c[Sleek] Emergency Pause — Low Health!");
+                        : "§c[Sleek] Emergency Pause — Low Health!";
+                // Keep emergency pause instant when health is already critically low (<= 3 hearts)
+                if (hp <= 6.0f) {
+                    pauseWithNotice(mc, msg);
+                } else {
+                    pendingHazardPauseMessage = msg;
+                    hazardReactDelayTicks = HumanRhythmEngine.exGaussianTicks(2.0, 0.5, 0.6, 1, 3);
+                }
                 lastKnownHealth = hp;
                 return;
             }
@@ -950,8 +974,17 @@ public final class HumanPlacer {
                         c -> c.isAlive() && (c.distanceToSqr(player) <= 5.5 * 5.5
                                 || ((c.isIgnited() || c.getSwellDir() > 0) && c.distanceToSqr(player) <= 7.5 * 7.5)));
                 if (!creepers.isEmpty()) {
-                    if (cfg.glanceAtPlayers) HumanLookController.aimAt(creepers.getFirst().getEyePosition());
-                    pauseWithNotice(mc, "§c[Sleek] Emergency Pause — Creeper Nearby!");
+                    var creeper = creepers.getFirst();
+                    boolean urgentFuse = creeper.isIgnited() || creeper.getSwellDir() > 0;
+                    if (cfg.glanceAtPlayers && player.hasLineOfSight(creeper)) {
+                        HumanLookController.aimAt(creeper.getEyePosition());
+                        pendingHazardPauseMessage = "§c[Sleek] Emergency Pause — Creeper Nearby!";
+                        hazardReactDelayTicks = urgentFuse
+                                ? HumanRhythmEngine.exGaussianTicks(1.5, 0.4, 0.5, 1, 2)
+                                : HumanRhythmEngine.exGaussianTicks(2.8, 0.7, 0.9, 2, 5);
+                    } else {
+                        pauseWithNotice(mc, "§c[Sleek] Emergency Pause — Creeper Nearby!");
+                    }
                     lastKnownHealth = hp;
                     return;
                 }
@@ -963,8 +996,14 @@ public final class HumanPlacer {
                                 && m.distanceToSqr(player) <= 3.8 * 3.8
                                 && player.hasLineOfSight(m));
                 if (!hostiles.isEmpty()) {
-                    if (cfg.glanceAtPlayers) HumanLookController.aimAt(hostiles.getFirst().getEyePosition());
-                    pauseWithNotice(mc, "§c[Sleek] Emergency Pause — Hostile Mob Nearby!");
+                    var hostile = hostiles.getFirst();
+                    if (cfg.glanceAtPlayers) {
+                        HumanLookController.aimAt(hostile.getEyePosition());
+                        pendingHazardPauseMessage = "§c[Sleek] Emergency Pause — Hostile Mob Nearby!";
+                        hazardReactDelayTicks = HumanRhythmEngine.exGaussianTicks(2.6, 0.65, 0.8, 2, 5);
+                    } else {
+                        pauseWithNotice(mc, "§c[Sleek] Emergency Pause — Hostile Mob Nearby!");
+                    }
                     lastKnownHealth = hp;
                     return;
                 }
@@ -2008,15 +2047,12 @@ public final class HumanPlacer {
                 return;
             }
 
-            // Non-clicking glance false-start (~5.5%): look briefly at another nearby area without clicking
+            // Non-clicking glance false-start (~5.5%): look briefly at a real nearby block, friend, or horizon point
             if (cfg.microMistakes && !standingScaffold && !player.isInWater()
                     && nextAction.kind() == ActionKind.PLACE
                     && !nextAction.needsJump() && !nextAction.needsSneak()
                     && localTick >= nextAllowedLookOnlyTick && RNG.nextFloat() < 0.055f) {
-                Vec3 glancePt = nextAction.hitPoint().add(
-                        (RNG.nextDouble() * 2.0 - 1.0) * 2.8,
-                        (RNG.nextDouble() * 2.0 - 0.6) * 1.6,
-                        (RNG.nextDouble() * 2.0 - 1.0) * 2.8);
+                Vec3 glancePt = pickNaturalGlancePoint(mc, player, level, nextAction);
                 activeAction = new ActionCandidate(ActionKind.PLACE, nextAction.targetPos(), nextAction.desiredState(),
                         nextAction.clickedBlockPos(), nextAction.clickedFace(), glancePt, Items.AIR, false, false, -50.0);
                 activeHotbarSlot = -1;
@@ -5447,19 +5483,43 @@ public final class HumanPlacer {
         }
     }
 
-    private static void tryGlanceAtNearbyFriend(Minecraft mc) {
-        if (mc.level == null || mc.player == null) return;
-        AbstractClientPlayer nearest = null;
-        double bestDistSq = 7.0 * 7.0;
-        for (AbstractClientPlayer other : mc.level.players()) {
-            if (other == mc.player) continue;
-            double dSq = other.distanceToSqr(mc.player);
-            if (dSq < bestDistSq) {
-                bestDistSq = dSq;
-                nearest = other;
+    private static Vec3 pickNaturalGlancePoint(Minecraft mc, LocalPlayer player, ClientLevel level, ActionCandidate nextAction) {
+        // Occasionally glance at a real visible nearby player (never fake NPCs/spectators)
+        if (SleekConfig.get().glanceAtPlayers && RNG.nextFloat() < 0.22f) {
+            AbstractClientPlayer friend = StaffSafetyGuard.findNearbyRealPlayer(mc, 10.0);
+            if (friend != null && !friend.isInvisible() && player.hasLineOfSight(friend)) {
+                return friend.getEyePosition();
             }
         }
-        if (nearest != null) HumanLookController.aimAt(nearest.getEyePosition());
+        // Prefer glancing at an actual nearby solid block face around the build target
+        if (RNG.nextFloat() < 0.68f) {
+            BlockPos base = nextAction.targetPos();
+            for (int attempt = 0; attempt < 8; attempt++) {
+                int ox = RNG.nextInt(7) - 3;
+                int oy = RNG.nextInt(4) - 1;
+                int oz = RNG.nextInt(7) - 3;
+                if (ox == 0 && oy == 0 && oz == 0) continue;
+                BlockPos cand = base.offset(ox, oy, oz);
+                if (!level.isLoaded(cand)) continue;
+                BlockState st = level.getBlockState(cand);
+                if (!st.isAir() && !st.canBeReplaced()) {
+                    return Vec3.atCenterOf(cand);
+                }
+            }
+        }
+        // Fallback: natural horizon scan relative to current player facing direction
+        double ang = Math.toRadians(player.getYRot() + 90.0 + (RNG.nextGaussian() * 28.0));
+        double dist = 5.0 + RNG.nextDouble() * 3.5;
+        double dy = (RNG.nextDouble() - 0.35) * 1.4;
+        return player.getEyePosition().add(Math.cos(ang) * dist, dy, Math.sin(ang) * dist);
+    }
+
+    private static void tryGlanceAtNearbyFriend(Minecraft mc) {
+        if (mc == null || mc.level == null || mc.player == null) return;
+        AbstractClientPlayer nearest = StaffSafetyGuard.findNearbyRealPlayer(mc, 7.0);
+        if (nearest != null && !nearest.isInvisible() && mc.player.hasLineOfSight(nearest)) {
+            HumanLookController.aimAt(nearest.getEyePosition());
+        }
     }
 
     public static boolean isPhysicalMovementPressed(Minecraft mc) {
@@ -5533,6 +5593,8 @@ public final class HumanPlacer {
     }
 
     private static void pauseWithNotice(Minecraft mc, String message) {
+        hazardReactDelayTicks = -1;
+        pendingHazardPauseMessage = null;
         SleekClient.setPaused(true);
         recordPauseReason(message);
         clearActiveAim(mc);

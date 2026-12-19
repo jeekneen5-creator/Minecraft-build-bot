@@ -133,4 +133,24 @@ class LookTrajectoryMathTest {
         assertTrue(midCorrective <= startCorrective && midCorrective >= 0.0);
         assertEquals(0.0, endCorrective, 1e-9);
     }
+
+    @Test
+    void orthogonalNudgeRespectsWristBowBias() {
+        double degPerCount = LookTrajectoryMath.mouseGcd(0.5);
+        int posCountPositiveBias = 0;
+        int posCountNegativeBias = 0;
+        Random rngPos = new Random(555L);
+        Random rngNeg = new Random(555L);
+        for (int i = 0; i < 600; i++) {
+            LookTrajectoryMath.QuantizedStep sp = LookTrajectoryMath.quantizeDeltaCounts(
+                    10.0 * degPerCount, 0.0, degPerCount, 20.0, 0.0, 0.0, 0.50, +0.8, rngPos);
+            LookTrajectoryMath.QuantizedStep sn = LookTrajectoryMath.quantizeDeltaCounts(
+                    10.0 * degPerCount, 0.0, degPerCount, 20.0, 0.0, 0.0, 0.50, -0.8, rngNeg);
+            if (sp.countsY() > 0L) posCountPositiveBias++;
+            if (sn.countsY() > 0L) posCountNegativeBias++;
+        }
+        assertTrue(posCountPositiveBias > posCountNegativeBias + 120,
+                "Positive orthoNudgeBias should skew +1 nudges higher: pos=" + posCountPositiveBias
+                        + ", neg=" + posCountNegativeBias);
+    }
 }

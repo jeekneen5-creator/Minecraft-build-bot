@@ -185,4 +185,23 @@ class RhythmMathTest {
         assertTrue(jitterHigh > jitterLow, "Fatigue must widen jitter scale");
         assertTrue(jitterLow >= 0.74f && jitterHigh <= 1.54f, "Jitter scale must stay soft-bounded");
     }
+
+    @Test
+    void sharedProbabilityAndPinkSampleHelpersRespectBounds() {
+        Random rng = new Random(808L);
+        for (int i = 0; i < 500; i++) {
+            double s = RhythmMath.computePinkNoiseSample(rng.nextGaussian() * 4.0, rng);
+            assertTrue(s > -1.0 && s < 1.0, "Pink sample must remain strictly inside (-1, 1): " + s);
+        }
+
+        float recoilCalm = RhythmMath.computeClickRecoilProb(-2.0, +2.0, 0.0);
+        float recoilFatigued = RhythmMath.computeClickRecoilProb(+2.0, -2.0, 0.25);
+        assertTrue(recoilFatigued > recoilCalm);
+        assertTrue(recoilCalm >= 0.22f && recoilFatigued <= 0.62f);
+
+        float orthoCalm = RhythmMath.computeOrthoNudgeProb(-2.0, +2.0, 0.0);
+        float orthoFatigued = RhythmMath.computeOrthoNudgeProb(+2.0, -2.0, 0.25);
+        assertTrue(orthoFatigued > orthoCalm);
+        assertTrue(orthoCalm >= 0.16f && orthoFatigued <= 0.52f);
+    }
 }

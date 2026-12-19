@@ -135,7 +135,7 @@ public final class ManualInputGuard {
         LocalPlayer player = mc.player;
         if (player != null) {
             long now = System.currentTimeMillis();
-            if (now < suppressMouseUntilMs || !expectedLookValid) {
+            if (now < suppressMouseUntilMs || !expectedLookValid || player.isPassenger()) {
                 syncExpectedLook(player);
                 externalLookAccumDeg = 0f;
             } else {

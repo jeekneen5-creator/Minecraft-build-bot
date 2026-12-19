@@ -66,6 +66,10 @@ public final class GuiCursorMotion {
         lastAimedSlot = -1;
     }
 
+    public static boolean wasUserTakenOver() {
+        return userTookOverScreen;
+    }
+
     /**
      * Ensures the cursor has smoothly glided onto {@code slotIndex} before a container click.
      *

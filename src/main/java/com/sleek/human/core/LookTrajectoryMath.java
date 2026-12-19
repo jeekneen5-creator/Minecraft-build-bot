@@ -147,6 +147,19 @@ public final class LookTrajectoryMath {
     public static QuantizedStep quantizeDeltaCounts(double dYaw, double dPitch, double degPerCount,
                                                     double maxTickStep, double alreadyQueuedDeg,
                                                     double effPitch, double orthoNudgeProb, Random rng) {
+        return quantizeDeltaCounts(dYaw, dPitch, degPerCount, maxTickStep, alreadyQueuedDeg,
+                effPitch, orthoNudgeProb, 0.0, rng);
+    }
+
+    /**
+     * Quantizes a desired (dYaw, dPitch) rotation into exact integer hardware mouse counts.
+     * {@code orthoNudgeBias} in [-1, 1] couples the ±1 cross-axis nudge sign to the session's
+     * wrist-bow direction instead of a pure coin flip (0.0 = symmetric 50/50).
+     */
+    public static QuantizedStep quantizeDeltaCounts(double dYaw, double dPitch, double degPerCount,
+                                                    double maxTickStep, double alreadyQueuedDeg,
+                                                    double effPitch, double orthoNudgeProb,
+                                                    double orthoNudgeBias, Random rng) {
         if (degPerCount <= 1.0e-7) return new QuantizedStep(0L, 0L);
         double remainingCap = Math.max(0.0, maxTickStep - alreadyQueuedDeg);
         if (remainingCap <= degPerCount * 0.5) return new QuantizedStep(0L, 0L);
@@ -158,14 +171,15 @@ public final class LookTrajectoryMath {
             dPitch *= scale;
         }
 
+        double posProb = 0.5 + 0.35 * Math.max(-1.0, Math.min(1.0, orthoNudgeBias));
         long countsX = Math.round(dYaw / degPerCount);
         long countsY = Math.round(dPitch / degPerCount);
         if (Math.abs(countsX) >= 3L && countsY == 0L && rng.nextDouble() < orthoNudgeProb) {
-            long nudge = rng.nextBoolean() ? 1L : -1L;
+            long nudge = rng.nextDouble() < posProb ? 1L : -1L;
             double testP = effPitch + nudge * degPerCount;
             if (testP > -89.5 && testP < 89.5) countsY = nudge;
         } else if (Math.abs(countsY) >= 3L && countsX == 0L && rng.nextDouble() < orthoNudgeProb) {
-            countsX = rng.nextBoolean() ? 1L : -1L;
+            countsX = rng.nextDouble() < posProb ? 1L : -1L;
         }
         double nextPitch = effPitch + countsY * degPerCount;
         if (nextPitch > 90.0) {

@@ -2144,24 +2144,47 @@ public final class SurvivalSupplyManager {
     }
 
     private static boolean lastMoveUsedGlide = false;
+    private static int lastUnavailableDelayedContainerId = -1;
+    private static int lastUnavailableDelayedSlot = -1;
 
     private static boolean ensureCursorHovered(Minecraft mc, AbstractContainerMenu menu, int targetSlot, float pauseChance) {
         if (!SleekConfig.get().guiCursorGlide) {
             lastMoveUsedGlide = false;
+            lastUnavailableDelayedContainerId = -1;
+            lastUnavailableDelayedSlot = -1;
             return true;
         }
         int moveTicks = computeFittsMoveTicks(menu, targetSlot, pauseChance, false);
         GuiCursorMotion.HoverState state = GuiCursorMotion.ensureSlotHover(mc, menu, targetSlot, moveTicks);
         if (state == GuiCursorMotion.HoverState.GLIDE_STARTED) {
             lastMoveUsedGlide = true;
+            lastUnavailableDelayedContainerId = -1;
+            lastUnavailableDelayedSlot = -1;
             actionCooldown = Math.max(2, moveTicks);
             return false;
         }
-        lastMoveUsedGlide = (state == GuiCursorMotion.HoverState.ALREADY_HOVERED);
+        if (state == GuiCursorMotion.HoverState.UNAVAILABLE) {
+            lastMoveUsedGlide = false;
+            int cid = (menu != null) ? menu.containerId : -1;
+            if (lastUnavailableDelayedContainerId != cid || lastUnavailableDelayedSlot != targetSlot) {
+                lastUnavailableDelayedContainerId = cid;
+                lastUnavailableDelayedSlot = targetSlot;
+                actionCooldown = Math.max(2, moveTicks);
+                return false;
+            }
+            lastUnavailableDelayedContainerId = -1;
+            lastUnavailableDelayedSlot = -1;
+            return true;
+        }
+        lastUnavailableDelayedContainerId = -1;
+        lastUnavailableDelayedSlot = -1;
+        lastMoveUsedGlide = true;
         return true;
     }
 
     private static int postClickDelayTicks(AbstractContainerMenu menu, int targetSlot, float pauseChance) {
+        lastUnavailableDelayedContainerId = -1;
+        lastUnavailableDelayedSlot = -1;
         if (!SleekConfig.get().guiCursorGlide || !lastMoveUsedGlide) {
             lastMoveUsedGlide = false;
             return fittsUiDelayTicks(menu, targetSlot, pauseChance);

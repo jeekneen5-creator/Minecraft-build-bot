@@ -17,6 +17,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 import java.lang.reflect.Method;
+import java.text.Normalizer;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -406,7 +407,8 @@ public final class StaffSafetyGuard {
 
     private static String stripFormatting(String s) {
         if (s == null) return "";
-        return s.replaceAll("§[0-9a-fk-orA-FK-OR]", "").trim();
+        String plain = s.replaceAll("§[0-9a-fk-orA-FK-OR]", "");
+        return Normalizer.normalize(plain, Normalizer.Form.NFKC).trim();
     }
 
     private static String abbreviate(String s, int maxLen) {

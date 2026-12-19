@@ -406,6 +406,31 @@ public final class RhythmMath {
         return (float) softBound(volatilityScale + fatigueLevel * 0.35, 0.74, 1.54);
     }
 
+    /**
+     * Converts a 6-octave Voss–McCartney pink sum plus small white component into a softly
+     * bounded sample in (-1, 1) with no absorbing clamp.
+     */
+    public static double computePinkNoiseSample(double pinkSum, Random rng) {
+        double white = rng.nextGaussian() * 0.14;
+        return Math.tanh((pinkSum / PINK_OCTAVES) * 0.85 + white);
+    }
+
+    /**
+     * Drifting probability of finger micro-recoil after a click (modulated by arousal, steadiness & fatigue).
+     */
+    public static float computeClickRecoilProb(double arousal, double steadiness, double fatigueLevel) {
+        double raw = 0.38 + 0.08 * arousal - 0.06 * steadiness + fatigueLevel * 0.32;
+        return (float) softBound(raw, 0.22, 0.62);
+    }
+
+    /**
+     * Drifting probability of a ±1 orthogonal wrist nudge on cardinal mouse swipes.
+     */
+    public static float computeOrthoNudgeProb(double arousal, double steadiness, double fatigueLevel) {
+        double raw = 0.31 + 0.06 * arousal - 0.05 * steadiness + fatigueLevel * 0.24;
+        return (float) softBound(raw, 0.16, 0.52);
+    }
+
     // -------------------------------------------------------------------------
     // Instance API used by unit tests (now aligned with production constants & non-saturating dynamics)
     // -------------------------------------------------------------------------
@@ -426,8 +451,7 @@ public final class RhythmMath {
             pinkSum = pinkSum - pinkRows[changed] + nextVal;
             pinkRows[changed] = nextVal;
         }
-        double white = rng.nextGaussian() * 0.14;
-        currentPink = Math.tanh((pinkSum / PINK_OCTAVES) * 0.85 + white);
+        currentPink = computePinkNoiseSample(pinkSum, rng);
         return (float) currentPink;
     }
 

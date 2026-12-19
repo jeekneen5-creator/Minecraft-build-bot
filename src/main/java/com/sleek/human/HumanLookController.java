@@ -918,9 +918,10 @@ public final class HumanLookController {
                 ? Mth.lerp(SleekConfig.get().aimSmoothness, 28.0f, 22.0f)
                 : Mth.lerp(SleekConfig.get().aimSmoothness, 26.0f, 15.5f);
         double alreadyTraveledDeg = tickTraveledCountsMag * degPerCount;
+        double orthoNudgeBias = Math.tanh(HumanRhythmEngine.getWristBowRatio() * 3.0);
         LookTrajectoryMath.QuantizedStep step = LookTrajectoryMath.quantizeDeltaCounts(
                 dYaw, dPitch, degPerCount, maxTickStep, alreadyTraveledDeg,
-                effPitch, HumanRhythmEngine.getOrthoNudgeProb(), RNG);
+                effPitch, HumanRhythmEngine.getOrthoNudgeProb(), orthoNudgeBias, RNG);
         long countsX = step.countsX();
         long countsY = step.countsY();
         if (countsX == 0L && countsY == 0L) return;
