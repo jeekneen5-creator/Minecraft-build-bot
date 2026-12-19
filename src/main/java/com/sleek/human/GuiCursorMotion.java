@@ -7,7 +7,6 @@ import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
-import org.lwjgl.glfw.GLFW;
 
 import java.lang.reflect.Field;
 import java.util.Random;
@@ -16,6 +15,9 @@ import java.util.Random;
  * Smooth Fitts' Law visual cursor gliding across chest and inventory slots during automated
  * restocking/sorting. Runs at full monitor refresh rate and yields immediately if the user
  * physically moves the mouse or unfocuses the Minecraft window.
+ *
+ * Delegates native window/cursor calls through {@link ManualInputGuard} so it has zero
+ * compile-time GLFW dependency and works natively on Minecraft 26.3 (SDL3).
  */
 public final class GuiCursorMotion {
     private static final Random RNG = new Random();
@@ -79,12 +81,12 @@ public final class GuiCursorMotion {
         Screen screen = mc.gui.screen();
         if (!(screen instanceof AbstractContainerScreen<?> containerScreen)) return;
 
-        long handle = ManualInputGuard.resolveGlfwWindowHandle(mc);
-        if (handle == 0L || !isWindowFocused(handle)) return;
+        long handle = ManualInputGuard.resolveWindowHandle(mc);
+        if (handle == 0L || !ManualInputGuard.isWindowFocused(mc, handle)) return;
 
-        double[] curWin = readCursorPos(handle);
+        double[] curWin = ManualInputGuard.getCursorPos(mc, handle);
         if (curWin == null) return;
-        double[] scales = computeGuiToWindowScale(handle, screen);
+        double[] scales = computeGuiToWindowScale(mc, handle, screen);
         if (scales == null) return;
         double scaleX = scales[0];
         double scaleY = scales[1];
@@ -146,13 +148,13 @@ public final class GuiCursorMotion {
             reset();
             return;
         }
-        long handle = ManualInputGuard.resolveGlfwWindowHandle(mc);
-        if (handle == 0L || !isWindowFocused(handle)) {
+        long handle = ManualInputGuard.resolveWindowHandle(mc);
+        if (handle == 0L || !ManualInputGuard.isWindowFocused(mc, handle)) {
             active = false;
             return;
         }
 
-        double[] curWin = readCursorPos(handle);
+        double[] curWin = ManualInputGuard.getCursorPos(mc, handle);
         if (curWin != null && !Double.isNaN(lastSetWinX)
                 && Math.hypot(curWin[0] - lastSetWinX, curWin[1] - lastSetWinY) > 28.0) {
             userTookOverScreen = true;
@@ -160,7 +162,7 @@ public final class GuiCursorMotion {
             return;
         }
 
-        double[] scales = computeGuiToWindowScale(handle, screen);
+        double[] scales = computeGuiToWindowScale(mc, handle, screen);
         if (scales == null) {
             active = false;
             return;
@@ -178,53 +180,26 @@ public final class GuiCursorMotion {
 
         double nextWinX = curGuiX * scaleX;
         double nextWinY = curGuiY * scaleY;
-        try {
-            GLFW.glfwSetCursorPos(handle, nextWinX, nextWinY);
-            lastSetWinX = nextWinX;
-            lastSetWinY = nextWinY;
-        } catch (Throwable ignored) {
+        if (!ManualInputGuard.setCursorPos(mc, handle, nextWinX, nextWinY)) {
             active = false;
             return;
         }
+        lastSetWinX = nextWinX;
+        lastSetWinY = nextWinY;
 
         if (t >= 1.0) {
             active = false;
         }
     }
 
-    private static boolean isWindowFocused(long handle) {
-        try {
-            return GLFW.glfwGetWindowAttrib(handle, GLFW.GLFW_FOCUSED) == GLFW.GLFW_TRUE;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    private static double[] readCursorPos(long handle) {
-        try {
-            double[] xs = new double[1];
-            double[] ys = new double[1];
-            GLFW.glfwGetCursorPos(handle, xs, ys);
-            return new double[]{xs[0], ys[0]};
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static double[] computeGuiToWindowScale(long handle, Screen screen) {
+    private static double[] computeGuiToWindowScale(Minecraft mc, long handle, Screen screen) {
         if (screen == null || screen.width <= 0 || screen.height <= 0) return null;
-        try {
-            int[] winW = new int[1];
-            int[] winH = new int[1];
-            GLFW.glfwGetWindowSize(handle, winW, winH);
-            if (winW[0] <= 0 || winH[0] <= 0) return null;
-            return new double[]{
-                    (double) winW[0] / (double) screen.width,
-                    (double) winH[0] / (double) screen.height
-            };
-        } catch (Throwable ignored) {
-            return null;
-        }
+        int[] winSize = ManualInputGuard.getWindowSize(mc, handle);
+        if (winSize == null || winSize[0] <= 0 || winSize[1] <= 0) return null;
+        return new double[]{
+                (double) winSize[0] / (double) screen.width,
+                (double) winSize[1] / (double) screen.height
+        };
     }
 
     private static int[] resolveContainerOrigin(AbstractContainerScreen<?> screen, AbstractContainerMenu menu) {

@@ -6,26 +6,60 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.util.Mth;
-import org.lwjgl.glfw.GLFW;
 
 import java.lang.reflect.Method;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.nio.IntBuffer;
 
 /**
- * Unified physical hardware input takeover guard shared by HumanPlacer and AutoDigController.
+ * Unified physical hardware input takeover guard and platform window/mouse bridge
+ * shared by HumanPlacer, AutoDigController, and GuiCursorMotion.
  *
- * Detects physical WASD, Jump, Sneak, Left/Right mouse clicks, AND external physical mouse movement
- * (deviations from HumanLookController's expected rotation) so grabbing the keyboard or mouse
- * immediately yields control without fighting the user's hand.
+ * Uses zero compile-time GLFW dependencies so it compiles cleanly on Minecraft 26.3+ (SDL3),
+ * dynamically dispatching to LWJGL SDL3 ({@code org.lwjgl.sdl.*}) via reflection with
+ * graceful fallbacks to Minecraft's {@code MouseHandler}/{@code Window} and legacy GLFW.
  */
 public final class ManualInputGuard {
+    private static final long SDL_WINDOW_INPUT_FOCUS = 0x0000_0000_0000_0200L;
+    private static final int GLFW_FOCUSED = 0x00020001;
+    private static final int GLFW_TRUE = 1;
+    private static final int GLFW_PRESS = 1;
+
     private static boolean expectedLookValid = false;
     private static float expectedYaw = 0f;
     private static float expectedPitch = 0f;
     private static float externalLookAccumDeg = 0f;
     private static long suppressMouseUntilMs = 0L;
 
+    // Cached reflective platform handles (resolved lazily once per JVM)
+    private static volatile boolean platformResolved = false;
+    private static volatile Method sdlGetMouseStateBuf = null;
+    private static volatile Method sdlWarpMouse = null;
+    private static volatile Method sdlGetWindowFlags = null;
+    private static volatile Method sdlGetWindowSizeBuf = null;
+    private static volatile Method sdlGetWindowSizeArr = null;
+    private static volatile Method sdlGetKeyboardFocus = null;
+
+    private static volatile Method glfwGetCurrentContext = null;
+    private static volatile Method glfwGetMouseButton = null;
+    private static volatile Method glfwGetWindowAttrib = null;
+    private static volatile Method glfwGetCursorPos = null;
+    private static volatile Method glfwSetCursorPos = null;
+    private static volatile Method glfwGetWindowSize = null;
+
     private static volatile boolean windowHandleResolved = false;
     private static volatile Method cachedWindowHandleMethod = null;
+
+    private static final ThreadLocal<FloatBuffer> TL_X = ThreadLocal.withInitial(
+            () -> ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asFloatBuffer());
+    private static final ThreadLocal<FloatBuffer> TL_Y = ThreadLocal.withInitial(
+            () -> ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asFloatBuffer());
+    private static final ThreadLocal<IntBuffer> TL_W = ThreadLocal.withInitial(
+            () -> ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asIntBuffer());
+    private static final ThreadLocal<IntBuffer> TL_H = ThreadLocal.withInitial(
+            () -> ByteBuffer.allocateDirect(4).order(ByteOrder.nativeOrder()).asIntBuffer());
 
     private ManualInputGuard() {}
 
@@ -131,46 +165,258 @@ public final class ManualInputGuard {
             return InputConstants.isKeyDown(code);
         }
         if (bound.getType() == InputConstants.Type.MOUSE) {
-            long handle = resolveGlfwWindowHandle(mc);
+            return isMouseButtonDown(mc, code);
+        }
+        return false;
+    }
+
+    private static boolean isMouseButtonDown(Minecraft mc, int mcButtonCode) {
+        ensurePlatformResolved();
+        if (sdlGetMouseStateBuf != null) {
+            try {
+                int buttons = (Integer) sdlGetMouseStateBuf.invoke(null, (FloatBuffer) null, (FloatBuffer) null);
+                // MC InputConstants: LEFT=0, RIGHT=1, MIDDLE=2, BTN4=3, BTN5=4
+                // SDL3 mouse button mask: LEFT=1<<0, MIDDLE=1<<1, RIGHT=1<<2, X1=1<<3, X2=1<<4
+                int mask = switch (mcButtonCode) {
+                    case 0 -> 1;
+                    case 1 -> 4;
+                    case 2 -> 2;
+                    default -> (mcButtonCode >= 3 && mcButtonCode < 31) ? (1 << mcButtonCode) : 0;
+                };
+                if (mask != 0) return (buttons & mask) != 0;
+            } catch (Throwable ignored) {}
+        }
+        if (glfwGetMouseButton != null) {
+            long handle = resolveWindowHandle(mc);
             if (handle != 0L) {
                 try {
-                    return GLFW.glfwGetMouseButton(handle, code) == GLFW.GLFW_PRESS;
-                } catch (Throwable ignored) {
-                    return false;
-                }
+                    return (Integer) glfwGetMouseButton.invoke(null, handle, mcButtonCode) == GLFW_PRESS;
+                } catch (Throwable ignored) {}
+            }
+        }
+        Object mouseHandler = getMouseHandler(mc);
+        if (mouseHandler != null) {
+            String methodName = switch (mcButtonCode) {
+                case 0 -> "isLeftPressed";
+                case 1 -> "isRightPressed";
+                case 2 -> "isMiddlePressed";
+                default -> null;
+            };
+            if (methodName != null) {
+                try {
+                    Method m = mouseHandler.getClass().getMethod(methodName);
+                    Object r = m.invoke(mouseHandler);
+                    return r instanceof Boolean b && b;
+                } catch (Throwable ignored) {}
             }
         }
         return false;
     }
 
+    private static Object getMouseHandler(Minecraft mc) {
+        if (mc == null) return null;
+        try {
+            return mc.getClass().getField("mouseHandler").get(mc);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     public static long resolveGlfwWindowHandle(Minecraft mc) {
-        try {
-            long ctx = GLFW.glfwGetCurrentContext();
-            if (ctx != 0L) return ctx;
-        } catch (Throwable ignored) {}
-        if (mc == null) return 0L;
-        try {
-            Method getWin = mc.getClass().getMethod("getWindow");
-            Object win = getWin.invoke(mc);
-            if (win == null) return 0L;
-            if (!windowHandleResolved) {
-                Method found = null;
-                for (String name : new String[]{"handle", "getWindow"}) {
-                    try {
-                        Method m = win.getClass().getMethod(name);
-                        if (m.getReturnType() == long.class) {
-                            found = m;
-                            break;
+        return resolveWindowHandle(mc);
+    }
+
+    public static long resolveWindowHandle(Minecraft mc) {
+        ensurePlatformResolved();
+        if (mc != null) {
+            try {
+                Method getWin = mc.getClass().getMethod("getWindow");
+                Object win = getWin.invoke(mc);
+                if (win != null) {
+                    if (!windowHandleResolved) {
+                        Method found = null;
+                        for (String name : new String[]{"handle", "getWindow"}) {
+                            try {
+                                Method m = win.getClass().getMethod(name);
+                                if (m.getReturnType() == long.class) {
+                                    found = m;
+                                    break;
+                                }
+                            } catch (NoSuchMethodException ignored) {}
                         }
-                    } catch (NoSuchMethodException ignored) {}
+                        cachedWindowHandleMethod = found;
+                        windowHandleResolved = true;
+                    }
+                    if (cachedWindowHandleMethod != null) {
+                        long h = (Long) cachedWindowHandleMethod.invoke(win);
+                        if (h != 0L) return h;
+                    }
                 }
-                cachedWindowHandleMethod = found;
-                windowHandleResolved = true;
-            }
-            if (cachedWindowHandleMethod != null) {
-                return (Long) cachedWindowHandleMethod.invoke(win);
-            }
-        } catch (Throwable ignored) {}
+            } catch (Throwable ignored) {}
+        }
+        if (sdlGetKeyboardFocus != null) {
+            try {
+                long focus = (Long) sdlGetKeyboardFocus.invoke(null);
+                if (focus != 0L) return focus;
+            } catch (Throwable ignored) {}
+        }
+        if (glfwGetCurrentContext != null) {
+            try {
+                long ctx = (Long) glfwGetCurrentContext.invoke(null);
+                if (ctx != 0L) return ctx;
+            } catch (Throwable ignored) {}
+        }
         return 0L;
+    }
+
+    public static boolean isWindowFocused(Minecraft mc, long handle) {
+        ensurePlatformResolved();
+        if (handle != 0L && sdlGetWindowFlags != null) {
+            try {
+                long flags = ((Number) sdlGetWindowFlags.invoke(null, handle)).longValue();
+                return (flags & SDL_WINDOW_INPUT_FOCUS) != 0L;
+            } catch (Throwable ignored) {}
+        }
+        if (handle != 0L && glfwGetWindowAttrib != null) {
+            try {
+                return (Integer) glfwGetWindowAttrib.invoke(null, handle, GLFW_FOCUSED) == GLFW_TRUE;
+            } catch (Throwable ignored) {}
+        }
+        if (mc != null) {
+            try {
+                Method m = mc.getClass().getMethod("isWindowActive");
+                Object r = m.invoke(mc);
+                if (r instanceof Boolean b) return b;
+            } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+
+    public static double[] getCursorPos(Minecraft mc, long handle) {
+        ensurePlatformResolved();
+        if (sdlGetMouseStateBuf != null) {
+            try {
+                FloatBuffer xb = TL_X.get();
+                FloatBuffer yb = TL_Y.get();
+                xb.clear();
+                yb.clear();
+                sdlGetMouseStateBuf.invoke(null, xb, yb);
+                return new double[]{xb.get(0), yb.get(0)};
+            } catch (Throwable ignored) {}
+        }
+        if (handle != 0L && glfwGetCursorPos != null) {
+            try {
+                double[] xs = new double[1];
+                double[] ys = new double[1];
+                glfwGetCursorPos.invoke(null, handle, xs, ys);
+                return new double[]{xs[0], ys[0]};
+            } catch (Throwable ignored) {}
+        }
+        Object mouseHandler = getMouseHandler(mc);
+        if (mouseHandler != null) {
+            try {
+                double x = ((Number) mouseHandler.getClass().getMethod("xpos").invoke(mouseHandler)).doubleValue();
+                double y = ((Number) mouseHandler.getClass().getMethod("ypos").invoke(mouseHandler)).doubleValue();
+                return new double[]{x, y};
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    public static int[] getWindowSize(Minecraft mc, long handle) {
+        ensurePlatformResolved();
+        if (handle != 0L && sdlGetWindowSizeBuf != null) {
+            try {
+                IntBuffer wb = TL_W.get();
+                IntBuffer hb = TL_H.get();
+                wb.clear();
+                hb.clear();
+                sdlGetWindowSizeBuf.invoke(null, handle, wb, hb);
+                int w = wb.get(0);
+                int h = hb.get(0);
+                if (w > 0 && h > 0) return new int[]{w, h};
+            } catch (Throwable ignored) {}
+        }
+        if (handle != 0L && sdlGetWindowSizeArr != null) {
+            try {
+                int[] w = new int[1];
+                int[] h = new int[1];
+                sdlGetWindowSizeArr.invoke(null, handle, w, h);
+                if (w[0] > 0 && h[0] > 0) return new int[]{w[0], h[0]};
+            } catch (Throwable ignored) {}
+        }
+        if (handle != 0L && glfwGetWindowSize != null) {
+            try {
+                int[] w = new int[1];
+                int[] h = new int[1];
+                glfwGetWindowSize.invoke(null, handle, w, h);
+                if (w[0] > 0 && h[0] > 0) return new int[]{w[0], h[0]};
+            } catch (Throwable ignored) {}
+        }
+        if (mc != null) {
+            try {
+                Object win = mc.getClass().getMethod("getWindow").invoke(mc);
+                if (win != null) {
+                    int w = ((Number) win.getClass().getMethod("getScreenWidth").invoke(win)).intValue();
+                    int h = ((Number) win.getClass().getMethod("getScreenHeight").invoke(win)).intValue();
+                    if (w > 0 && h > 0) return new int[]{w, h};
+                }
+            } catch (Throwable ignored) {}
+        }
+        return null;
+    }
+
+    public static boolean setCursorPos(Minecraft mc, long handle, double winX, double winY) {
+        ensurePlatformResolved();
+        if (handle != 0L && sdlWarpMouse != null) {
+            try {
+                sdlWarpMouse.invoke(null, handle, (float) winX, (float) winY);
+                return true;
+            } catch (Throwable ignored) {}
+        }
+        if (handle != 0L && glfwSetCursorPos != null) {
+            try {
+                glfwSetCursorPos.invoke(null, handle, winX, winY);
+                return true;
+            } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+
+    private static void ensurePlatformResolved() {
+        if (platformResolved) return;
+        synchronized (ManualInputGuard.class) {
+            if (platformResolved) return;
+            try {
+                Class<?> sdlMouse = Class.forName("org.lwjgl.sdl.SDLMouse");
+                sdlGetMouseStateBuf = findMethod(sdlMouse, "SDL_GetMouseState", FloatBuffer.class, FloatBuffer.class);
+                sdlWarpMouse = findMethod(sdlMouse, "SDL_WarpMouseInWindow", long.class, float.class, float.class);
+            } catch (Throwable ignored) {}
+            try {
+                Class<?> sdlVideo = Class.forName("org.lwjgl.sdl.SDLVideo");
+                sdlGetWindowFlags = findMethod(sdlVideo, "SDL_GetWindowFlags", long.class);
+                sdlGetWindowSizeBuf = findMethod(sdlVideo, "SDL_GetWindowSize", long.class, IntBuffer.class, IntBuffer.class);
+                sdlGetWindowSizeArr = findMethod(sdlVideo, "SDL_GetWindowSize", long.class, int[].class, int[].class);
+                sdlGetKeyboardFocus = findMethod(sdlVideo, "SDL_GetKeyboardFocus");
+            } catch (Throwable ignored) {}
+            try {
+                Class<?> glfw = Class.forName("org.lwjgl.glfw.GLFW");
+                glfwGetCurrentContext = findMethod(glfw, "glfwGetCurrentContext");
+                glfwGetMouseButton = findMethod(glfw, "glfwGetMouseButton", long.class, int.class);
+                glfwGetWindowAttrib = findMethod(glfw, "glfwGetWindowAttrib", long.class, int.class);
+                glfwGetCursorPos = findMethod(glfw, "glfwGetCursorPos", long.class, double[].class, double[].class);
+                glfwSetCursorPos = findMethod(glfw, "glfwSetCursorPos", long.class, double.class, double.class);
+                glfwGetWindowSize = findMethod(glfw, "glfwGetWindowSize", long.class, int[].class, int[].class);
+            } catch (Throwable ignored) {}
+            platformResolved = true;
+        }
+    }
+
+    private static Method findMethod(Class<?> owner, String name, Class<?>... params) {
+        try {
+            return owner.getMethod(name, params);
+        } catch (NoSuchMethodException ignored) {
+            return null;
+        }
     }
 }
