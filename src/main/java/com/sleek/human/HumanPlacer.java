@@ -43,19 +43,24 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.ComparatorBlock;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.NoteBlock;
 import net.minecraft.world.level.block.RepeaterBlock;
 import net.minecraft.world.level.block.SignBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.StairBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
 import net.minecraft.world.level.block.state.properties.SlabType;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 import java.util.ArrayList;
@@ -123,6 +128,8 @@ public final class HumanPlacer {
 
     private record VantageTargetKey(BlockPos vantage, BlockPos target) {}
 
+    private record PendingPlacementCheck(BlockPos pos, BlockState stateBefore, ActionKind kind, long checkAtTick) {}
+
     private static boolean running = false;
     private static String statusText = "IDLE";
     private static ActionCandidate activeAction = null;
@@ -142,6 +149,8 @@ public final class HumanPlacer {
     private static long justArrivedSpotUntilTick = -100;
     private static boolean precisionCenteredCurrentArrival = false;
     private static BlockPos pendingSelfOverhangStepSpot = null;
+    private static BlockPos pendingSelfBlockEvacTarget = null;
+    private static BlockPos lastAttemptedTargetPos = null;
     private static int activeActionRetryCount = 0;
     private static Vec3 activeWaterAnchor = null;
 
@@ -239,6 +248,10 @@ public final class HumanPlacer {
     private static final Map<BlockPos, Long> unwalkableUntilTick = new HashMap<>();
     private static final Map<BlockPos, Integer> breakCountByPos = new HashMap<>();
     private static final Map<BlockPos, Integer> configureClicksByPos = new HashMap<>();
+    private static final Map<BlockPos, Integer> noEffectPlaceCount = new HashMap<>();
+    private static final List<PendingPlacementCheck> pendingPlacementChecks = new ArrayList<>();
+    private static int waterRefillFailStreak = 0;
+    private static long waterRefillFailBackoffUntilTick = -100;
     private static BlockPos accidentalMisplacePos = null;
     private static boolean activeActionIsMistake = false;
     private static boolean activeActionIsMissSwing = false;
@@ -270,6 +283,8 @@ public final class HumanPlacer {
         justArrivedSpotUntilTick = -100;
         precisionCenteredCurrentArrival = false;
         pendingSelfOverhangStepSpot = null;
+        pendingSelfBlockEvacTarget = null;
+        lastAttemptedTargetPos = null;
         activeActionRetryCount = 0;
         activeWaterAnchor = null;
         cachedActiveLayerY = Integer.MAX_VALUE;
@@ -296,6 +311,10 @@ public final class HumanPlacer {
         unwalkableUntilTick.clear();
         breakCountByPos.clear();
         configureClicksByPos.clear();
+        noEffectPlaceCount.clear();
+        pendingPlacementChecks.clear();
+        waterRefillFailStreak = 0;
+        waterRefillFailBackoffUntilTick = -100;
         invalidateReachableCache();
         HumanNavigator.clearFailedGoalMemory();
         ScaffoldController.clearBlacklists();
@@ -416,6 +435,13 @@ public final class HumanPlacer {
         expectSignGuiUntilTick = -100;
         closingSignGui = false;
         unexpectedGuiTicks = 0;
+        pendingSelfOverhangStepSpot = null;
+        pendingSelfBlockEvacTarget = null;
+        lastAttemptedTargetPos = null;
+        noEffectPlaceCount.clear();
+        pendingPlacementChecks.clear();
+        waterRefillFailStreak = 0;
+        waterRefillFailBackoffUntilTick = -100;
         invalidateReachableCache();
         pendingConfirmUntilTick.clear();
         wasPausedLastTick = false;
@@ -1108,6 +1134,10 @@ public final class HumanPlacer {
             }
         }
 
+        if (tickVerifyPendingPlacements(mc, player, level)) {
+            return;
+        }
+
         if (checkAndRunAutoRecovery(mc, player, level)) {
             return;
         }
@@ -1203,6 +1233,7 @@ public final class HumanPlacer {
             }
         }
         if (cooldownTicks > 0) {
+            boolean wasIntentionalRest = deepAfkPauseActive || localTick < intentionalRestUntilTick;
             cooldownTicks--;
             boolean handsOffAfk = deepAfkPauseActive
                     && (deepAfkInitialTicks - cooldownTicks) > 320
@@ -1211,9 +1242,13 @@ public final class HumanPlacer {
                 deepAfkPauseActive = false;
                 deepAfkInitialTicks = 0;
                 intentionalRestUntilTick = -100;
-                stuckAnchorPos = player.position();
-                stuckAnchorTick = localTick;
-                lastProgressTick = localTick;
+                // Only reset stall timers when finishing an intentional human rest/AFK break —
+                // NEVER on short retry/error/walk-to-water cooldowns, or auto-recovery can never fire!
+                if (wasIntentionalRest) {
+                    stuckAnchorPos = player.position();
+                    stuckAnchorTick = localTick;
+                    lastProgressTick = localTick;
+                }
             }
             if (!HumanLookController.isActive() && !player.isUsingItem()) {
                 HumanLookController.tickIdleOrEating(player, handsOffAfk);
@@ -1558,6 +1593,21 @@ public final class HumanPlacer {
                         if (ProtocolTrace.isUnconfirmedSupport(activeAction.clickedBlockPos())) {
                             return;
                         }
+                        // Live pre-click self-intersection guard: catches crouching/bobbing/coasting drift,
+                        // second-slab merges underfoot, and open-state doors/gates/trapdoors that vanilla places closed!
+                        if (activeAction.kind() == ActionKind.PLACE
+                                && wouldPlacementIntersectPlayer(level, player, activeAction.targetPos(), currentWorld, activeAction.desiredState())) {
+                            BlockPos blockedPos = activeAction.targetPos().immutable();
+                            postSneakHoldTicks = 0;
+                            mc.options.keyShift.setDown(false);
+                            clearActiveAim(mc);
+                            if (!ScaffoldController.isOnTower() && tryEvacuateSelfFromTarget(mc, player, level, blockedPos)) {
+                                return;
+                            }
+                            markBadVantageForTarget(HumanNavigator.getPlayerFeetPos(player), blockedPos, 160);
+                            skippedUntilTick.put(blockedPos, localTick + 45);
+                            return;
+                        }
                         if (!executeLegitClick(mc, player, activeAction, liveCrosshair)) {
                             if (hotbarSwapDelay > 0 || ClickArbiter.wasDeferredLastAttempt()) return;
                             if (++clickNoOpCount >= 3) {
@@ -1573,13 +1623,23 @@ public final class HumanPlacer {
                             return;
                         }
                         int confirmTicks = computePingConfirmTicks(mc, player);
+                        lastAttemptedTargetPos = activeAction.targetPos().immutable();
                         if (activeAction.kind() != ActionKind.CONFIGURE) {
                             pendingConfirmUntilTick.put(activeAction.targetPos().immutable(), localTick + confirmTicks);
+                            if (!activeActionIsMistake && !activeActionIsOrientMistake) {
+                                pendingPlacementChecks.add(new PendingPlacementCheck(
+                                        activeAction.targetPos().immutable(),
+                                        currentWorld,
+                                        activeAction.kind(),
+                                        localTick + Math.max(3, Math.min(confirmTicks, 12))
+                                ));
+                            }
+                        } else {
+                            lastProgressTick = localTick;
+                            lastBlacklistClearTick = localTick - 140;
+                            consecutiveWalkFailures = 0;
                         }
                         clickNoOpCount = 0;
-                        lastProgressTick = localTick;
-                        lastBlacklistClearTick = localTick - 140;
-                        consecutiveWalkFailures = 0;
                         ScaffoldController.notifyWorkDoneOnTower();
                         ScaffoldController.notifyBlueprintProgress();
                         SurvivalSupplyManager.notifyBuildProgress();
@@ -2088,6 +2148,14 @@ public final class HumanPlacer {
             }
         }
 
+        if (pendingSelfBlockEvacTarget != null && !ScaffoldController.isOnTower()) {
+            BlockPos evacTarget = pendingSelfBlockEvacTarget;
+            pendingSelfBlockEvacTarget = null;
+            if (tryEvacuateSelfFromTarget(mc, player, level, evacTarget)) {
+                return;
+            }
+        }
+
         BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
         Set<BlockPos> playerReachable = getOrComputeReachable(level, feetNow);
         boolean reachableComplete = cachedReachableComplete;
@@ -2446,18 +2514,26 @@ public final class HumanPlacer {
             }
         }
 
-        if (BlueprintManager.hasRemainingWaterWork(level)
+        if (localTick >= waterRefillFailBackoffUntilTick
+                && BlueprintManager.hasRemainingWaterWork(level)
                 && !SurvivalSupplyManager.hasSpendableWaterBucket(player, level)
                 && SurvivalSupplyManager.hasItemInInventory(player.getInventory(), Items.BUCKET)) {
             if (SurvivalSupplyManager.tryStartWaterRefill(mc)) {
+                waterRefillFailStreak = 0;
                 statusText = SurvivalSupplyManager.getStatusText();
                 return;
             }
-            if (SurvivalSupplyManager.isWaterRefillOnCooldown() && SurvivalSupplyManager.getTaggedWaterCount() > 0) {
+            waterRefillFailStreak++;
+            if (waterRefillFailStreak <= 1
+                    && SurvivalSupplyManager.isWaterRefillOnCooldown()
+                    && SurvivalSupplyManager.getTaggedWaterCount() > 0
+                    && !SurvivalSupplyManager.hasAllTaggedWaterBlacklisted()) {
                 statusText = "WALK TO WATER";
                 cooldownTicks = 6;
                 return;
             }
+            // Back off cleanly when tagged water is unreachable/blocked so chest restock, escape, and recovery still run!
+            waterRefillFailBackoffUntilTick = localTick + Math.min(240L, 45L * waterRefillFailStreak);
         }
 
         if (SurvivalSupplyManager.tryStartRestock(mc)) {
@@ -2644,6 +2720,7 @@ public final class HumanPlacer {
         justArrivedSpotUntilTick = -100;
         precisionCenteredCurrentArrival = false;
         pendingSelfOverhangStepSpot = null;
+        pendingSelfBlockEvacTarget = null;
         cachedActiveLayerY = Integer.MAX_VALUE;
         cachedLowestAnyItemLayerY = Integer.MAX_VALUE;
         cachedLowestWithItemLayerY = Integer.MAX_VALUE;
@@ -2660,6 +2737,15 @@ public final class HumanPlacer {
         jumpAirTicks = 0;
         jumpAttempts = 0;
         consecutiveWalkFailures = 0;
+        BlockPos stuckPosSnapshot = lastAttemptedTargetPos;
+        List<BlockPos> chronicFailingTargets = new ArrayList<>();
+        if (consecutiveAutoResets >= 2) {
+            for (var e : noEffectPlaceCount.entrySet()) {
+                if (e.getValue() >= 2) {
+                    chronicFailingTargets.add(e.getKey());
+                }
+            }
+        }
         skippedUntilTick.clear();
         badVantageUntilTick.clear();
         badVantageForTargetUntilTick.clear();
@@ -2668,8 +2754,21 @@ public final class HumanPlacer {
         breakCountByPos.clear();
         configureClicksByPos.clear();
         pendingConfirmUntilTick.clear();
+        pendingPlacementChecks.clear();
+        waterRefillFailStreak = 0;
+        waterRefillFailBackoffUntilTick = -100;
         if (consecutiveAutoResets >= 2) {
-            relaxOrderingGuardsUntilTick = localTick + 240;
+            relaxOrderingGuardsUntilTick = localTick + 260;
+            // Selectively defer chronically failing target(s) instead of looping on the same impossible block forever!
+            long deferTicks = consecutiveAutoResets >= 3 ? 600L : 260L;
+            if (stuckPosSnapshot != null) {
+                skippedUntilTick.put(stuckPosSnapshot, localTick + deferTicks);
+            }
+            for (int i = 0; i < chronicFailingTargets.size(); i++) {
+                skippedUntilTick.put(chronicFailingTargets.get(i), localTick + deferTicks);
+            }
+        } else {
+            noEffectPlaceCount.clear();
         }
         invalidateReachableCache();
         releaseAttackKey(mc);
@@ -2683,14 +2782,62 @@ public final class HumanPlacer {
         WaterClutchController.clearBlacklists();
         EnderPearlEscapeController.clearBlacklists();
         XpBottleRepairController.reset(mc);
+        SurvivalSupplyManager.clearWaterRefillBackoff();
         BlueprintManager.recomputeStats();
         MaterialTracker.invalidateCache();
         statusText = "RECOVERING...";
         cooldownTicks = 4;
+
+        // Multi-Tier Adaptive Spatial Unstuck Cascade: actively break geometric / self-box / ledge deadlocks!
+        if (mc != null && mc.player != null && mc.level != null) {
+            LocalPlayer p = mc.player;
+            ClientLevel lvl = mc.level;
+            BlockPos feet = HumanNavigator.getPlayerFeetPos(p);
+            if (consecutiveAutoResets == 1) {
+                // Tier 1: Step off the current tile / block edge / self-target into the most open neighbor
+                if (tryMicroRepositionOutOfStall(mc, p, lvl, stuckPosSnapshot)) {
+                    cooldownTicks = 0;
+                }
+            } else if (consecutiveAutoResets == 2) {
+                // Tier 2: Navigate to the nearest open 3x3 clearing so pathfinding restarts from an unobstructed hub
+                BlockPos clearing = findOpenClearingSpot(lvl, feet, 8, stuckPosSnapshot);
+                if (clearing != null && !clearing.equals(feet) && HumanNavigator.navigateTo(lvl, p, clearing)) {
+                    walkingToSpot = clearing;
+                    walkingForTarget = null;
+                    statusText = "RECOVERING...";
+                    cooldownTicks = 0;
+                } else if (tryMicroRepositionOutOfStall(mc, p, lvl, stuckPosSnapshot)) {
+                    cooldownTicks = 0;
+                }
+            } else {
+                // Tier 3+: Full Spatial Escape Cascade (water descent -> escape climb -> ender pearl -> open clearing)
+                Set<BlockPos> reach = getOrComputeReachable(lvl, feet);
+                boolean escaped = WaterClutchController.tryPlanWaterDescent(mc, p, lvl, reach, cachedReachableComplete);
+                if (!escaped && SleekConfig.get().useBambooScaffolding) {
+                    escaped = ScaffoldController.tryPlanEscapeClimb(p, lvl, reach, cachedReachableComplete);
+                }
+                if (!escaped) {
+                    escaped = EnderPearlEscapeController.tryPlanEscape(mc, p, lvl, reach, cachedReachableComplete, BlueprintManager.getOrigin());
+                }
+                if (escaped) {
+                    cooldownTicks = 0;
+                } else {
+                    BlockPos clearing = findOpenClearingSpot(lvl, feet, 12, stuckPosSnapshot);
+                    if (clearing != null && !clearing.equals(feet) && HumanNavigator.navigateTo(lvl, p, clearing)) {
+                        walkingToSpot = clearing;
+                        walkingForTarget = null;
+                        cooldownTicks = 0;
+                    }
+                }
+            }
+        }
+
         if (mc != null && mc.gui != null && mc.gui.hud != null && consecutiveAutoResets <= 3) {
-            String msg = consecutiveAutoResets >= 2
-                    ? "§e[Sleek] Still stuck — relaxing guards & auto-resuming..."
-                    : "§e[Sleek] Stuck detected — auto-restarting build...";
+            String msg = consecutiveAutoResets >= 3
+                    ? "§e[Sleek] Deep stall — running spatial escape & skipping blocked cell..."
+                    : (consecutiveAutoResets == 2
+                    ? "§e[Sleek] Still stuck — repositioning & relaxing guards..."
+                    : "§e[Sleek] Stuck detected — repositioning & auto-resuming...");
             mc.gui.hud.setOverlayMessage(Component.literal(msg), false);
         }
     }
@@ -2710,6 +2857,7 @@ public final class HumanPlacer {
         justArrivedSpotUntilTick = -100;
         precisionCenteredCurrentArrival = false;
         pendingSelfOverhangStepSpot = null;
+        pendingSelfBlockEvacTarget = null;
         cachedActiveLayerY = Integer.MAX_VALUE;
         cachedLowestAnyItemLayerY = Integer.MAX_VALUE;
         cachedLowestWithItemLayerY = Integer.MAX_VALUE;
@@ -2726,6 +2874,9 @@ public final class HumanPlacer {
         breakCountByPos.clear();
         configureClicksByPos.clear();
         pendingConfirmUntilTick.clear();
+        pendingPlacementChecks.clear();
+        waterRefillFailStreak = 0;
+        waterRefillFailBackoffUntilTick = -100;
         invalidateReachableCache();
         releaseAttackKey(mc);
         HumanLookController.resetAll();
@@ -2734,6 +2885,7 @@ public final class HumanPlacer {
         ScaffoldController.clearAllStallBlacklists();
         WaterClutchController.clearBlacklists();
         EnderPearlEscapeController.clearBlacklists();
+        SurvivalSupplyManager.clearWaterRefillBackoff();
         BlueprintManager.recomputeStats();
         MaterialTracker.invalidateCache();
         statusText = "RECALCULATING...";
@@ -3506,6 +3658,7 @@ public final class HumanPlacer {
         if (!BlueprintManager.hasPlacement()) return null;
 
         pendingSelfOverhangStepSpot = null;
+        pendingSelfBlockEvacTarget = null;
         BlockPos feetNowForOverhang = HumanNavigator.getPlayerFeetPos(player);
         boolean onScaffold = isStandingOnScaffolding(level, player);
         boolean applySneakDrop = !player.isCrouching() && !onScaffold;
@@ -3656,31 +3809,32 @@ public final class HumanPlacer {
             if (!secondSlab && (BlueprintManager.wouldSealUnfilledWater(level, worldPos)
                     || isBlockedByOrderingGuard(level, worldPos, inv))) return;
             if (!secondSlab && !RedstonePlacementRules.canBlockSurviveAt(level, worldPos, expected)) return;
-            if (!secondSlab && !stackAdd && !expected.getCollisionShape(level, worldPos).isEmpty()) {
-                boolean playerIntersects = intersectsExpectedCollision(level, worldPos, expected, player.getBoundingBox());
-                if (playerIntersects) {
-                    // If our feet aren't actually in worldPos (just overhanging the block edge slightly),
-                    // record a quick sub-block center step so we clear the overhang cleanly instead of stalling!
-                    if (pendingSelfOverhangStepSpot == null
-                            && !feetNowForOverhang.equals(worldPos)
-                            && !feetNowForOverhang.above().equals(worldPos)) {
-                        Item overhangItem = RedstonePlacementRules.getRequiredItem(expected);
-                        if (overhangItem != Items.AIR && SurvivalSupplyManager.hasItemInInventory(inv, overhangItem)) {
-                            pendingSelfOverhangStepSpot = feetNowForOverhang.immutable();
-                        }
+            if (wouldPlacementIntersectPlayer(level, player, worldPos, actual, expected)) {
+                Item blockedItem = RedstonePlacementRules.getRequiredItem(expected);
+                if (blockedItem != Items.AIR && SurvivalSupplyManager.hasItemInInventory(inv, blockedItem)) {
+                    boolean feetOrHeadInTarget = feetNowForOverhang.equals(worldPos)
+                            || feetNowForOverhang.above().equals(worldPos)
+                            || (expected.getBlock() instanceof DoorBlock && feetNowForOverhang.equals(worldPos.above()));
+                    if (!feetOrHeadInTarget && pendingSelfOverhangStepSpot == null) {
+                        // Slightly overhanging the block edge — re-center onto our current tile cleanly
+                        pendingSelfOverhangStepSpot = feetNowForOverhang.immutable();
+                    } else if (pendingSelfBlockEvacTarget == null) {
+                        // Actually standing inside/on this target block (including bottom slab needing double slab,
+                        // open gate/door/trapdoor, or full cube) — actively step aside to an adjacent reach tile!
+                        pendingSelfBlockEvacTarget = worldPos.immutable();
                     }
-                    return;
                 }
-                if (hasBlockingEntityInCollision(level, player, worldPos, expected)) {
+                return;
+            }
+            if (!secondSlab && !stackAdd && hasBlockingEntityInCollision(level, player, worldPos, expected)) {
+                return;
+            }
+            if (!secondSlab && !stackAdd
+                    && expected.hasProperty(BlockStateProperties.BED_PART)
+                    && expected.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+                AABB headBox = new AABB(worldPos.relative(expected.getValue(BlockStateProperties.HORIZONTAL_FACING)));
+                if (!level.getEntities(player, headBox, e -> !e.isSpectator() && e.isPickable()).isEmpty()) {
                     return;
-                }
-                if (expected.hasProperty(BlockStateProperties.BED_PART)
-                        && expected.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
-                    AABB headBox = new AABB(worldPos.relative(expected.getValue(BlockStateProperties.HORIZONTAL_FACING)));
-                    if (player.getBoundingBox().intersects(headBox)
-                            || !level.getEntities(player, headBox, e -> !e.isSpectator() && e.isPickable()).isEmpty()) {
-                        return;
-                    }
                 }
             }
 
@@ -3953,7 +4107,8 @@ public final class HumanPlacer {
                 double sy = spot.getY() + 1.62;
                 double sz = spot.getZ() + 0.5;
                 int coveredCount = 0;
-                double reachSqMax = (BUILD_REACH - 0.15) * (BUILD_REACH - 0.15);
+                double activePlaceReach = ReachCheck.getPlaceReach(BUILD_REACH);
+                double reachSqMax = (activePlaceReach - 0.15) * (activePlaceReach - 0.15);
                 for (int k = 0; k < clusterSample; k++) {
                     BlockPos kp = targets.get(k).pos();
                     double dx = (kp.getX() + 0.5) - sx;
@@ -3977,6 +4132,7 @@ public final class HumanPlacer {
         rankedChoices.sort(Comparator.comparingDouble(WalkChoice::comboScore));
         int aStarBudget = 6;
         int longRangeBudget = 2;
+        double preciseDistThreshold = ReachCheck.getPlaceReach(BUILD_REACH) - 0.65;
 
         for (int i = 0; i < rankedChoices.size(); i++) {
             if (System.nanoTime() > deadline) break;
@@ -3984,7 +4140,7 @@ public final class HumanPlacer {
             BlockPos spot = choice.spot();
             boolean preciseWalk = (choice.expected() != null && (choice.expected().getBlock() instanceof ChestBlock
                     || RedstonePlacementRules.usesDirectionalPlacement(choice.expected())))
-                    || choice.targetDist() > BUILD_REACH - 0.65;
+                    || choice.targetDist() > preciseDistThreshold;
 
             if (playerReachable != null && playerReachable.contains(spot)) {
                 boolean started = preciseWalk
@@ -4063,7 +4219,7 @@ public final class HumanPlacer {
                     if (WaterClutchController.wasJustStrandedPocket(candidateFeet)) continue;
                     if (isBadVantageForTarget(candidateFeet, targetPos) || isUnwalkableSpot(candidateFeet)) continue;
                     if (candidateFeet.equals(justArrivedSpot) && localTick < justArrivedSpotUntilTick) continue;
-                    if (!selfTarget && !secondSlab && (candidateFeet.equals(targetPos) || candidateFeet.above().equals(targetPos))) {
+                    if (!selfTarget && (candidateFeet.equals(targetPos) || candidateFeet.above().equals(targetPos))) {
                         continue;
                     }
                     if (lavaPour && Math.abs(dx) <= 1 && Math.abs(dz) <= 1 && candidateFeet.getY() < targetPos.getY()) {
@@ -4075,6 +4231,10 @@ public final class HumanPlacer {
                     if (!drySpot && !shallowWater && !surfaceSwim) continue;
 
                     double surfY = drySpot ? HumanNavigator.getSurfaceY(level, candidateFeet) : candidateFeet.getY();
+                    if (kind == ActionKind.PLACE
+                            && wouldStandSpotIntersectPlacement(level, candidateFeet, surfY, targetPos, actual, expected)) {
+                        continue;
+                    }
                     double eyeBoost = surfaceSwim ? 0.30 : 0.0;
                     double approxEyeY = surfY + eyeBoost + EYE_HEIGHT;
                     double geomSq = targetCenter.distanceToSqr(candidateFeet.getX() + 0.5, approxEyeY, candidateFeet.getZ() + 0.5);
@@ -4728,6 +4888,277 @@ public final class HumanPlacer {
         return until != null && localTick < until;
     }
 
+    /**
+     * Computes the true collision shape vanilla BlockItem.place() tests against entities — including
+     * double-slab full cubes, stack-add layers, and the CLOSED initial state of Doors, FenceGates,
+     * and TrapDoors even when the schematic saved them with OPEN=true!
+     */
+    private static VoxelShape getVanillaInitialCollisionShape(ClientLevel level, BlockPos worldPos,
+                                                              BlockState actual, BlockState expected) {
+        if (RedstonePlacementRules.needsSecondSlab(actual, expected)) {
+            return Shapes.block();
+        }
+        BlockState placedState = expected;
+        if (expected.hasProperty(BlockStateProperties.OPEN)
+                && expected.getValue(BlockStateProperties.OPEN)
+                && (expected.getBlock() instanceof FenceGateBlock
+                || expected.getBlock() instanceof TrapDoorBlock
+                || expected.getBlock() instanceof DoorBlock)) {
+            placedState = expected.setValue(BlockStateProperties.OPEN, false);
+        }
+        VoxelShape shape = placedState.getCollisionShape(level, worldPos);
+        if (shape.isEmpty() && placedState != expected) {
+            shape = expected.getCollisionShape(level, worldPos);
+        }
+        return shape;
+    }
+
+    /**
+     * Universal self-intersection guard: true if placing {@code expected} at {@code worldPos} would
+     * collide with the player's bounding box (inflated by a 0.02 safety margin against edge graze,
+     * crouch drift, 2-block-tall Doors, Bed head cells, second-slab merges, and closed-on-place gates).
+     */
+    private static boolean wouldPlacementIntersectPlayer(ClientLevel level, LocalPlayer player,
+                                                         BlockPos worldPos, BlockState actual, BlockState expected) {
+        return wouldBoxIntersectPlacement(level, worldPos, actual, expected, player.getBoundingBox().inflate(0.02));
+    }
+
+    private static boolean wouldStandSpotIntersectPlacement(ClientLevel level, BlockPos standFeet, double surfY,
+                                                            BlockPos worldPos, BlockState actual, BlockState expected) {
+        double cx = standFeet.getX() + 0.5;
+        double cz = standFeet.getZ() + 0.5;
+        AABB standBox = new AABB(cx - 0.32, surfY + 0.01, cz - 0.32, cx + 0.32, surfY + 1.82, cz + 0.32);
+        return wouldBoxIntersectPlacement(level, worldPos, actual, expected, standBox);
+    }
+
+    private static boolean wouldBoxIntersectPlacement(ClientLevel level, BlockPos worldPos,
+                                                      BlockState actual, BlockState expected, AABB box) {
+        VoxelShape shape = getVanillaInitialCollisionShape(level, worldPos, actual, expected);
+        if (!shape.isEmpty()) {
+            List<AABB> aabbs = shape.toAabbs();
+            for (int i = 0, n = aabbs.size(); i < n; i++) {
+                if (box.intersects(aabbs.get(i).move(worldPos))) return true;
+            }
+        }
+        // 2-block-tall Doors also place an upper half at worldPos.above()
+        if (expected.getBlock() instanceof DoorBlock
+                && expected.hasProperty(BlockStateProperties.DOUBLE_BLOCK_HALF)
+                && expected.getValue(BlockStateProperties.DOUBLE_BLOCK_HALF) == DoubleBlockHalf.LOWER) {
+            BlockPos upperPos = worldPos.above();
+            BlockState upperState = expected.setValue(BlockStateProperties.DOUBLE_BLOCK_HALF, DoubleBlockHalf.UPPER);
+            if (upperState.hasProperty(BlockStateProperties.OPEN)) {
+                upperState = upperState.setValue(BlockStateProperties.OPEN, false);
+            }
+            VoxelShape upperShape = upperState.getCollisionShape(level, upperPos);
+            if (!upperShape.isEmpty()) {
+                List<AABB> aabbs = upperShape.toAabbs();
+                for (int i = 0, n = aabbs.size(); i < n; i++) {
+                    if (box.intersects(aabbs.get(i).move(upperPos))) return true;
+                }
+            }
+        }
+        // Beds also place a solid head block in the facing direction
+        if (expected.hasProperty(BlockStateProperties.BED_PART)
+                && expected.hasProperty(BlockStateProperties.HORIZONTAL_FACING)) {
+            AABB headBox = new AABB(worldPos.relative(expected.getValue(BlockStateProperties.HORIZONTAL_FACING)));
+            if (box.intersects(headBox)) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Post-click outcome verifier: verifies whether queued right-clicks actually mutated the world.
+     * Prevents ghost-click / crouch-loop stalls where vanilla rejects a placement (e.g. player hitbox
+     * graze, entity in cell, server lag/protection) while the bot keeps clicking the same block forever.
+     */
+    private static boolean tickVerifyPendingPlacements(Minecraft mc, LocalPlayer player, ClientLevel level) {
+        if (pendingPlacementChecks.isEmpty()) return false;
+        boolean triggeredEvac = false;
+        for (int i = pendingPlacementChecks.size() - 1; i >= 0; i--) {
+            PendingPlacementCheck chk = pendingPlacementChecks.get(i);
+            if (!level.isLoaded(chk.pos())) {
+                pendingPlacementChecks.remove(i);
+                continue;
+            }
+            BlockState nowState = level.getBlockState(chk.pos());
+            BlockState expected = BlueprintManager.getExpectedState(chk.pos());
+            boolean changed = !nowState.equals(chk.stateBefore())
+                    || (expected != null && BlueprintManager.isBlockSatisfied(level, chk.pos(), nowState, expected));
+            if (changed) {
+                pendingPlacementChecks.remove(i);
+                noEffectPlaceCount.remove(chk.pos());
+                lastProgressTick = localTick;
+                lastBlacklistClearTick = localTick - 140;
+                consecutiveWalkFailures = 0;
+                continue;
+            }
+            if (localTick < chk.checkAtTick()) continue;
+
+            // Click produced ZERO world change after server confirmation window!
+            pendingPlacementChecks.remove(i);
+            int fails = noEffectPlaceCount.merge(chk.pos(), 1, Integer::sum);
+            BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
+            SleekClient.debugLog("[Sleek] No-effect placement #{} at {} from {}",
+                    fails, chk.pos().toShortString(), feet.toShortString());
+
+            double distToTarget = Math.sqrt(player.position().distanceToSqr(
+                    chk.pos().getX() + 0.5, chk.pos().getY() + 0.5, chk.pos().getZ() + 0.5));
+            if (fails == 1 && distToTarget <= 1.65 && !ScaffoldController.isOnTower() && !HumanNavigator.isMoving()) {
+                // Attempt 1 when standing very close: actively back off to a clean adjacent reach tile!
+                if (activeAction != null && activeAction.targetPos().equals(chk.pos())) {
+                    clearActiveAim(mc);
+                }
+                if (tryEvacuateSelfFromTarget(mc, player, level, chk.pos())) {
+                    triggeredEvac = true;
+                }
+            } else if (fails == 2) {
+                // Attempt 2: ban this vantage for this target and briefly cool off so we try a different angle
+                markBadVantageForTarget(feet, chk.pos(), 220);
+                skippedUntilTick.put(chk.pos(), localTick + 45);
+                if (activeAction != null && activeAction.targetPos().equals(chk.pos())) {
+                    clearActiveAim(mc);
+                }
+            } else if (fails >= 3) {
+                // Attempt 3+: exponential backoff so one stubborn/protected block never freezes the entire build!
+                long backoff = Math.min(800L, 120L * (fails - 1));
+                markBadVantageForTarget(feet, chk.pos(), 300);
+                skippedUntilTick.put(chk.pos(), localTick + backoff);
+                if (activeAction != null && activeAction.targetPos().equals(chk.pos())) {
+                    clearActiveAim(mc);
+                }
+            }
+        }
+        return triggeredEvac;
+    }
+
+    /**
+     * Actively steps the player off/away from {@code blockedTarget} to the best nearby safe tile
+     * that does NOT intersect {@code blockedTarget} and ideally keeps it within placement reach.
+     */
+    private static boolean tryEvacuateSelfFromTarget(Minecraft mc, LocalPlayer player, ClientLevel level, BlockPos blockedTarget) {
+        if (blockedTarget == null || player == null || level == null) return false;
+        BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
+        BlockState actual = level.getBlockState(blockedTarget);
+        BlockState expected = BlueprintManager.getExpectedState(blockedTarget);
+        double placeReach = ReachCheck.getPlaceReach(BUILD_REACH);
+
+        BlockPos bestSpot = null;
+        double bestScore = Double.MAX_VALUE;
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    if (dx == 0 && dy == 0 && dz == 0) continue;
+                    BlockPos cand = feetNow.offset(dx, dy, dz);
+                    if (cand.equals(blockedTarget) || cand.above().equals(blockedTarget)) continue;
+                    if (isUnwalkableSpot(cand)) continue;
+                    boolean dry = HumanNavigator.isWalkableSpot(level, cand);
+                    boolean wet = !dry && HumanNavigator.isShallowSurfaceWaterSpot(level, cand);
+                    if (!dry && !wet) continue;
+                    if (HumanNavigator.isAdjacentToLava(level, cand)) continue;
+
+                    double surfY = dry ? HumanNavigator.getSurfaceY(level, cand) : cand.getY();
+                    if (expected != null && wouldStandSpotIntersectPlacement(level, cand, surfY, blockedTarget, actual, expected)) {
+                        continue;
+                    }
+                    double eyeDist = Math.sqrt(
+                            Math.pow((blockedTarget.getX() + 0.5) - (cand.getX() + 0.5), 2)
+                            + Math.pow((blockedTarget.getY() + 0.5) - (surfY + EYE_HEIGHT), 2)
+                            + Math.pow((blockedTarget.getZ() + 0.5) - (cand.getZ() + 0.5), 2));
+                    double stepDist = Math.sqrt(feetNow.distSqr(cand));
+                    int exits = countSafeWalkExits(level, cand, null);
+                    // Prefer 1-2 block steps that stay right inside placement reach and have good walk exits
+                    double reachPenalty = (eyeDist > placeReach - 0.15) ? 18.0 : 0.0;
+                    double closePenalty = (eyeDist < 1.15) ? 6.0 : 0.0;
+                    double score = stepDist * 1.4 + reachPenalty + closePenalty - Math.min(4, exits) * 1.2 + (wet ? 8.0 : 0.0);
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestSpot = cand.immutable();
+                    }
+                }
+            }
+        }
+        if (bestSpot == null) return false;
+        if (HumanNavigator.navigateToPrecise(level, player, bestSpot)) {
+            walkingForTarget = blockedTarget.immutable();
+            walkingToSpot = bestSpot;
+            precisionCenteredCurrentArrival = true;
+            statusText = "STEPPING BACK";
+            SleekClient.debugLog("[Sleek] Self-evacuating from {} -> {}", blockedTarget.toShortString(), bestSpot.toShortString());
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Tier-1 micro-reposition: steps 1-2 blocks off a tight ledge/edge/corner onto the most open adjacent tile.
+     */
+    private static boolean tryMicroRepositionOutOfStall(Minecraft mc, LocalPlayer player, ClientLevel level, BlockPos avoidPos) {
+        BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
+        BlockPos best = null;
+        double bestScore = Double.MAX_VALUE;
+        for (int dy = -1; dy <= 1; dy++) {
+            for (int dx = -2; dx <= 2; dx++) {
+                for (int dz = -2; dz <= 2; dz++) {
+                    if (dx == 0 && dy == 0 && dz == 0) continue;
+                    BlockPos cand = feetNow.offset(dx, dy, dz);
+                    if (avoidPos != null && (cand.equals(avoidPos) || cand.above().equals(avoidPos))) continue;
+                    if (!HumanNavigator.isWalkableSpot(level, cand) || HumanNavigator.isAdjacentToLava(level, cand)) continue;
+                    int exits = countSafeWalkExits(level, cand, null);
+                    double avoidBonus = (avoidPos != null) ? -Math.min(3.5, Math.sqrt(cand.distSqr(avoidPos))) * 1.5 : 0.0;
+                    double score = Math.sqrt(feetNow.distSqr(cand)) - exits * 2.5 + avoidBonus;
+                    if (score < bestScore) {
+                        bestScore = score;
+                        best = cand.immutable();
+                    }
+                }
+            }
+        }
+        if (best != null && HumanNavigator.navigateToPrecise(level, player, best)) {
+            walkingForTarget = null;
+            walkingToSpot = best;
+            statusText = "RECOVERING...";
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Tier-2/3 clearing finder: locates the nearest walkable tile with maximum open surrounding
+     * neighborhood (up to 3x3 free) inside the player's reachable flood to break local geometry deadlocks.
+     */
+    private static BlockPos findOpenClearingSpot(ClientLevel level, BlockPos origin, int radius, BlockPos avoidPos) {
+        Set<BlockPos> reachable = getOrComputeReachable(level, origin);
+        if (reachable == null || reachable.isEmpty()) return null;
+        BlockPos best = null;
+        double bestScore = Double.MAX_VALUE;
+        int rSq = radius * radius;
+        for (BlockPos cand : reachable) {
+            if (cand.equals(origin)) continue;
+            int dx = cand.getX() - origin.getX();
+            int dz = cand.getZ() - origin.getZ();
+            if (dx * dx + dz * dz > rSq) continue;
+            if (avoidPos != null && cand.distManhattan(avoidPos) <= 1) continue;
+            if (!HumanNavigator.isWalkableSpot(level, cand) || HumanNavigator.isAdjacentToLava(level, cand)) continue;
+            int openNeighbors = 0;
+            for (int ox = -1; ox <= 1; ox++) {
+                for (int oz = -1; oz <= 1; oz++) {
+                    if (ox == 0 && oz == 0) continue;
+                    if (HumanNavigator.isWalkableSpot(level, cand.offset(ox, 0, oz))) {
+                        openNeighbors++;
+                    }
+                }
+            }
+            if (openNeighbors < 3) continue;
+            double dist = Math.sqrt(origin.distSqr(cand));
+            double score = Math.abs(dist - 3.5) * 1.1 - openNeighbors * 2.2;
+            if (score < bestScore) {
+                bestScore = score;
+                best = cand.immutable();
+            }
+        }
+        return best;
+    }
+
     private static boolean intersectsExpectedCollision(ClientLevel level, BlockPos worldPos, BlockState expected, AABB box) {
         VoxelShape shape = expected.getCollisionShape(level, worldPos);
         if (shape.isEmpty()) return false;
@@ -4739,7 +5170,7 @@ public final class HumanPlacer {
     }
 
     private static boolean hasBlockingEntityInCollision(ClientLevel level, LocalPlayer player, BlockPos worldPos, BlockState expected) {
-        VoxelShape shape = expected.getCollisionShape(level, worldPos);
+        VoxelShape shape = getVanillaInitialCollisionShape(level, worldPos, level.getBlockState(worldPos), expected);
         if (shape.isEmpty()) return false;
         List<AABB> aabbs = shape.toAabbs();
         for (int i = 0, n = aabbs.size(); i < n; i++) {

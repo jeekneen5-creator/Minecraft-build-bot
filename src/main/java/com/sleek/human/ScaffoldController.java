@@ -6673,8 +6673,23 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         boolean standingOnTower = towerBase != null
                 && (level.getBlockState(player.blockPosition()).is(Blocks.SCAFFOLDING)
                 || level.getBlockState(player.blockPosition().below()).is(Blocks.SCAFFOLDING));
-        if (!standingOnTower && player.getBoundingBox().intersects(new AABB(curTarget)) && besideBase != null) {
-            steerHorizontallyToward(mc, player, besideBase.getX() + 0.5, besideBase.getZ() + 0.5, 0.18);
+        if (!standingOnTower && player.getBoundingBox().inflate(0.02).intersects(new AABB(curTarget))) {
+            if (besideBase != null && !besideBase.equals(curTarget) && !besideBase.above().equals(curTarget)) {
+                steerHorizontallyToward(mc, player, besideBase.getX() + 0.5, besideBase.getZ() + 0.5, 0.18);
+                return;
+            }
+            BlockPos stepAway = findTempBuildStandSpot(level, player, curTarget, true,
+                    null, false, new int[]{3}, new HashSet<>());
+            if (stepAway != null && !stepAway.equals(curTarget) && !stepAway.above().equals(curTarget)
+                    && HumanNavigator.navigateToPrecise(level, player, stepAway)) {
+                besideBase = stepAway.immutable();
+                phase = Phase.TEMP_SUPPORT_WALK;
+                phaseTicks = 0;
+                aimStarted = false;
+                return;
+            }
+            if (anchorTargetPos != null) badTempTargetUntilTick.put(anchorTargetPos, localTick + 200);
+            reset(mc);
             return;
         }
         HumanNavigator.releaseAllKeys(mc);

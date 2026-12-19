@@ -171,37 +171,44 @@ public final class StaffSafetyGuard {
             if (ownUntil != null && now <= ownUntil) return;
 
             Minecraft mc = Minecraft.getInstance();
-            LocalPlayer player = mc != null ? mc.player : null;
-            if (player == null || mc.level == null) return;
+            if (mc == null) return;
+            BlockPos immutablePos = pos.immutable();
+            mc.execute(() -> {
+                try {
+                    LocalPlayer player = mc.player;
+                    ClientLevel level = mc.level;
+                    if (player == null || level == null || !level.isLoaded(immutablePos)) return;
 
-            // Only flag blocks placed directly at head/eye level within 1.8 blocks of the player's eyes
-            Vec3 eye = player.getEyePosition();
-            Vec3 center = Vec3.atCenterOf(pos);
-            double distSq = eye.distanceToSqr(center);
-            if (distSq > 1.85 * 1.85) return;
-            if (Math.abs(center.y - eye.y) > 0.85) return;
+                    // Only flag blocks placed directly at head/eye level within 1.8 blocks of the player's eyes
+                    Vec3 eye = player.getEyePosition();
+                    Vec3 center = Vec3.atCenterOf(immutablePos);
+                    double distSq = eye.distanceToSqr(center);
+                    if (distSq > 1.85 * 1.85) return;
+                    if (Math.abs(center.y - eye.y) > 0.85) return;
 
-            // Ignore if it's an expected blueprint block (already part of the schematic)
-            if (com.sleek.blueprint.BlueprintManager.isOccupiedByBlueprint(pos)) return;
+                    // Ignore if it's an expected blueprint block (already part of the schematic)
+                    if (com.sleek.blueprint.BlueprintManager.isOccupiedByBlueprint(immutablePos)) return;
 
-            // Ignore same-block state updates (e.g., chest lid opening/closing, double-chest updates, redstone ticks)
-            // as well as tagged supply chests or containers currently open/accessed during restocking
-            BlockState existing = mc.level.getBlockState(pos);
-            if (existing.getBlock() == newState.getBlock()) return;
-            if (com.sleek.survival.SurvivalSupplyManager.isTaggedChestBlock(mc.level, pos)) return;
-            if (com.sleek.survival.SurvivalSupplyManager.isSupplyContainer(newState)
-                    && (com.sleek.survival.SurvivalSupplyManager.isBusy()
-                    || player.containerMenu != player.inventoryMenu)) {
-                return;
-            }
+                    // Ignore same-block state updates (e.g., chest lid opening/closing, double-chest updates, redstone ticks)
+                    // as well as tagged supply chests or containers currently open/accessed during restocking
+                    BlockState existing = level.getBlockState(immutablePos);
+                    if (existing.getBlock() == newState.getBlock()) return;
+                    if (com.sleek.survival.SurvivalSupplyManager.isTaggedChestBlock(level, immutablePos)) return;
+                    if (com.sleek.survival.SurvivalSupplyManager.isSupplyContainer(newState)
+                            && (com.sleek.survival.SurvivalSupplyManager.isBusy()
+                            || player.containerMenu != player.inventoryMenu)) {
+                        return;
+                    }
 
-            // Only trigger if the block was placed in front of where the player is looking
-            Vec3 look = player.getViewVector(1.0f);
-            Vec3 toBlock = center.subtract(eye).normalize();
-            if (look.dot(toBlock) > 0.45) {
-                pendingObstructionNotice.compareAndSet(null,
-                        "§e[Sleek] Paused — unexpected block placed in front of you!");
-            }
+                    // Only trigger if the block was placed in front of where the player is looking
+                    Vec3 look = player.getViewVector(1.0f);
+                    Vec3 toBlock = center.subtract(eye).normalize();
+                    if (look.dot(toBlock) > 0.45) {
+                        pendingObstructionNotice.compareAndSet(null,
+                                "§e[Sleek] Paused — unexpected block placed in front of you!");
+                    }
+                } catch (Throwable ignored) {}
+            });
         } catch (Throwable ignored) {}
     }
 

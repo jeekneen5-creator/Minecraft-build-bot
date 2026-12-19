@@ -98,12 +98,13 @@ public final class SurvivalSupplyManager {
 
     private static final Map<ResourceKey<Level>, Set<BlockPos>> taggedChestsByDim = new ConcurrentHashMap<>();
     private static final Map<ResourceKey<Level>, Map<BlockPos, Map<Item, Integer>>> chestMemoryByDim = new HashMap<>();
-    private static final Map<ResourceKey<Level>, Set<BlockPos>> taggedWaterSourcesByDim = new HashMap<>();
+    private static final Map<ResourceKey<Level>, Set<BlockPos>> taggedWaterSourcesByDim = new ConcurrentHashMap<>();
     private static final Set<BlockPos> checkedThisTrip = new HashSet<>();
     private static final Set<Item> withdrawnItemsThisTrip = new HashSet<>();
     private static final Set<Item> depositedItemsThisTrip = new HashSet<>();
     private static final Set<ToolKind> withdrawnToolsThisTrip = EnumSet.noneOf(ToolKind.class);
     private static final Map<BlockPos, Long> badChestUntilTick = new HashMap<>();
+    private static final Map<BlockPos, Long> badWaterSourceUntilTick = new HashMap<>();
     private static final Map<BlockPos, Long> chestRevisitCooldownUntil = new HashMap<>();
     private static final Map<BlockPos, Long> chestMemorySavedAtTick = new HashMap<>();
     private static final Set<Integer> lootBlockedDepositSlots = new HashSet<>();
@@ -192,7 +193,7 @@ public final class SurvivalSupplyManager {
     private static Set<BlockPos> currentTaggedWaterSources() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null) return Collections.emptySet();
-        return taggedWaterSourcesByDim.computeIfAbsent(mc.level.dimension(), k -> new LinkedHashSet<>());
+        return taggedWaterSourcesByDim.computeIfAbsent(mc.level.dimension(), k -> new CopyOnWriteArraySet<>());
     }
 
     // ---------------- Tagged Water Source API ----------------
@@ -456,6 +457,23 @@ public final class SurvivalSupplyManager {
         return localTick - lastWaterRefillAttemptTick < 25;
     }
 
+    public static boolean hasAllTaggedWaterBlacklisted() {
+        Set<BlockPos> tagged = currentTaggedWaterSources();
+        if (tagged.isEmpty()) return true;
+        for (BlockPos p : tagged) {
+            Long until = badWaterSourceUntilTick.get(p);
+            if (until == null || localTick >= until) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static void clearWaterRefillBackoff() {
+        badWaterSourceUntilTick.clear();
+        lastWaterRefillAttemptTick = -400;
+    }
+
     public static void importSavedTags(Map<ResourceKey<Level>, Set<BlockPos>> savedChests,
                                        Map<ResourceKey<Level>, Set<BlockPos>> savedWater) {
         if (savedChests != null) {
@@ -465,7 +483,7 @@ public final class SurvivalSupplyManager {
         }
         if (savedWater != null) {
             for (var e : savedWater.entrySet()) {
-                taggedWaterSourcesByDim.computeIfAbsent(e.getKey(), k -> new LinkedHashSet<>()).addAll(e.getValue());
+                taggedWaterSourcesByDim.computeIfAbsent(e.getKey(), k -> new CopyOnWriteArraySet<>()).addAll(e.getValue());
             }
         }
     }
@@ -479,6 +497,7 @@ public final class SurvivalSupplyManager {
         depositedItemsThisTrip.clear();
         withdrawnToolsThisTrip.clear();
         badChestUntilTick.clear();
+        badWaterSourceUntilTick.clear();
         chestRevisitCooldownUntil.clear();
         chestMemorySavedAtTick.clear();
         sessionMemorizedChests.clear();
@@ -1045,6 +1064,7 @@ public final class SurvivalSupplyManager {
         BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
         if (!standSpot.equals(feetNow)) {
             if (!HumanNavigator.navigateToPrecise(level, player, standSpot)) {
+                badWaterSourceUntilTick.put(targetWaterSource.immutable(), localTick + 220);
                 stop(mc);
                 return false;
             }
@@ -1700,7 +1720,7 @@ public final class SurvivalSupplyManager {
             HumanNavigator.applyIceBrakeIfSliding(mc, player, false, false);
         }
 
-        if (!aimStarted) {
+        if (!aimStarted || !HumanLookController.isActive()) {
             Vec3 aim = findVisibleChestPoint(level, player, targetChest, chestOpenAttemptIndex);
             if (aim == null) {
                 badChestUntilTick.put(targetChest, localTick + 240);
@@ -1714,17 +1734,12 @@ public final class SurvivalSupplyManager {
             HumanLookController.aimAt(aim, 0.42);
             aimStarted = true;
             settleTicks = 0;
-        } else if (phaseTicks > 0 && phaseTicks % 24 == 0 && settleTicks == 0) {
-            chestOpenAttemptIndex++;
-            aimStarted = false;
-            return;
         }
 
-        HumanLookController.tick(player);
-
+        // Check readiness BEFORE ticking HumanLookController so hold-twitch doesn't queue counts on click tick
         boolean lookReady = (player.isInWater() || !player.onGround())
                 ? HumanLookController.isAirborneTrackingReady()
-                : HumanLookController.isFullySettled();
+                : HumanLookController.isFullySettled(2.5f);
         if (lookReady) {
             if (mc.hitResult instanceof BlockHitResult bhr
                     && bhr.getType() == HitResult.Type.BLOCK
@@ -1736,18 +1751,24 @@ public final class SurvivalSupplyManager {
                     HumanNavigator.applyIceBrakeIfSliding(mc, player, false, false);
                 }
                 if (stationaryReady && !player.isShiftKeyDown() && ++settleTicks >= neededSettle) {
-                    HumanPlacer.performLegitUseItemOn(mc, player, bhr, false, false, ClickArbiter.Source.SURVIVAL_SUPPLY);
-                    actionCooldown = 8;
-                    settleTicks = 0;
-                    chestOpenAttemptIndex++;
-                    aimStarted = false;
+                    InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                            mc, player, bhr, false, false, ClickArbiter.Source.SURVIVAL_SUPPLY);
+                    if (res.consumesAction()) {
+                        actionCooldown = 8;
+                        settleTicks = 0;
+                        chestOpenAttemptIndex++;
+                        aimStarted = false;
+                        return;
+                    }
                 }
             } else if (++settleTicks >= 5) {
                 chestOpenAttemptIndex++;
                 aimStarted = false;
+                HumanLookController.clear();
                 settleTicks = 0;
             }
         }
+        HumanLookController.tick(player);
     }
 
     private static void tickLootChest(Minecraft mc, LocalPlayer player, ClientLevel level) {
@@ -2218,6 +2239,7 @@ public final class SurvivalSupplyManager {
                 standSpot = refined;
                 return;
             }
+            badWaterSourceUntilTick.put(targetWaterSource.immutable(), localTick + 220);
             stop(mc);
             return;
         }
@@ -2239,6 +2261,9 @@ public final class SurvivalSupplyManager {
             HumanNavigator.applyIceBrakeIfSliding(mc, player, false, false);
         }
         if (targetWaterSource == null || !level.getFluidState(targetWaterSource).isSource() || phaseTicks > 90) {
+            if (targetWaterSource != null) {
+                badWaterSourceUntilTick.put(targetWaterSource.immutable(), localTick + 220);
+            }
             stop(mc);
             return;
         }
@@ -2352,12 +2377,15 @@ public final class SurvivalSupplyManager {
     private static BlockPos[] findBestTaggedWaterSource(ClientLevel level, LocalPlayer player) {
         Set<BlockPos> tagged = currentTaggedWaterSources();
         if (tagged.isEmpty()) return null;
+        badWaterSourceUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
 
         List<BlockPos> sorted = new ArrayList<>(tagged);
         sorted.sort(Comparator.comparingDouble(p -> player.position().distanceToSqr(p.getX() + 0.5, p.getY(), p.getZ() + 0.5)));
 
         for (BlockPos waterPos : sorted) {
             if (BlueprintManager.isOccupiedByBlueprint(waterPos)) continue;
+            Long blockedUntil = badWaterSourceUntilTick.get(waterPos);
+            if (blockedUntil != null && localTick < blockedUntil) continue;
             if (level.isLoaded(waterPos)) {
                 if (!level.getBlockState(waterPos).is(Blocks.WATER) || !level.getFluidState(waterPos).isSource()) {
                     continue;
@@ -2366,6 +2394,7 @@ public final class SurvivalSupplyManager {
                 if (stand != null) {
                     return new BlockPos[]{waterPos, stand};
                 }
+                badWaterSourceUntilTick.put(waterPos.immutable(), localTick + 160);
             } else {
                 // Distant unloaded water source: horizon A* navigates toward it and refines exact edge once loaded!
                 return new BlockPos[]{waterPos, waterPos.above()};
@@ -2438,6 +2467,8 @@ public final class SurvivalSupplyManager {
                 for (int dz = -radius; dz <= radius; dz++) {
                     if (dx * dx + dz * dz > radius * radius) continue;
                     BlockPos p = origin.offset(dx, dy, dz);
+                    Long blockedUntil = badWaterSourceUntilTick.get(p);
+                    if (blockedUntil != null && localTick < blockedUntil) continue;
                     if (!isInfiniteWaterSource(level, p)) continue;
 
                     double dSq = player.position().distanceToSqr(p.getX() + 0.5, p.getY(), p.getZ() + 0.5);

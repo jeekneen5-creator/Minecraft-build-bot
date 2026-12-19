@@ -47,8 +47,16 @@ public final class ProtocolTrace {
 
     public static void tickClock() {
         long t = CLIENT_TICK.incrementAndGet();
-        if ((t & 31L) == 0L && !UNCONFIRMED_SUPPORT_EXPIRES.isEmpty()) {
-            UNCONFIRMED_SUPPORT_EXPIRES.entrySet().removeIf(e -> t >= e.getValue());
+        if ((t & 31L) == 0L) {
+            if (!UNCONFIRMED_SUPPORT_EXPIRES.isEmpty()) {
+                UNCONFIRMED_SUPPORT_EXPIRES.entrySet().removeIf(e -> t >= e.getValue());
+            }
+            if (PENDING_SEQ_POS.size() > 64) {
+                PENDING_SEQ_POS.entrySet().removeIf(e -> !UNCONFIRMED_SUPPORT_EXPIRES.containsKey(e.getValue()));
+                if (PENDING_SEQ_POS.size() > 256) {
+                    PENDING_SEQ_POS.clear();
+                }
+            }
         }
     }
 
