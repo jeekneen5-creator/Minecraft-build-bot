@@ -1760,7 +1760,8 @@ public final class BlueprintManager {
                 Gizmos.cuboid(towerBox, STYLE_TOWER_ACTIVE);
             }
 
-            BlockPos activeTarget = HumanPlacer.getCurrentTargetPos();
+            boolean digActive = AutoDigController.isRunning();
+            BlockPos activeTarget = digActive ? AutoDigController.getCurrentTargetPos() : HumanPlacer.getCurrentTargetPos();
             List<GizmoBlock> gizmos = cachedGizmos;
             for (int i = 0, n = gizmos.size(); i < n; i++) {
                 GizmoBlock rb = gizmos.get(i);
@@ -1778,10 +1779,11 @@ public final class BlueprintManager {
             }
 
             // Thought-Path Preview: chameleon-matched energy thread & ghost frames linking next upcoming blocks
-            if (fxEnabled && activeTarget != null && HumanPlacer.isRunning()) {
-                List<BlockPos> chain = HumanPlacer.getThoughtPathTargets();
+            if (fxEnabled && activeTarget != null && (HumanPlacer.isRunning() || digActive)) {
+                List<BlockPos> chain = digActive ? AutoDigController.getThoughtPathTargets() : HumanPlacer.getThoughtPathTargets();
                 if (!chain.isEmpty()) {
-                    int baseCol = SleekTheme.deriveChameleonAccent(HumanPlacer.getCurrentTargetState(), level, activeTarget, 0xFF38BDF8);
+                    BlockState rootState = digActive ? level.getBlockState(activeTarget) : HumanPlacer.getCurrentTargetState();
+                    int baseCol = SleekTheme.deriveChameleonAccent(rootState, level, activeTarget, digActive ? 0xFFF59E0B : 0xFF38BDF8);
                     int threadCol = SleekTheme.lerpColor(0xFF34D399, baseCol, 0.45f);
                     Vec3 prevPt = Vec3.atCenterOf(activeTarget);
                     for (int i = 0; i < chain.size(); i++) {

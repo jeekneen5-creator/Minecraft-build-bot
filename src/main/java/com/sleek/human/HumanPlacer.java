@@ -754,6 +754,9 @@ public final class HumanPlacer {
     }
 
     public static List<BlockPos> getThoughtPathTargets() {
+        if (AutoDigController.isSessionActive()) {
+            return AutoDigController.getThoughtPathTargets();
+        }
         return thoughtPathTargets.isEmpty() ? List.of() : List.copyOf(thoughtPathTargets);
     }
 

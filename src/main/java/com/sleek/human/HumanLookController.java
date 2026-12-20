@@ -2,6 +2,7 @@ package com.sleek.human;
 
 import com.sleek.config.SleekConfig;
 import com.sleek.conformance.RotationFreeze;
+import com.sleek.human.core.DigPlannerMath;
 import com.sleek.human.core.LookTrajectoryMath;
 import com.sleek.human.core.RhythmMath;
 import com.sleek.mixin.LocalPlayerAccessor;
@@ -109,7 +110,20 @@ public final class HumanLookController {
         aimAtWithPreJumpOffset(worldPoint, Math.max(0.0, apexEyeBoost), targetRadiusBlocks);
     }
 
+    /**
+     * Brisk, fluid Fitts' Law sweep aiming tailored for area excavation: consecutive adjacent
+     * block hops curve smoothly in 1.5-4 ticks while maintaining natural overshoot on larger turns.
+     */
+    public static void aimAtDigSweep(Vec3 worldPoint, double targetRadiusBlocks, boolean sweepCarry, double buildSpeed) {
+        aimAtInternal(worldPoint, 0.0, targetRadiusBlocks, true, sweepCarry, buildSpeed);
+    }
+
     private static void aimAtWithPreJumpOffset(Vec3 worldPoint, double eyeBoostY, double targetRadiusBlocks) {
+        aimAtInternal(worldPoint, eyeBoostY, targetRadiusBlocks, false, false, 0.55);
+    }
+
+    private static void aimAtInternal(Vec3 worldPoint, double eyeBoostY, double targetRadiusBlocks,
+                                      boolean digSweep, boolean sweepCarry, double buildSpeed) {
         if (RotationFreeze.isPinned() || worldPoint == null) return;
         Minecraft mc = Minecraft.getInstance();
         LocalPlayer player = mc.player;
@@ -161,7 +175,13 @@ public final class HumanLookController {
         double fittsTicks = (2.1 + 2.55 * indexOfDifficulty) * Math.sqrt(paceMult);
         double linTicks = angularDist / Math.max(2.2, baseDegPerTick * speedVar);
         double blend = 0.36 + HumanRhythmEngine.nextBeta(2.2, 2.2) * 0.32;
-        double plannedTicksCont = HumanRhythmEngine.softBound(Mth.lerp(blend, linTicks, fittsTicks), 4.5, 30.0);
+        double plannedTicksCont = digSweep
+                ? DigPlannerMath.computeDigSweepPlannedTicks(
+                        angularDist,
+                        Mth.lerp(blend, linTicks, fittsTicks),
+                        sweepCarry,
+                        buildSpeed)
+                : HumanRhythmEngine.softBound(Mth.lerp(blend, linTicks, fittsTicks), 4.5, 30.0);
         int plannedTicks = (int) Math.round(plannedTicksCont);
 
         // Power-law peak overshoot scaling with smooth tanh natural cap via LookTrajectoryMath
@@ -175,11 +195,13 @@ public final class HumanLookController {
         // Peak time of underdamped step response is t_p = pi / (omega_n * sqrt(1 - zeta^2)).
         // Scale omega_n so primary saccade peaks near ~0.68 of plannedTicks and corrective return finishes cleanly.
         double dampedFactor = Math.sqrt(Math.max(0.08, 1.0 - springZeta * springZeta));
-        double targetPeakTicks = Math.max(2.8, plannedTicksCont * (0.62 + HumanRhythmEngine.nextBeta(2.0, 2.0) * 0.14));
+        double minPeakTicks = digSweep ? 1.4 : 2.8;
+        double targetPeakTicks = Math.max(minPeakTicks, plannedTicksCont * (0.62 + HumanRhythmEngine.nextBeta(2.0, 2.0) * 0.14));
+        double maxOmega = digSweep ? 1.45 : 1.15;
         double omegaRaw = (Math.PI / (targetPeakTicks * dampedFactor)) * HumanRhythmEngine.getHeadSpringOmegaScale();
-        springOmega = HumanRhythmEngine.softBound(omegaRaw, 0.20, 1.15);
+        springOmega = HumanRhythmEngine.softBound(omegaRaw, 0.20, maxOmega);
         springCorrectZeta = HumanRhythmEngine.softBound(0.90 + (sessionZeta - 0.64) * 0.35 + RNG.nextGaussian() * 0.035, 0.84, 0.99);
-        springCorrectOmega = HumanRhythmEngine.softBound(springOmega * (1.28 + RNG.nextGaussian() * 0.08), 0.34, 1.35);
+        springCorrectOmega = HumanRhythmEngine.softBound(springOmega * (1.28 + RNG.nextGaussian() * 0.08), 0.34, digSweep ? 1.55 : 1.35);
 
         // Organic wrist-plane lateral arc using explicit dimensionless bow ratio
         float bowRatio = HumanRhythmEngine.getWristBowRatio();
@@ -226,7 +248,9 @@ public final class HumanLookController {
         ouRestore = HumanRhythmEngine.softBoundFloat(0.32f + (float) (RNG.nextGaussian() * 0.06), 0.18f, 0.46f);
         holdTwitchCooldown = HumanRhythmEngine.exGaussianTicks(7.0, 2.5, 3.0, 4, 18);
 
-        minSpringTicks = Math.max(4, Math.min(10, (int) Math.round(plannedTicksCont * 0.48)));
+        minSpringTicks = digSweep
+                ? Math.max(sweepCarry ? 1 : 2, Math.min(8, (int) Math.round(plannedTicksCont * 0.45)))
+                : Math.max(4, Math.min(10, (int) Math.round(plannedTicksCont * 0.48)));
         maxSpringTicks = Math.max(minSpringTicks + 6, Math.min(36, plannedTicks + 10));
         totalTicks = plannedTicks;
         elapsedTicks = 0;
@@ -596,6 +620,24 @@ public final class HumanLookController {
     }
 
     /**
+     * Responsive mining readiness check: allows starting LMB as soon as the sweep reaches the block
+     * face and is no longer whipping rapidly across unrelated terrain.
+     */
+    public static boolean isDigCrosshairReady(float maxTolDeg) {
+        Minecraft mc = Minecraft.getInstance();
+        if (!active || targetPoint == null || mc.player == null) return false;
+        if (springSettled) return true;
+        if (elapsedTicks < minSpringTicks) return false;
+        double velMag = Math.hypot(springVelYaw, springVelPitch);
+        if (velMag > 4.2 && !springCorrectivePhase) return false;
+        float[] ideal = computeAngles(effectiveAimEye(mc.player), targetPoint);
+        float dy = Math.abs(Mth.wrapDegrees(ideal[0] + endBiasYaw - mc.player.getYRot()));
+        float dp = Math.abs(Mth.clamp(ideal[1] + endBiasPitch, -90.0f, 90.0f) - mc.player.getXRot());
+        float tol = Math.max(maxTolDeg, getMouseGcd() * 1.5f + 0.5f);
+        return dy < tol && dp < tol;
+    }
+
+    /**
      * Smoothly tracks target point across a brisk damped spring transition when the player's eye shifts
      * (e.g. pressing Shift to sneak on scaffolding right before clicking).
      */
@@ -900,7 +942,8 @@ public final class HumanLookController {
             float dp = targetPitch - player.getXRot();
             float gcd = getMouseGcd();
             if (Math.abs(dy) >= gcd * 0.65f || Math.abs(dp) >= gcd * 0.65f) {
-                float maxStep = (!player.onGround() || player.isInWater()) ? 9.5f : 3.8f;
+                boolean movingHoriz = Math.hypot(player.getDeltaMovement().x, player.getDeltaMovement().z) > 0.065;
+                float maxStep = (!player.onGround() || player.isInWater()) ? 9.5f : (movingHoriz ? 7.8f : 4.2f);
                 steerSmoothInternal(player, targetYaw, targetPitch, maxStep, maxStep * 0.85f);
             } else if (!player.isUsingItem() && Math.hypot(dy, dp) < gcd * 0.90f) {
                 if (holdTwitchCooldown > 0) {
