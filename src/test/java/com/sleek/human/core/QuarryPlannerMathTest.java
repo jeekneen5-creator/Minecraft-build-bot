@@ -138,4 +138,28 @@ class QuarryPlannerMathTest {
         int dumpHotbarCobbleWhenNoPlugKeep = QuarryPlannerMath.selectNextDumpSlot(inv, false, Set.of(9, 11));
         assertEquals(2, dumpHotbarCobbleWhenNoPlugKeep);
     }
+
+    @Test
+    void sectionBackoffExclusionSkipsStalledSectionsAndWalkLoopRecoveryTriggersCleanly() {
+        QuarryPlannerMath.QuarryBounds b = QuarryPlannerMath.QuarryBounds.of(0, 0, 0, 31, 63, 31);
+        List<QuarryPlannerMath.SectionSummary> pending = List.of(
+                new QuarryPlannerMath.SectionSummary(0, 3, 0, 120, 63, false),
+                new QuarryPlannerMath.SectionSummary(1, 3, 0, 140, 63, false)
+        );
+        QuarryPlannerMath.SectionSummary normal = QuarryPlannerMath.selectCircularLayerMacroSectionExcluding(
+                b, 2, 63, 2, 2.5, 2.5, true, 1, false, pending,
+                Set.of(new QuarryPlannerMath.SectionCoord(0, 3, 0)));
+        assertNotNull(normal);
+        assertEquals(1, normal.sx(), "Backed-off section (0,3,0) must be skipped while (1,3,0) is available");
+
+        QuarryPlannerMath.SectionSummary fallbackWhenAllBackedOff = QuarryPlannerMath.selectCircularLayerMacroSectionExcluding(
+                b, 2, 63, 2, 2.5, 2.5, true, 1, false, pending,
+                Set.of(new QuarryPlannerMath.SectionCoord(0, 3, 0), new QuarryPlannerMath.SectionCoord(1, 3, 0)));
+        assertNotNull(fallbackWhenAllBackedOff, "Must fall back gracefully when all pending sections are backed off");
+
+        assertFalse(QuarryPlannerMath.shouldTriggerWalkLoopRecovery(1, 1, 60L));
+        assertTrue(QuarryPlannerMath.shouldTriggerWalkLoopRecovery(2, 1, 40L));
+        assertTrue(QuarryPlannerMath.shouldTriggerWalkLoopRecovery(0, 3, 40L));
+        assertTrue(QuarryPlannerMath.shouldTriggerWalkLoopRecovery(0, 2, 200L));
+    }
 }

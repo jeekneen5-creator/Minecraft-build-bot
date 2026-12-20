@@ -76,7 +76,7 @@ public final class AutoDigController {
     private static final long WALK_PLANNER_BUDGET_NANOS = 6_000_000L;
     private static final long STATS_SCAN_BUDGET_NANOS = 750_000L;
     private static final int AUTO_RESET_COOLDOWN_BLOCKS = 3;
-    private static final long MAX_LONG_WALK_SUPPRESS_TICKS = 300L;
+    private static final long MAX_LONG_WALK_SUPPRESS_TICKS = 240L;
 
     private static final GizmoStyle STYLE_QUARRY_BOUNDS = GizmoStyle.stroke(0xCCF59E0B, 2.0f);
     private static final GizmoStyle STYLE_QUARRY_CORNER = GizmoStyle.strokeAndFill(0xFFF59E0B, 2.0f, 0x33F59E0B);
@@ -179,9 +179,11 @@ public final class AutoDigController {
     private static double waterBobTarget = 0.22;
     private static int waterBobTicks = 0;
 
-    // Auto-recovery & stall tracking (matches HumanPlacer's 3-tier cascade)
+    // Auto-recovery & stall tracking (matches HumanPlacer's 3-tier cascade + soft restart)
     private static long lastProgressTick = 0L;
     private static long lastAutoResetTick = -400L;
+    private static long lastSoftRestartTick = -400L;
+    private static long lastBlacklistClearTick = -400L;
     private static int consecutiveAutoResets = 0;
     private static int progressBlocksSinceAutoReset = 0;
     private static int lastRemainingSnapshot = -1;
@@ -215,12 +217,17 @@ public final class AutoDigController {
 
     private static final Map<BlockPos, Long> skippedUntilTick = new HashMap<>();
     private static final Map<BlockPos, Long> badStandUntilTick = new HashMap<>();
+    private static final Map<QuarryPlannerMath.SectionCoord, Long> badMacroSectionUntilTick = new HashMap<>();
     private static BlockPos walkingToSpot = null;
     private static BlockPos walkingForTarget = null;
+    private static QuarryPlannerMath.SectionCoord walkingForMacroSection = null;
+    private static boolean recoveringWalk = false;
     private static BlockPos justArrivedSpot = null;
+    private static long justArrivedSpotUntilTick = -100L;
     private static BlockPos justArrivedForTarget = null;
     private static boolean precisionCenteredCurrentArrival = false;
     private static int consecutiveWalkFailures = 0;
+    private static int consecutiveNoDigWalks = 0;
     private static DigTarget peekedNextTarget = null;
     private static boolean digMoveW = false;
     private static boolean digMoveS = false;
@@ -466,13 +473,18 @@ public final class AutoDigController {
         skippedUntilTick.clear();
         badStandUntilTick.clear();
         badLavaPlugUntilTick.clear();
+        badMacroSectionUntilTick.clear();
         clearPendingLavaPlug();
         walkingToSpot = null;
         walkingForTarget = null;
+        walkingForMacroSection = null;
+        recoveringWalk = false;
         justArrivedSpot = null;
+        justArrivedSpotUntilTick = -100L;
         justArrivedForTarget = null;
         precisionCenteredCurrentArrival = false;
         consecutiveWalkFailures = 0;
+        consecutiveNoDigWalks = 0;
         peekedNextTarget = null;
         strayCrosshairPos = null;
         strayCrosshairTicks = 0;
@@ -494,6 +506,8 @@ public final class AutoDigController {
         pendingHazardPauseMessage = null;
         lastProgressTick = localTick;
         lastAutoResetTick = localTick - 400L;
+        lastSoftRestartTick = localTick - 400L;
+        lastBlacklistClearTick = localTick - 400L;
         consecutiveAutoResets = 0;
         progressBlocksSinceAutoReset = 0;
         lastRemainingSnapshot = -1;
@@ -552,10 +566,14 @@ public final class AutoDigController {
         unexpectedGuiTicks = 0;
         walkingToSpot = null;
         walkingForTarget = null;
+        walkingForMacroSection = null;
+        recoveringWalk = false;
         justArrivedSpot = null;
+        justArrivedSpotUntilTick = -100L;
         justArrivedForTarget = null;
         precisionCenteredCurrentArrival = false;
         consecutiveWalkFailures = 0;
+        consecutiveNoDigWalks = 0;
         lastObservedPlayerPos = null;
         lastObservedPlayerId = -1;
         lastObservedTimeMs = 0L;
@@ -1028,7 +1046,7 @@ public final class AutoDigController {
         }
 
         // Handle active navigation to next excavation spots (with pre-arrival tool prep,
-        // anticipatory gaze, and seamless early-reach handoff)
+        // anticipatory gaze, safe early-reach handoff, and full recovery-reposition tracking)
         if (HumanNavigator.isMoving()) {
             if (isBreakingActive || sweepCarryAttack) {
                 HumanPlacer.releaseAttackKey(mc);
@@ -1042,30 +1060,43 @@ public final class AutoDigController {
             digMoveA = false;
             digMoveD = false;
 
+            boolean isAdmireWalk = !recoveringWalk && walkingForTarget == null && walkingToSpot == null && cooldownTicks > 20;
             boolean handoffReady = false;
-            if ((localTick % 2L == 0L) && player.onGround() && !player.isInWater() && walkingToSpot != null) {
+            if (!recoveringWalk && !isAdmireWalk
+                    && (localTick % 2L == 0L)
+                    && player.onGround()
+                    && !player.isInWater()
+                    && walkingToSpot != null
+                    && !HumanNavigator.isAdjacentToLava(level, HumanNavigator.getPlayerFeetPos(player))) {
                 double maxReach = ReachCheck.getBreakReach(4.2);
                 double remDist = Math.hypot(walkingToSpot.getX() + 0.5 - player.getX(), walkingToSpot.getZ() + 0.5 - player.getZ());
-                if (remDist <= 1.35 && Math.abs(walkingToSpot.getY() - player.getY()) <= 0.65) {
+                boolean nearGoal = remDist <= 1.55 && Math.abs(walkingToSpot.getY() - player.getY()) <= 0.75;
+                boolean enRoute = remDist > 3.5;
+                if (nearGoal || enRoute) {
                     DigTarget early = findBestVisibleDigTarget(player, level, cfg);
                     BlockPos feetUnder = HumanNavigator.getPlayerFeetPos(player).below();
+                    double earlyDist = early != null ? player.getEyePosition().distanceTo(early.hitPoint()) : Double.MAX_VALUE;
+                    double handoffDistCap = nearGoal
+                            ? Math.min(maxReach - 0.45, preferredDigDist + 0.70)
+                            : Math.min(maxReach - 0.55, preferredDigDist + 0.50);
                     if (early != null && !early.pos().equals(feetUnder)
-                            && player.getEyePosition().distanceTo(early.hitPoint()) <= Math.min(maxReach - 0.45, preferredDigDist + 0.70)) {
+                            && earlyDist <= handoffDistCap
+                            && (nearGoal || Math.abs(early.pos().getY() - player.getBlockY()) <= 2)) {
                         HumanNavigator.stop(mc);
                         walkingToSpot = null;
                         walkingForTarget = null;
+                        walkingForMacroSection = null;
                         justArrivedSpot = null;
                         justArrivedForTarget = null;
                         consecutiveWalkFailures = 0;
                         cooldownTicks = 0;
-                        lastProgressTick = localTick;
                         handoffReady = true;
                     }
                 }
             }
             if (!handoffReady) {
                 // Pre-arrival hotbar tool preparation & anticipatory gaze on final approach when visible
-                if (walkingForTarget != null && walkingToSpot != null
+                if (!recoveringWalk && walkingForTarget != null && walkingToSpot != null
                         && !HumanNavigator.isAdjacentToLava(level, HumanNavigator.getPlayerFeetPos(player))) {
                     double remSq = player.position().distanceToSqr(
                             walkingToSpot.getX() + 0.5, walkingToSpot.getY(), walkingToSpot.getZ() + 0.5);
@@ -1095,32 +1126,59 @@ public final class AutoDigController {
                     HumanLookController.tick(player);
                 }
 
-                boolean isAdmireWalk = walkingForTarget == null && walkingToSpot == null && cooldownTicks > 20;
-                statusText = isAdmireWalk ? "INSPECTING DIG" : "WALKING TO DIG";
+                statusText = recoveringWalk ? "RECOVERING..." : (isAdmireWalk ? "INSPECTING DIG" : "WALKING TO DIG");
                 boolean done = HumanNavigator.tick(mc);
                 if (!done) return;
-                if (HumanNavigator.didLastWalkFail()) {
-                    if (walkingToSpot != null) badStandUntilTick.put(walkingToSpot, localTick + 180L);
-                    if (walkingForTarget != null) skippedUntilTick.put(walkingForTarget, localTick + 95L);
+
+                boolean wasRecoveringWalk = recoveringWalk;
+                BlockPos failedSpotSnap = walkingToSpot;
+                BlockPos failedTargetSnap = walkingForTarget;
+                QuarryPlannerMath.SectionCoord finishedMacroSec = walkingForMacroSection;
+                recoveringWalk = false;
+                walkingForMacroSection = null;
+
+                if (wasRecoveringWalk && !HumanNavigator.didLastWalkFail()) {
+                    walkingToSpot = null;
+                    walkingForTarget = null;
+                    justArrivedSpot = null;
                     justArrivedForTarget = null;
-                    if (++consecutiveWalkFailures >= 2) {
-                        SleekClient.debugLog("[Sleek] Soft-resetting digger navigation after repeated walk stalls");
-                        HumanNavigator.softReset(mc);
-                        consecutiveWalkFailures = 0;
+                    softRestartDigger(mc, "reposition complete");
+                    return;
+                }
+
+                if (HumanNavigator.didLastWalkFail()) {
+                    if (failedSpotSnap != null) badStandUntilTick.put(failedSpotSnap, localTick + 220L);
+                    if (failedTargetSnap != null) skippedUntilTick.put(failedTargetSnap, localTick + 110L);
+                    if (finishedMacroSec != null) badMacroSectionUntilTick.put(finishedMacroSec, localTick + 200L);
+                    justArrivedForTarget = null;
+                    walkingToSpot = null;
+                    walkingForTarget = null;
+                    if (!wasRecoveringWalk) {
+                        consecutiveWalkFailures++;
+                        consecutiveNoDigWalks++;
+                        if (QuarryPlannerMath.shouldTriggerWalkLoopRecovery(
+                                consecutiveWalkFailures, consecutiveNoDigWalks, localTick - lastProgressTick)) {
+                            autoRecoverDigger(mc, "repeated walk stalls",
+                                    failedTargetSnap, failedSpotSnap, finishedMacroSec);
+                            return;
+                        }
                     }
                 } else {
                     consecutiveWalkFailures = 0;
+                    if (!isAdmireWalk && walkingForTarget == null) {
+                        consecutiveNoDigWalks++;
+                    }
                     justArrivedForTarget = walkingForTarget;
                     if (walkingToSpot != null) {
                         if (!walkingToSpot.equals(justArrivedSpot)) {
                             precisionCenteredCurrentArrival = false;
                         }
                         justArrivedSpot = walkingToSpot;
+                        justArrivedSpotUntilTick = localTick + 45L;
                     }
+                    walkingToSpot = null;
+                    walkingForTarget = null;
                 }
-                walkingToSpot = null;
-                walkingForTarget = null;
-                lastProgressTick = localTick;
                 cooldownTicks = Math.max(cooldownTicks, HumanRhythmEngine.exGaussianTicks(2.2, 0.55, 0.70, 1, 4));
                 if (isAdmireWalk && lastDugPos != null) {
                     HumanLookController.aimAt(Vec3.atCenterOf(lastDugPos).add(0.0, 0.4 + RNG.nextDouble() * 0.9, 0.0));
@@ -1276,16 +1334,43 @@ public final class AutoDigController {
                     precisionCenteredCurrentArrival = true;
                     walkingForTarget = justArrivedForTarget;
                     walkingToSpot = justArrivedSpot;
+                    walkingForMacroSection = new QuarryPlannerMath.SectionCoord(
+                            justArrivedForTarget.getX() >> 4, justArrivedForTarget.getY() >> 4, justArrivedForTarget.getZ() >> 4);
+                    trackedWalkGoal = justArrivedSpot;
+                    trackedBestWalkDistSq = player.position().distanceToSqr(
+                            justArrivedSpot.getX() + 0.5, justArrivedSpot.getY(), justArrivedSpot.getZ() + 0.5);
+                    trackedWalkProgressTick = localTick;
+                    trackedWalkSessionStartTick = localTick;
                     justArrivedForTarget = null;
                     statusText = "WALKING TO DIG";
                     return;
                 }
             }
+            BlockPos arriveTargetSnap = justArrivedForTarget;
+            BlockPos arriveSpotSnap = justArrivedSpot;
+            QuarryPlannerMath.SectionCoord arriveSec = new QuarryPlannerMath.SectionCoord(
+                    arriveTargetSnap.getX() >> 4, arriveTargetSnap.getY() >> 4, arriveTargetSnap.getZ() >> 4);
             if (justArrivedSpot != null) {
-                badStandUntilTick.put(justArrivedSpot, localTick + 140L);
+                badStandUntilTick.put(justArrivedSpot, localTick + 180L);
             }
-            skippedUntilTick.put(justArrivedForTarget, localTick + 65L);
+            skippedUntilTick.put(arriveTargetSnap, localTick + 95L);
             justArrivedForTarget = null;
+            justArrivedSpot = null;
+            consecutiveNoDigWalks++;
+            if (QuarryPlannerMath.shouldTriggerWalkLoopRecovery(
+                    consecutiveWalkFailures, consecutiveNoDigWalks, localTick - lastProgressTick)) {
+                autoRecoverDigger(mc, "arrived at vantage with no diggable block",
+                        arriveTargetSnap, arriveSpotSnap, arriveSec);
+                return;
+            }
+        } else if (justArrivedSpot != null) {
+            badStandUntilTick.put(justArrivedSpot, localTick + 140L);
+            justArrivedSpot = null;
+            if (QuarryPlannerMath.shouldTriggerWalkLoopRecovery(
+                    consecutiveWalkFailures, consecutiveNoDigWalks, localTick - lastProgressTick)) {
+                autoRecoverDigger(mc, "repeated zero-dig walks", null, null, null);
+                return;
+            }
         }
 
         // After exhausting all reachable blocks from an elevated tower, check lower layers in reach before stepping off
@@ -1385,12 +1470,33 @@ public final class AutoDigController {
             return;
         }
 
-        // Otherwise clear temporary skip memories gently and retry
-        skippedUntilTick.clear();
-        badStandUntilTick.clear();
-        badLavaPlugUntilTick.clear();
-        statusText = "CANT REACH DIG";
-        cooldownTicks = HumanRhythmEngine.exGaussianTicks(16.0, 4.0, 5.0, 10, 32);
+        // Otherwise prune/clear temporary backoffs -> soft-restart -> relax layer lock -> report unreachable
+        skippedUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badStandUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badLavaPlugUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badMacroSectionUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+
+        if ((!skippedUntilTick.isEmpty() || !badStandUntilTick.isEmpty()
+                || !badLavaPlugUntilTick.isEmpty() || !badMacroSectionUntilTick.isEmpty())
+                && localTick - lastBlacklistClearTick >= 110L) {
+            lastBlacklistClearTick = localTick;
+            skippedUntilTick.clear();
+            badStandUntilTick.clear();
+            badLavaPlugUntilTick.clear();
+            badMacroSectionUntilTick.clear();
+            HumanNavigator.softReset(mc);
+            cooldownTicks = 10;
+        } else if (localTick - lastProgressTick >= 120L && localTick - lastSoftRestartTick >= 200L) {
+            softRestartDigger(mc, "planner/pathfinding stall");
+        } else if (localTick >= layerLockBypassUntilTick) {
+            layerLockBypassUntilTick = localTick + 200L;
+            SleekClient.debugLog("[Sleek] Temporarily relaxing top-layer lock to break digger stall");
+            statusText = "RECALCULATING...";
+            cooldownTicks = 4;
+        } else {
+            statusText = "CANT REACH DIG";
+            cooldownTicks = HumanRhythmEngine.exGaussianTicks(16.0, 4.0, 5.0, 10, 32);
+        }
     }
 
     private static boolean handleSafetyAndHazards(Minecraft mc, LocalPlayer player, ClientLevel level, SleekConfig cfg) {
@@ -1681,6 +1787,8 @@ public final class AutoDigController {
             lastDugLayerY = pos.getY();
             lastDugSectorKey = curSector;
             lastProgressTick = localTick;
+            consecutiveWalkFailures = 0;
+            consecutiveNoDigWalks = 0;
 
             activeTarget = null;
             activeTargetRetryCount = 0;
@@ -3005,6 +3113,8 @@ public final class AutoDigController {
                 if (res != InteractionResult.PASS) {
                     lastInteractionClickTick = localTick;
                     lastProgressTick = localTick;
+                    consecutiveWalkFailures = 0;
+                    consecutiveNoDigWalks = 0;
                     markSectionsDirtyAround(pendingLavaPlugPos, 1);
                     clearPendingLavaPlug();
                     cooldownTicks = HumanRhythmEngine.exGaussianTicks(2.4, 0.6, 0.8, 1, 5);
@@ -3158,10 +3268,14 @@ public final class AutoDigController {
                 ? (lastDugPos.getZ() + 0.5)
                 : player.getZ();
 
+        badStandUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badMacroSectionUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+
         List<QuarryPlannerMath.SectionSummary> pendingAll = buildPendingSectionSummaries(level, qb);
-        QuarryPlannerMath.SectionSummary macroTarget = QuarryPlannerMath.selectCircularLayerMacroSection(
+        QuarryPlannerMath.SectionSummary macroTarget = QuarryPlannerMath.selectCircularLayerMacroSectionExcluding(
                 qb, startFeet.getX(), startFeet.getY(), startFeet.getZ(),
-                ringAnchorX, ringAnchorZ, activeLayerOutsideIn, quarrySpiralDir, use3x3, pendingAll);
+                ringAnchorX, ringAnchorZ, activeLayerOutsideIn, quarrySpiralDir, use3x3,
+                pendingAll, badMacroSectionUntilTick.keySet());
         if (macroTarget != null) {
             activeMacroSx = macroTarget.sx();
             activeMacroSy = macroTarget.sy();
@@ -3175,6 +3289,7 @@ public final class AutoDigController {
         List<BlockPos> localSpots = new ArrayList<>();
         for (BlockPos spot : reachable) {
             if (spot.equals(startFeet)) continue;
+            if (spot.equals(justArrivedSpot) && localTick < justArrivedSpotUntilTick) continue;
             if (spot.getX() < b[0] - reachCeil || spot.getX() > b[3] + reachCeil) continue;
             if (spot.getZ() < b[2] - reachCeil || spot.getZ() > b[5] + reachCeil) continue;
             if (spot.getY() < b[1] - 4 || spot.getY() > b[4] + 2) continue;
@@ -3226,13 +3341,14 @@ public final class AutoDigController {
             List<BlockPos> localSpots, Set<BlockPos> reachable, boolean floodComplete,
             List<QuarryPlannerMath.SectionSummary> pendingAll,
             QuarryPlannerMath.SectionSummary macroTarget, long deadline) {
-        record StandCandidate(BlockPos standSpot, BlockPos targetPos, double score) {}
+        record StandCandidate(BlockPos standSpot, BlockPos targetPos, double targetEyeDist, double score) {}
         List<StandCandidate> reachableCands = new ArrayList<>();
 
         int aboveFloorSpotsFound = 0;
         for (BlockPos spot : localSpots) {
             if (System.nanoTime() > deadline) break;
-            Vec3 simEye = new Vec3(spot.getX() + 0.5, spot.getY() + 1.62, spot.getZ() + 0.5);
+            double surfY = HumanNavigator.getSurfaceY(level, spot);
+            Vec3 simEye = new Vec3(spot.getX() + 0.5, surfY + 1.62, spot.getZ() + 0.5);
             BlockPos spotFeetUnder = spot.below();
 
             int minX = Math.max(b[0], spot.getX() - reachCeil);
@@ -3297,7 +3413,7 @@ public final class AutoDigController {
                 if (lastDugPos != null) {
                     score += Math.sqrt(bestBlock.distSqr(lastDugPos)) * 0.35;
                 }
-                reachableCands.add(new StandCandidate(spot.immutable(), bestBlock.immutable(), score));
+                reachableCands.add(new StandCandidate(spot.immutable(), bestBlock.immutable(), bestBlockEyeDist, score));
                 if (!belowFloorOnly) aboveFloorSpotsFound++;
                 if (reachableCands.size() >= 140 || (reachableCands.size() >= 48 && aboveFloorSpotsFound >= 6)) {
                     break;
@@ -3305,18 +3421,43 @@ public final class AutoDigController {
             }
         }
 
-        // Phase 2: SectionCache-guided macro fallback (walks toward active top-layer circular section
-        // via bounded 56-block waypoints so large multi-chunk quarries sweep cleanly around perimeter rings).
+        // Phase 2: SectionCache-guided macro fallback (scans loaded sections first so nearby walkable spots
+        // beat blind distant waypoints; only dispatches a bounded 56-block waypoint if no closer spot fits).
         List<StandCandidate> fallbackCands = new ArrayList<>();
+        QuarryPlannerMath.SectionSummary distantWaypointSec = null;
         if (reachableCands.isEmpty()) {
             List<QuarryPlannerMath.SectionSummary> orderedSections = new ArrayList<>();
+            boolean addedNonBackedOff = false;
             if (macroTarget != null && !macroTarget.unloaded()) {
-                orderedSections.add(macroTarget);
+                QuarryPlannerMath.SectionCoord mtCoord = new QuarryPlannerMath.SectionCoord(
+                        macroTarget.sx(), macroTarget.sy(), macroTarget.sz());
+                Long badSec = badMacroSectionUntilTick.get(mtCoord);
+                if (badSec == null || localTick >= badSec) {
+                    orderedSections.add(macroTarget);
+                    addedNonBackedOff = true;
+                }
             }
             for (QuarryPlannerMath.SectionSummary s : pendingAll) {
                 if (!s.unloaded() && s.remainingBlocks() > 0 && !s.equals(macroTarget)) {
                     if (!restrictToTopLayer || s.maxRemainingY() >= targetTopY) {
-                        orderedSections.add(s);
+                        QuarryPlannerMath.SectionCoord sc = new QuarryPlannerMath.SectionCoord(s.sx(), s.sy(), s.sz());
+                        Long badSec = badMacroSectionUntilTick.get(sc);
+                        if (badSec == null || localTick >= badSec) {
+                            orderedSections.add(s);
+                            addedNonBackedOff = true;
+                        }
+                    }
+                }
+            }
+            if (!addedNonBackedOff) {
+                if (macroTarget != null && !macroTarget.unloaded()) {
+                    orderedSections.add(macroTarget);
+                }
+                for (QuarryPlannerMath.SectionSummary s : pendingAll) {
+                    if (!s.unloaded() && s.remainingBlocks() > 0 && !s.equals(macroTarget)) {
+                        if (!restrictToTopLayer || s.maxRemainingY() >= targetTopY) {
+                            orderedSections.add(s);
+                        }
                     }
                 }
             }
@@ -3329,13 +3470,13 @@ public final class AutoDigController {
                 if (restrictToTopLayer && sec.maxRemainingY() < targetTopY) continue;
 
                 double secCx = Mth.clamp(sec.sx() * 16.0 + 8.0, b[0], b[3]);
-                double secCy = Mth.clamp(restrictToTopLayer ? targetTopY : sec.maxRemainingY(), b[1], b[4]);
                 double secCz = Mth.clamp(sec.sz() * 16.0 + 8.0, b[2], b[5]);
                 double horizToSec = Math.hypot(secCx - startFeet.getX(), secCz - startFeet.getZ());
                 if (horizToSec > 56.0) {
-                    if (tryWalkBoundedWaypointToward(player, level, secCx, secCy, secCz, null)) {
-                        return true;
+                    if (distantWaypointSec == null) {
+                        distantWaypointSec = sec;
                     }
+                    continue;
                 }
 
                 int sMinX = qb.sectionMinX(sec.sx());
@@ -3365,6 +3506,7 @@ public final class AutoDigController {
                                         if (dx * dx + dz * dz > 10) continue;
                                         BlockPos spot = new BlockPos(x + dx, y + dy, z + dz);
                                         if (spot.equals(startFeet) || seenFallback.contains(spot)) continue;
+                                        if (spot.equals(justArrivedSpot) && localTick < justArrivedSpotUntilTick) continue;
                                         Long badUntil = badStandUntilTick.get(spot);
                                         if (badUntil != null && localTick < badUntil) continue;
                                         if (!HumanNavigator.isWalkableSpot(level, spot)) continue;
@@ -3372,18 +3514,20 @@ public final class AutoDigController {
 
                                         BlockPos spotFeetUnder = spot.below();
                                         if (pos.equals(spotFeetUnder) && isUnsafeFloorDrop(level, pos)) continue;
-                                        Vec3 simEye = new Vec3(spot.getX() + 0.5, spot.getY() + 1.62, spot.getZ() + 0.5);
+                                        double surfY = HumanNavigator.getSurfaceY(level, spot);
+                                        Vec3 simEye = new Vec3(spot.getX() + 0.5, surfY + 1.62, spot.getZ() + 0.5);
                                         if (ReachCheck.closestFaceDist(simEye, level, pos) > safeStandReach) continue;
                                         if (!hasVisibleDigFaceFrom(level, player, simEye, spotFeetUnder, pos, st, reach, use3x3, allowSpill)) continue;
 
                                         seenFallback.add(spot.immutable());
                                         double walkDist = Math.sqrt(startFeet.distSqr(spot));
+                                        double blockEyeDist = simEye.distanceTo(Vec3.atCenterOf(pos));
                                         double circularOffset = DigPlannerMath.computeCircularLayerScoreOffset(
                                                 x, z, b[0], b[3], b[2], b[5],
                                                 ringAnchorX, ringAnchorZ,
                                                 activeLayerOutsideIn, quarrySpiralDir, use3x3, -1.0);
                                         double score = (b[4] - y) * 20.0 + circularOffset * 1.45 + walkDist * 1.10 + sIdx * 12.0;
-                                        fallbackCands.add(new StandCandidate(spot.immutable(), pos.immutable(), score));
+                                        fallbackCands.add(new StandCandidate(spot.immutable(), pos.immutable(), blockEyeDist, score));
                                         if (fallbackCands.size() >= 24) break;
                                     }
                                     if (fallbackCands.size() >= 24) break;
@@ -3398,41 +3542,67 @@ public final class AutoDigController {
 
         List<StandCandidate> cands = !reachableCands.isEmpty() ? reachableCands : fallbackCands;
         cands.sort(Comparator.comparingDouble(StandCandidate::score));
+        double preciseDistThreshold = safeStandReach - 0.55;
         int attempts = Math.min(10, cands.size());
         for (int i = 0; i < attempts; i++) {
             StandCandidate cand = cands.get(i);
+            QuarryPlannerMath.SectionCoord candSec = new QuarryPlannerMath.SectionCoord(
+                    cand.targetPos().getX() >> 4, cand.targetPos().getY() >> 4, cand.targetPos().getZ() >> 4);
             double walkHoriz = Math.hypot(cand.standSpot().getX() - startFeet.getX(), cand.standSpot().getZ() - startFeet.getZ());
             if (walkHoriz > 62.0) {
                 if (tryWalkBoundedWaypointToward(
                         player, level, cand.standSpot().getX() + 0.5, cand.standSpot().getY(), cand.standSpot().getZ() + 0.5,
-                        cand.targetPos())) {
+                        cand.targetPos(), candSec)) {
                     return true;
                 }
-            } else if (HumanNavigator.navigateTo(level, player, cand.standSpot())) {
-                walkingToSpot = cand.standSpot();
-                walkingForTarget = cand.targetPos();
-                trackedWalkGoal = walkingToSpot;
-                trackedBestWalkDistSq = player.position().distanceToSqr(
-                        walkingToSpot.getX() + 0.5, walkingToSpot.getY(), walkingToSpot.getZ() + 0.5);
-                trackedWalkProgressTick = localTick;
-                trackedWalkSessionStartTick = localTick;
+            } else {
+                boolean preciseWalk = cand.targetEyeDist() > preciseDistThreshold || walkHoriz <= 4.5;
+                boolean started = preciseWalk
+                        ? HumanNavigator.navigateToPrecise(level, player, cand.standSpot())
+                        : HumanNavigator.navigateTo(level, player, cand.standSpot());
+                if (started) {
+                    walkingToSpot = cand.standSpot();
+                    walkingForTarget = cand.targetPos();
+                    walkingForMacroSection = candSec;
+                    recoveringWalk = false;
+                    trackedWalkGoal = walkingToSpot;
+                    trackedBestWalkDistSq = player.position().distanceToSqr(
+                            walkingToSpot.getX() + 0.5, walkingToSpot.getY(), walkingToSpot.getZ() + 0.5);
+                    trackedWalkProgressTick = localTick;
+                    trackedWalkSessionStartTick = localTick;
+                    return true;
+                }
+            }
+            badStandUntilTick.put(cand.standSpot(), localTick + 140L);
+        }
+
+        if (reachableCands.isEmpty() && fallbackCands.isEmpty() && distantWaypointSec != null) {
+            double secCx = Mth.clamp(distantWaypointSec.sx() * 16.0 + 8.0, b[0], b[3]);
+            double secCy = Mth.clamp(restrictToTopLayer ? targetTopY : distantWaypointSec.maxRemainingY(), b[1], b[4]);
+            double secCz = Mth.clamp(distantWaypointSec.sz() * 16.0 + 8.0, b[2], b[5]);
+            QuarryPlannerMath.SectionCoord secCoord = new QuarryPlannerMath.SectionCoord(
+                    distantWaypointSec.sx(), distantWaypointSec.sy(), distantWaypointSec.sz());
+            if (tryWalkBoundedWaypointToward(player, level, secCx, secCy, secCz, null, secCoord)) {
                 return true;
             }
-            badStandUntilTick.put(cand.standSpot(), localTick + 120L);
+            badMacroSectionUntilTick.put(secCoord, localTick + 160L);
         }
         return false;
     }
 
     private static boolean tryWalkBoundedWaypointToward(LocalPlayer player, ClientLevel level,
-                                                        double tx, double ty, double tz, BlockPos targetPos) {
+                                                        double tx, double ty, double tz,
+                                                        BlockPos targetPos,
+                                                        QuarryPlannerMath.SectionCoord targetSec) {
+        BlockPos startFeet = HumanNavigator.getPlayerFeetPos(player);
         double[] wp = QuarryPlannerMath.stepWaypointToward(
                 player.getX(), player.getY(), player.getZ(), tx, ty, tz, 56.0);
         int baseX = Mth.floor(wp[0]);
         int baseZ = Mth.floor(wp[2]);
         int baseY = Mth.clamp(Mth.floor(wp[1]), level.getMinY() + 1, level.getMaxY() - 2);
 
-        BlockPos bestSpot = null;
-        double bestDistSq = Double.MAX_VALUE;
+        record WaypointCandidate(BlockPos spot, double distSq) {}
+        List<WaypointCandidate> wpCands = new ArrayList<>();
         for (int r = 0; r <= 6; r++) {
             for (int dx = -r; dx <= r; dx++) {
                 for (int dz = -r; dz <= r; dz++) {
@@ -3443,32 +3613,43 @@ public final class AutoDigController {
                         int y = baseY + dy;
                         if (y < level.getMinY() + 1 || y > level.getMaxY() - 2) continue;
                         BlockPos cand = new BlockPos(x, y, z);
-                        if (!level.isLoaded(cand)) continue;
+                        if (cand.equals(startFeet) || !level.isLoaded(cand)) continue;
+                        if (cand.equals(justArrivedSpot) && localTick < justArrivedSpotUntilTick) continue;
                         Long badUntil = badStandUntilTick.get(cand);
                         if (badUntil != null && localTick < badUntil) continue;
                         if (!HumanNavigator.isWalkableSpot(level, cand) || HumanNavigator.isAdjacentToLava(level, cand)) continue;
                         double dSq = (cand.getX() - baseX) * (cand.getX() - baseX)
                                 + (cand.getZ() - baseZ) * (cand.getZ() - baseZ)
-                                + dy * dy * 0.25;
-                        if (dSq < bestDistSq) {
-                            bestDistSq = dSq;
-                            bestSpot = cand.immutable();
-                        }
+                                + dy * dy * 0.35;
+                        wpCands.add(new WaypointCandidate(cand.immutable(), dSq));
                     }
                 }
             }
-            if (bestSpot != null) break;
+            if (wpCands.size() >= 6) break;
         }
+        wpCands.sort(Comparator.comparingDouble(WaypointCandidate::distSq));
 
-        if (bestSpot != null && HumanNavigator.navigateTo(level, player, bestSpot)) {
-            walkingToSpot = bestSpot;
-            walkingForTarget = targetPos;
-            trackedWalkGoal = bestSpot;
-            trackedBestWalkDistSq = player.position().distanceToSqr(
-                    bestSpot.getX() + 0.5, bestSpot.getY(), bestSpot.getZ() + 0.5);
-            trackedWalkProgressTick = localTick;
-            trackedWalkSessionStartTick = localTick;
-            return true;
+        int attempts = Math.min(4, wpCands.size());
+        for (int i = 0; i < attempts; i++) {
+            BlockPos cand = wpCands.get(i).spot();
+            boolean longRange = startFeet.distSqr(cand) > HumanNavigator.MAX_ASTAR_RANGE * HumanNavigator.MAX_ASTAR_RANGE;
+            if (longRange && !HumanNavigator.canAttemptLongRangeWalk(level, startFeet, cand)) {
+                badStandUntilTick.put(cand, localTick + 140L);
+                continue;
+            }
+            if (HumanNavigator.navigateTo(level, player, cand)) {
+                walkingToSpot = cand;
+                walkingForTarget = targetPos;
+                walkingForMacroSection = targetSec;
+                recoveringWalk = false;
+                trackedWalkGoal = cand;
+                trackedBestWalkDistSq = player.position().distanceToSqr(
+                        cand.getX() + 0.5, cand.getY(), cand.getZ() + 0.5);
+                trackedWalkProgressTick = localTick;
+                trackedWalkSessionStartTick = localTick;
+                return true;
+            }
+            badStandUntilTick.put(cand, localTick + 140L);
         }
         return false;
     }
@@ -3478,16 +3659,22 @@ public final class AutoDigController {
         if (qb == null) return false;
         BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
         List<QuarryPlannerMath.SectionSummary> pending = buildPendingSectionSummaries(level, qb);
-        QuarryPlannerMath.SectionSummary nextUnloaded = QuarryPlannerMath.selectCircularLayerMacroSection(
+        QuarryPlannerMath.SectionSummary nextUnloaded = QuarryPlannerMath.selectCircularLayerMacroSectionExcluding(
                 qb, feet.getX(), feet.getY(), feet.getZ(),
                 player.getX(), player.getZ(), activeLayerOutsideIn, quarrySpiralDir,
-                SleekConfig.get().dig3x3Mode, pending);
+                SleekConfig.get().dig3x3Mode, pending, badMacroSectionUntilTick.keySet());
         if (nextUnloaded == null) return false;
 
         double tx = Mth.clamp(nextUnloaded.sx() * 16.0 + 8.0, qb.minX(), qb.maxX());
         double ty = Mth.clamp(nextUnloaded.sy() * 16.0 + 8.0, qb.minY(), qb.maxY());
         double tz = Mth.clamp(nextUnloaded.sz() * 16.0 + 8.0, qb.minZ(), qb.maxZ());
-        return tryWalkBoundedWaypointToward(player, level, tx, ty, tz, null);
+        QuarryPlannerMath.SectionCoord sc = new QuarryPlannerMath.SectionCoord(
+                nextUnloaded.sx(), nextUnloaded.sy(), nextUnloaded.sz());
+        if (tryWalkBoundedWaypointToward(player, level, tx, ty, tz, null, sc)) {
+            return true;
+        }
+        badMacroSectionUntilTick.put(sc, localTick + 160L);
+        return false;
     }
 
     private static boolean tryPlanHighRemnantAccess(LocalPlayer player, ClientLevel level, SleekConfig cfg,
@@ -3629,7 +3816,8 @@ public final class AutoDigController {
                         || !HumanNavigator.isPassableBlock(level, stepStand.above())) {
                     continue;
                 }
-                Vec3 simEye = new Vec3(spot.getX() + 0.5, spot.getY() + 1.62, spot.getZ() + 0.5);
+                double surfY = HumanNavigator.getSurfaceY(level, spot);
+                Vec3 simEye = new Vec3(spot.getX() + 0.5, surfY + 1.62, spot.getZ() + 0.5);
                 if (ReachCheck.closestFaceDist(simEye, level, terraceStep) > safeStandReach) continue;
                 if (!hasVisibleDigFaceFrom(level, player, simEye, spot.below(), terraceStep, st, reach, false, false)) continue;
 
@@ -3642,15 +3830,25 @@ public final class AutoDigController {
             }
         }
 
-        if (bestStand != null && HumanNavigator.navigateTo(level, player, bestStand)) {
-            walkingToSpot = bestStand;
-            walkingForTarget = bestTarget;
-            trackedWalkGoal = bestStand;
-            trackedBestWalkDistSq = player.position().distanceToSqr(
-                    bestStand.getX() + 0.5, bestStand.getY(), bestStand.getZ() + 0.5);
-            trackedWalkProgressTick = localTick;
-            trackedWalkSessionStartTick = localTick;
-            return true;
+        if (bestStand != null) {
+            boolean closeStand = feet.distSqr(bestStand) <= 4.5 * 4.5;
+            boolean started = closeStand
+                    ? HumanNavigator.navigateToPrecise(level, player, bestStand)
+                    : HumanNavigator.navigateTo(level, player, bestStand);
+            if (started) {
+                walkingToSpot = bestStand;
+                walkingForTarget = bestTarget;
+                walkingForMacroSection = bestTarget != null
+                        ? new QuarryPlannerMath.SectionCoord(bestTarget.getX() >> 4, bestTarget.getY() >> 4, bestTarget.getZ() >> 4)
+                        : null;
+                recoveringWalk = false;
+                trackedWalkGoal = bestStand;
+                trackedBestWalkDistSq = player.position().distanceToSqr(
+                        bestStand.getX() + 0.5, bestStand.getY(), bestStand.getZ() + 0.5);
+                trackedWalkProgressTick = localTick;
+                trackedWalkSessionStartTick = localTick;
+                return true;
+            }
         }
         return false;
     }
@@ -3991,7 +4189,7 @@ public final class AutoDigController {
     }
 
     private static boolean isIntentionalHumanRestActive(LocalPlayer player) {
-        if (player == null) return false;
+        if (player == null || recoveringWalk) return false;
         if (deepAfkPauseActive || localTick < intentionalRestUntilTick) {
             return true;
         }
@@ -4038,6 +4236,8 @@ public final class AutoDigController {
             progressBlocksSinceAutoReset += (lastRemainingSnapshot - cachedRemainingDigBlocks);
             lastRemainingSnapshot = cachedRemainingDigBlocks;
             lastProgressTick = localTick;
+            consecutiveNoDigWalks = 0;
+            consecutiveWalkFailures = 0;
             if (progressBlocksSinceAutoReset >= AUTO_RESET_COOLDOWN_BLOCKS) {
                 consecutiveAutoResets = 0;
                 progressBlocksSinceAutoReset = 0;
@@ -4084,7 +4284,7 @@ public final class AutoDigController {
                 trackedWalkProgressTick = localTick;
             }
             long walkSessionTicks = localTick - trackedWalkSessionStartTick;
-            makingLongWalkProgress = (localTick - trackedWalkProgressTick) < 120L
+            makingLongWalkProgress = (localTick - trackedWalkProgressTick) < 100L
                     && walkSessionTicks < MAX_LONG_WALK_SUPPRESS_TICKS
                     && goalDistSq > 4.0 * 4.0;
         } else {
@@ -4094,14 +4294,19 @@ public final class AutoDigController {
             trackedWalkSessionStartTick = -1L;
         }
 
-        long minCooldown = consecutiveAutoResets >= 2 ? 260L : 160L;
+        long minCooldown = consecutiveAutoResets >= 2 ? 260L : (recoveringWalk ? 160L : 100L);
         if (localTick - lastAutoResetTick < minCooldown) {
             return false;
         }
 
         long stationaryStuckTicks = localTick - stuckAnchorTick;
         long noProgressTicks = localTick - lastProgressTick;
-        if (stationaryStuckTicks >= 180L && !makingLongWalkProgress) {
+        if (!recoveringWalk && QuarryPlannerMath.shouldTriggerWalkLoopRecovery(
+                consecutiveWalkFailures, consecutiveNoDigWalks, noProgressTicks)) {
+            autoRecoverDigger(mc, "repeated walk loop in " + statusText);
+            return true;
+        }
+        if (stationaryStuckTicks >= 160L && !makingLongWalkProgress) {
             autoRecoverDigger(mc, "stationary stall in " + statusText);
             return true;
         }
@@ -4113,9 +4318,17 @@ public final class AutoDigController {
     }
 
     private static void autoRecoverDigger(Minecraft mc, String reason) {
+        autoRecoverDigger(mc, reason, null, null, null);
+    }
+
+    private static void autoRecoverDigger(Minecraft mc, String reason,
+                                          BlockPos extraFailedTarget,
+                                          BlockPos extraFailedSpot,
+                                          QuarryPlannerMath.SectionCoord extraFailedSection) {
         consecutiveAutoResets++;
         progressBlocksSinceAutoReset = 0;
         lastAutoResetTick = localTick;
+        lastSoftRestartTick = localTick;
         stuckAnchorPos = mc != null && mc.player != null ? mc.player.position() : null;
         stuckAnchorTick = localTick;
         intentionalRestUntilTick = -100L;
@@ -4125,9 +4338,11 @@ public final class AutoDigController {
         trackedWalkSessionStartTick = -1L;
 
         BlockPos stuckPosSnapshot = activeTarget != null ? activeTarget.pos() : null;
-        BlockPos walkingTargetSnapshot = walkingForTarget;
-        BlockPos walkingSpotSnapshot = walkingToSpot;
-        SleekClient.debugLog("[Sleek] Auto-recovering digger (attempt #{}, {}) — running spatial reset",
+        BlockPos walkingTargetSnapshot = walkingForTarget != null ? walkingForTarget : extraFailedTarget;
+        BlockPos walkingSpotSnapshot = walkingToSpot != null ? walkingToSpot : extraFailedSpot;
+        QuarryPlannerMath.SectionCoord walkingSectionSnapshot =
+                walkingForMacroSection != null ? walkingForMacroSection : extraFailedSection;
+        SleekClient.debugLog("[Sleek] Auto-recovering digger (attempt #{}, {}) — stop, reposition & restart",
                 consecutiveAutoResets, reason);
 
         HumanPlacer.releaseAttackKey(mc);
@@ -4138,10 +4353,14 @@ public final class AutoDigController {
         clearPendingLavaPlug();
         walkingForTarget = null;
         walkingToSpot = null;
+        walkingForMacroSection = null;
+        recoveringWalk = false;
         justArrivedSpot = null;
+        justArrivedSpotUntilTick = -100L;
         justArrivedForTarget = null;
         precisionCenteredCurrentArrival = false;
         consecutiveWalkFailures = 0;
+        consecutiveNoDigWalks = 0;
         isBreakingActive = false;
         sweepCarryAttack = false;
         postBreakReleaseLag = 0;
@@ -4162,10 +4381,12 @@ public final class AutoDigController {
         skippedUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
         badStandUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
         badLavaPlugUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badMacroSectionUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
         if (consecutiveAutoResets >= 3) {
             badStandUntilTick.clear();
+            badMacroSectionUntilTick.clear();
         }
-        long deferTicks = consecutiveAutoResets >= 2 ? (consecutiveAutoResets >= 3 ? 420L : 220L) : 120L;
+        long deferTicks = consecutiveAutoResets >= 2 ? (consecutiveAutoResets >= 3 ? 420L : 240L) : 140L;
         if (stuckPosSnapshot != null) skippedUntilTick.put(stuckPosSnapshot, localTick + deferTicks);
         if (walkingTargetSnapshot != null && !walkingTargetSnapshot.equals(stuckPosSnapshot)) {
             skippedUntilTick.put(walkingTargetSnapshot, localTick + deferTicks);
@@ -4173,6 +4394,11 @@ public final class AutoDigController {
         if (walkingSpotSnapshot != null) {
             badStandUntilTick.put(walkingSpotSnapshot, localTick + deferTicks);
         }
+        if (walkingSectionSnapshot != null && consecutiveAutoResets <= 2) {
+            badMacroSectionUntilTick.put(walkingSectionSnapshot, localTick + deferTicks);
+        }
+        // Temporarily relax strict top-layer lock on recovery (mirrors HumanPlacer's relaxOrderingGuardsUntilTick)
+        layerLockBypassUntilTick = localTick + (consecutiveAutoResets >= 2 ? 260L : 140L);
 
         HumanLookController.resetAll();
         HumanHotbarController.reset();
@@ -4184,22 +4410,32 @@ public final class AutoDigController {
         statusText = "RECOVERING...";
         cooldownTicks = 4;
 
+        BlockPos avoidPos = stuckPosSnapshot != null
+                ? stuckPosSnapshot
+                : (walkingTargetSnapshot != null ? walkingTargetSnapshot : walkingSpotSnapshot);
+
         if (mc != null && mc.player != null && mc.level != null) {
             LocalPlayer p = mc.player;
             ClientLevel lvl = mc.level;
             BlockPos feet = HumanNavigator.getPlayerFeetPos(p);
             if (consecutiveAutoResets == 1) {
-                if (tryMicroRepositionOutOfStall(p, lvl, stuckPosSnapshot)) {
+                if (tryMicroRepositionOutOfStall(p, lvl, avoidPos)) {
                     cooldownTicks = 0;
                 }
             } else if (consecutiveAutoResets == 2) {
-                BlockPos clearing = findOpenClearingSpot(lvl, feet, 8, stuckPosSnapshot);
+                BlockPos clearing = findOpenClearingSpot(lvl, feet, 8, avoidPos);
                 if (clearing != null && !clearing.equals(feet) && HumanNavigator.navigateTo(lvl, p, clearing)) {
                     walkingToSpot = clearing;
                     walkingForTarget = null;
+                    walkingForMacroSection = null;
+                    recoveringWalk = true;
+                    trackedWalkGoal = clearing;
+                    trackedBestWalkDistSq = p.position().distanceToSqr(clearing.getX() + 0.5, clearing.getY(), clearing.getZ() + 0.5);
+                    trackedWalkProgressTick = localTick;
+                    trackedWalkSessionStartTick = localTick;
                     statusText = "RECOVERING...";
                     cooldownTicks = 0;
-                } else if (tryMicroRepositionOutOfStall(p, lvl, stuckPosSnapshot)) {
+                } else if (tryMicroRepositionOutOfStall(p, lvl, avoidPos)) {
                     cooldownTicks = 0;
                 }
             } else {
@@ -4215,10 +4451,17 @@ public final class AutoDigController {
                 if (escaped) {
                     cooldownTicks = 0;
                 } else {
-                    BlockPos clearing = findOpenClearingSpot(lvl, feet, 12, stuckPosSnapshot);
+                    BlockPos clearing = findOpenClearingSpot(lvl, feet, 12, avoidPos);
                     if (clearing != null && !clearing.equals(feet) && HumanNavigator.navigateTo(lvl, p, clearing)) {
                         walkingToSpot = clearing;
                         walkingForTarget = null;
+                        walkingForMacroSection = null;
+                        recoveringWalk = true;
+                        trackedWalkGoal = clearing;
+                        trackedBestWalkDistSq = p.position().distanceToSqr(clearing.getX() + 0.5, clearing.getY(), clearing.getZ() + 0.5);
+                        trackedWalkProgressTick = localTick;
+                        trackedWalkSessionStartTick = localTick;
+                        statusText = "RECOVERING...";
                         cooldownTicks = 0;
                     }
                 }
@@ -4235,10 +4478,61 @@ public final class AutoDigController {
         }
     }
 
+    private static void softRestartDigger(Minecraft mc, String reason) {
+        lastSoftRestartTick = localTick;
+        SleekClient.debugLog("[Sleek] Soft-restarting digger pathfinding & planner ({}) — recalculating...", reason);
+        HumanPlacer.releaseAttackKey(mc);
+        releaseDigMovementKeys(mc);
+        activeTarget = null;
+        peekedNextTarget = null;
+        thoughtPathTargets.clear();
+        clearPendingLavaPlug();
+        walkingForTarget = null;
+        walkingToSpot = null;
+        walkingForMacroSection = null;
+        recoveringWalk = false;
+        justArrivedForTarget = null;
+        justArrivedSpot = null;
+        justArrivedSpotUntilTick = -100L;
+        precisionCenteredCurrentArrival = false;
+        consecutiveWalkFailures = 0;
+        consecutiveNoDigWalks = 0;
+        isBreakingActive = false;
+        sweepCarryAttack = false;
+        postBreakReleaseLag = 0;
+        activeWaterAnchor = null;
+        activeMacroSx = Integer.MIN_VALUE;
+        activeMacroSy = Integer.MIN_VALUE;
+        activeMacroSz = Integer.MIN_VALUE;
+        aimTicks = 0;
+        settleTicks = 0;
+        miningTicks = 0;
+        strayCrosshairPos = null;
+        strayCrosshairTicks = 0;
+        offTargetGraceTicks = 0;
+        blockedAimTicks = 0;
+        activeTargetRetryCount = 0;
+        skippedUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badStandUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badLavaPlugUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badMacroSectionUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        HumanLookController.resetAll();
+        HumanHotbarController.reset();
+        HumanNavigator.softReset(mc);
+        ScaffoldController.clearAllStallBlacklists();
+        WaterClutchController.clearBlacklists();
+        EnderPearlEscapeController.clearBlacklists();
+        if (mc != null && mc.level != null) {
+            stepSectionStatsIfNeeded(mc.level);
+        }
+        statusText = "RECALCULATING...";
+        cooldownTicks = 6;
+    }
+
     private static boolean tryMicroRepositionOutOfStall(LocalPlayer player, ClientLevel level, BlockPos avoidPos) {
         BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
-        BlockPos best = null;
-        double bestScore = Double.MAX_VALUE;
+        record MicroSpot(BlockPos pos, double score) {}
+        List<MicroSpot> candidates = new ArrayList<>();
         for (int dy = -1; dy <= 1; dy++) {
             for (int dx = -2; dx <= 2; dx++) {
                 for (int dz = -2; dz <= 2; dz++) {
@@ -4249,18 +4543,26 @@ public final class AutoDigController {
                     int exits = countSafeWalkExits(level, cand, null);
                     double avoidBonus = (avoidPos != null) ? -Math.min(3.5, Math.sqrt(cand.distSqr(avoidPos))) * 1.5 : 0.0;
                     double score = Math.sqrt(feetNow.distSqr(cand)) - exits * 2.5 + avoidBonus;
-                    if (score < bestScore) {
-                        bestScore = score;
-                        best = cand.immutable();
-                    }
+                    candidates.add(new MicroSpot(cand.immutable(), score));
                 }
             }
         }
-        if (best != null && HumanNavigator.navigateToPrecise(level, player, best)) {
-            walkingForTarget = null;
-            walkingToSpot = best;
-            statusText = "RECOVERING...";
-            return true;
+        candidates.sort(Comparator.comparingDouble(MicroSpot::score));
+        int attempts = Math.min(3, candidates.size());
+        for (int i = 0; i < attempts; i++) {
+            BlockPos best = candidates.get(i).pos();
+            if (HumanNavigator.navigateToPrecise(level, player, best)) {
+                walkingForTarget = null;
+                walkingToSpot = best;
+                walkingForMacroSection = null;
+                recoveringWalk = true;
+                trackedWalkGoal = best;
+                trackedBestWalkDistSq = player.position().distanceToSqr(best.getX() + 0.5, best.getY(), best.getZ() + 0.5);
+                trackedWalkProgressTick = localTick;
+                trackedWalkSessionStartTick = localTick;
+                statusText = "RECOVERING...";
+                return true;
+            }
         }
         return false;
     }

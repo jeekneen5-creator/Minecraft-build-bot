@@ -272,6 +272,54 @@ public final class QuarryPlannerMath {
     }
 
     /**
+     * Selects the next macro section while skipping temporarily backed-off sections unless every
+     * remaining section with work is backed off (preserving deterministic fallback progress).
+     */
+    public static SectionSummary selectCircularLayerMacroSectionExcluding(
+            QuarryBounds b,
+            int playerX, int playerY, int playerZ,
+            double anchorX, double anchorZ,
+            boolean outsideIn,
+            int spiralDir,
+            boolean use3x3,
+            List<SectionSummary> pendingSections,
+            Set<SectionCoord> backedOffSections) {
+        if (b == null || pendingSections == null || pendingSections.isEmpty()) {
+            return null;
+        }
+        if (backedOffSections != null && !backedOffSections.isEmpty()) {
+            List<SectionSummary> filtered = new java.util.ArrayList<>(pendingSections.size());
+            for (int i = 0, n = pendingSections.size(); i < n; i++) {
+                SectionSummary s = pendingSections.get(i);
+                if (!backedOffSections.contains(new SectionCoord(s.sx(), s.sy(), s.sz()))) {
+                    filtered.add(s);
+                }
+            }
+            if (!filtered.isEmpty()) {
+                SectionSummary picked = selectCircularLayerMacroSection(
+                        b, playerX, playerY, playerZ, anchorX, anchorZ, outsideIn, spiralDir, use3x3, filtered);
+                if (picked != null) {
+                    return picked;
+                }
+            }
+        }
+        return selectCircularLayerMacroSection(
+                b, playerX, playerY, playerZ, anchorX, anchorZ, outsideIn, spiralDir, use3x3, pendingSections);
+    }
+
+    /**
+     * Pure trigger predicate for stop -> reposition -> restart recovery when navigation repeatedly fails
+     * or completes walks without breaking any blocks.
+     */
+    public static boolean shouldTriggerWalkLoopRecovery(int consecutiveWalkFailures,
+                                                        int consecutiveNoDigWalks,
+                                                        long ticksSinceLastDigProgress) {
+        if (consecutiveWalkFailures >= 2) return true;
+        if (consecutiveNoDigWalks >= 3) return true;
+        return consecutiveNoDigWalks >= 2 && ticksSinceLastDigProgress >= 180L;
+    }
+
+    /**
      * Gentle macro section tie-breaker without blocking circular perimeter sweeps across chunk borders.
      */
     public static double macroColumnAffinityOffset(int blockX, int blockZ, int activeSx, int activeSz) {
