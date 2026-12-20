@@ -308,6 +308,114 @@ public final class QuarryPlannerMath {
     }
 
     /**
+     * Selects the next 16x16x16 macro section using human top-down bench-tier strip scheduling:
+     * groups sections within the active 2-3 block working bench {@code [topTierY - benchHeight + 1 .. topTierY]}
+     * so the miner clears coherent boustrophedon strips instead of sprinting across the entire quarry
+     * for a single stray block on {@code topTierY}.
+     */
+    public static SectionSummary selectBenchStripMacroSection(
+            QuarryBounds b,
+            int playerX, int playerY, int playerZ,
+            double anchorX, double anchorZ,
+            boolean stripAlongX,
+            boolean use3x3,
+            int benchHeight,
+            List<SectionSummary> pendingSections) {
+        if (b == null || pendingSections == null || pendingSections.isEmpty()) {
+            return null;
+        }
+        int highestLoadedY = Integer.MIN_VALUE;
+        int highestAnySy = Integer.MIN_VALUE;
+        for (int i = 0, n = pendingSections.size(); i < n; i++) {
+            SectionSummary s = pendingSections.get(i);
+            if (!s.hasWorkOrUnknown()) continue;
+            if (s.sy() > highestAnySy) highestAnySy = s.sy();
+            if (!s.unloaded() && s.remainingBlocks() > 0 && s.maxRemainingY() > highestLoadedY) {
+                highestLoadedY = s.maxRemainingY();
+            }
+        }
+        int topTierY = highestLoadedY != Integer.MIN_VALUE ? highestLoadedY : b.sectionMaxY(highestAnySy);
+        int benchFloorY = Math.max(b.minY(), topTierY - Math.max(1, benchHeight) + 1);
+        int benchFloorSy = benchFloorY >> 4;
+
+        SectionSummary best = null;
+        double bestScore = Double.MAX_VALUE;
+        for (int i = 0, n = pendingSections.size(); i < n; i++) {
+            SectionSummary s = pendingSections.get(i);
+            if (!s.hasWorkOrUnknown()) continue;
+
+            int sMinX = b.sectionMinX(s.sx());
+            int sMaxX = b.sectionMaxX(s.sx());
+            int sMinZ = b.sectionMinZ(s.sz());
+            int sMaxZ = b.sectionMaxZ(s.sz());
+            int cx = (sMinX + sMaxX) / 2;
+            int cy = Math.max(b.minY(), Math.min(b.maxY(), s.unloaded() ? s.sy() * 16 + 8 : s.maxRemainingY()));
+            int cz = (sMinZ + sMaxZ) / 2;
+
+            // Sections inside the active working bench band share zero tier penalty;
+            // only deeper benches below benchFloorY incur steep top-down tier cost.
+            double tierPenalty;
+            if (!s.unloaded() && s.remainingBlocks() > 0) {
+                int belowBench = Math.max(0, benchFloorY - s.maxRemainingY());
+                int withinBenchDrop = Math.max(0, topTierY - s.maxRemainingY());
+                tierPenalty = belowBench * 65.0 + withinBenchDrop * 1.4;
+            } else {
+                tierPenalty = Math.max(0, benchFloorSy - s.sy()) * 90.0 + 35.0;
+            }
+            double unloadedPenalty = s.unloaded() ? 28.0 : 0.0;
+            double dist = Math.sqrt((double) (cx - playerX) * (cx - playerX)
+                    + (double) (cy - playerY) * (cy - playerY)
+                    + (double) (cz - playerZ) * (cz - playerZ));
+            double stripScore = DigPlannerMath.computeBenchStripScoreOffset(
+                    cx, cz, b.minX(), b.maxX(), b.minZ(), b.maxZ(),
+                    anchorX, anchorZ, stripAlongX, use3x3, -1.0) * 1.25;
+
+            double total = tierPenalty + unloadedPenalty + dist * 0.55 + stripScore;
+            if (best == null || total < bestScore) {
+                bestScore = total;
+                best = s;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Selects the next bench-strip macro section while skipping temporarily backed-off sections
+     * unless every remaining section with work is backed off.
+     */
+    public static SectionSummary selectBenchStripMacroSectionExcluding(
+            QuarryBounds b,
+            int playerX, int playerY, int playerZ,
+            double anchorX, double anchorZ,
+            boolean stripAlongX,
+            boolean use3x3,
+            int benchHeight,
+            List<SectionSummary> pendingSections,
+            Set<SectionCoord> backedOffSections) {
+        if (b == null || pendingSections == null || pendingSections.isEmpty()) {
+            return null;
+        }
+        if (backedOffSections != null && !backedOffSections.isEmpty()) {
+            List<SectionSummary> filtered = new java.util.ArrayList<>(pendingSections.size());
+            for (int i = 0, n = pendingSections.size(); i < n; i++) {
+                SectionSummary s = pendingSections.get(i);
+                if (!backedOffSections.contains(new SectionCoord(s.sx(), s.sy(), s.sz()))) {
+                    filtered.add(s);
+                }
+            }
+            if (!filtered.isEmpty()) {
+                SectionSummary picked = selectBenchStripMacroSection(
+                        b, playerX, playerY, playerZ, anchorX, anchorZ, stripAlongX, use3x3, benchHeight, filtered);
+                if (picked != null) {
+                    return picked;
+                }
+            }
+        }
+        return selectBenchStripMacroSection(
+                b, playerX, playerY, playerZ, anchorX, anchorZ, stripAlongX, use3x3, benchHeight, pendingSections);
+    }
+
+    /**
      * Pure trigger predicate for stop -> reposition -> restart recovery when navigation repeatedly fails
      * or completes walks without breaking any blocks.
      */

@@ -377,6 +377,141 @@ class DigPlannerMathTest {
         assertTrue(centerTile < outerEdgeTile,
                 "Inside-out ring should expand outward from center (" + centerTile + ") before edge (" + outerEdgeTile + ")");
     }
+
+    @Test
+    void vptBreakPaceAndAnticipatoryLeadRampOnlyNearCompletion() {
+        assertEquals(DigPlannerMath.BreakPace.INSTAMINE, DigPlannerMath.classifyBreakPace(1.0f));
+        assertEquals(DigPlannerMath.BreakPace.INSTAMINE, DigPlannerMath.classifyBreakPace(0.55f));
+        assertEquals(DigPlannerMath.BreakPace.FAST, DigPlannerMath.classifyBreakPace(0.18f));
+        assertEquals(DigPlannerMath.BreakPace.STANDARD, DigPlannerMath.classifyBreakPace(0.06f));
+        assertEquals(DigPlannerMath.BreakPace.SLOW, DigPlannerMath.classifyBreakPace(0.02f));
+
+        // First ~72% of break stays completely steady (0 anticipatory lead), ramping smoothly near break end
+        assertEquals(0.0, DigPlannerMath.computeAnticipatoryLeadWeight(0.50, DigPlannerMath.BreakPace.STANDARD), 1e-9);
+        assertEquals(0.0, DigPlannerMath.computeAnticipatoryLeadWeight(0.72, DigPlannerMath.BreakPace.STANDARD), 1e-9);
+        double leadMid = DigPlannerMath.computeAnticipatoryLeadWeight(0.86, DigPlannerMath.BreakPace.STANDARD);
+        double leadEnd = DigPlannerMath.computeAnticipatoryLeadWeight(0.98, DigPlannerMath.BreakPace.STANDARD);
+        assertTrue(leadMid > 0.10 && leadMid < leadEnd && leadEnd <= 1.0);
+        assertEquals(0.0, DigPlannerMath.computeAnticipatoryLeadWeight(0.95, DigPlannerMath.BreakPace.INSTAMINE), 1e-9);
+    }
+
+    @Test
+    void vptPursuitParamsProduceMostlyCriticallyDampedGlidesWithRareOvershoot() {
+        DigPlannerMath.PursuitSweepParams smallHop = DigPlannerMath.computeVptPursuitParams(
+                6.0, true, DigPlannerMath.BreakPace.FAST, 0.70, 0.01, 0.0);
+        assertFalse(smallHop.hasOvershoot(), "Small <= 8 deg hops must not overshoot");
+        assertTrue(smallHop.zeta() >= 0.90, "Monotonic pursuit glide should be critically/overdamped");
+
+        DigPlannerMath.PursuitSweepParams wideMonotonic = DigPlannerMath.computeVptPursuitParams(
+                28.0, true, DigPlannerMath.BreakPace.STANDARD, 0.55, 0.50, 0.0);
+        assertFalse(wideMonotonic.hasOvershoot(), "90% of wider mining sweeps should remain monotonic");
+        assertTrue(wideMonotonic.zeta() >= 0.90);
+
+        DigPlannerMath.PursuitSweepParams wideOvershoot = DigPlannerMath.computeVptPursuitParams(
+                28.0, true, DigPlannerMath.BreakPace.STANDARD, 0.55, 0.04, 0.0);
+        assertTrue(wideOvershoot.hasOvershoot(), "Bottom ~9.9% roll on > 8 deg turn should produce mild overshoot");
+        assertTrue(wideOvershoot.zeta() >= 0.65 && wideOvershoot.zeta() <= 0.80);
+    }
+
+    @Test
+    void vptSweepCarryCurveMatchesEmpiricalAngleBucketsAndHoldFatigue() {
+        // Empirical VPT angle buckets on same tool: 0-5° (~97.7%), 15-30° (~91.3%), 50-80° (~76-80%), 120° (low)
+        double pSmall = DigPlannerMath.computeVptSweepCarryProbability(
+                3.0, 1, 20, 2, true, true, DigPlannerMath.BreakPace.STANDARD, 0.55);
+        double pMid = DigPlannerMath.computeVptSweepCarryProbability(
+                24.0, 1, 20, 2, true, true, DigPlannerMath.BreakPace.STANDARD, 0.55);
+        double pWide = DigPlannerMath.computeVptSweepCarryProbability(
+                62.0, 2, 20, 2, true, true, DigPlannerMath.BreakPace.STANDARD, 0.55);
+        double pTurnAround = DigPlannerMath.computeVptSweepCarryProbability(
+                130.0, 2, 20, 2, true, false, DigPlannerMath.BreakPace.STANDARD, 0.55);
+        double pLongHold = DigPlannerMath.computeVptSweepCarryProbability(
+                12.0, 1, 320, 18, true, true, DigPlannerMath.BreakPace.STANDARD, 0.55);
+
+        assertTrue(pSmall >= 0.94 && pSmall <= 0.985, "Small angle carry should be ~97%, got " + pSmall);
+        assertTrue(pMid >= 0.88 && pMid < pSmall, "Mid angle carry should be ~91%, got " + pMid);
+        assertTrue(pWide >= 0.72 && pWide < pMid, "50-80 deg carry should remain high (~78%), got " + pWide);
+        assertTrue(pTurnAround < 0.45, "Sharp turnaround should mostly release LMB, got " + pTurnAround);
+        assertTrue(pLongHold < pSmall - 0.12, "Long continuous hold past p90 should add gentle release fatigue");
+        assertEquals(0.0, DigPlannerMath.computeVptSweepCarryProbability(
+                5.0, 1, 10, 1, false, true, DigPlannerMath.BreakPace.FAST, 0.80), 1e-9);
+    }
+
+    @Test
+    void vptWeibullReleaseGapAndLogNormalStepHoldStayInHumanBounds() {
+        java.util.Random rng = new java.util.Random(42L);
+        double releaseSum = 0.0;
+        double wStepSum = 0.0;
+        double strafeSum = 0.0;
+        int n = 500;
+        for (int i = 0; i < n; i++) {
+            int gap = DigPlannerMath.sampleVptReleaseGapTicks(rng, 0.55, 1.0f, false, DigPlannerMath.BreakPace.STANDARD);
+            assertTrue(gap >= 2 && gap <= 34);
+            releaseSum += gap;
+
+            int wHold = DigPlannerMath.sampleVptStepHoldTicks(rng, true, false, DigPlannerMath.BreakPace.STANDARD);
+            assertTrue(wHold >= 3 && wHold <= 13);
+            wStepSum += wHold;
+
+            int strafeHold = DigPlannerMath.sampleVptStepHoldTicks(rng, false, true, DigPlannerMath.BreakPace.STANDARD);
+            assertTrue(strafeHold >= 3 && strafeHold <= 13);
+            strafeSum += strafeHold;
+        }
+        double meanGap = releaseSum / n;
+        double meanW = wStepSum / n;
+        double meanStrafe = strafeSum / n;
+        assertTrue(meanGap >= 5.0 && meanGap <= 13.0, "Expected realistic Weibull release gap mean, got " + meanGap);
+        assertTrue(meanW >= 4.0 && meanW <= 6.2, "Expected VPT Log-Normal W step mean ~4.9 ticks, got " + meanW);
+        assertTrue(meanStrafe >= 3.7 && meanStrafe <= 5.8, "Expected VPT Log-Normal strafe mean ~4.6 ticks, got " + meanStrafe);
+    }
+
+    @Test
+    void benchStripAndPlantedStanceFootworkBehaveLikeHumanMiner() {
+        assertEquals(3, DigPlannerMath.computeWorkingBenchHeight(false, 12));
+        assertEquals(2, DigPlannerMath.computeWorkingBenchHeight(false, 2));
+        assertEquals(3, DigPlannerMath.computeWorkingBenchHeight(true, 10));
+
+        // Boustrophedon parallel strips along X (stripWidth=2):
+        // Anchor on strip 0 (z=0..1) at (4.5, 0.5): even strip advances +X; (6,0) beats jumping to strip 2 (6,4)
+        // and beats reversing backward to (1,0).
+        double forwardSameStrip = DigPlannerMath.computeBenchStripScoreOffset(
+                6, 0, 0, 15, 0, 15, 4.5, 0.5, true, false, 2.0);
+        double reverseSameStrip = DigPlannerMath.computeBenchStripScoreOffset(
+                1, 0, 0, 15, 0, 15, 4.5, 0.5, true, false, 3.5);
+        double distantStrip = DigPlannerMath.computeBenchStripScoreOffset(
+                6, 4, 0, 15, 0, 15, 4.5, 0.5, true, false, 4.0);
+        assertTrue(forwardSameStrip < reverseSameStrip,
+                "Even bench strip should sweep +X (" + forwardSameStrip + " vs " + reverseSameStrip + ")");
+        assertTrue(forwardSameStrip < distantStrip,
+                "Same bench strip must strongly beat jumping across strips");
+
+        // Odd strip 1 (z=2..3) reverses to sweep -X: (2,2) beats (8,2) from anchor (5.5, 2.5)
+        double oddReverseSweep = DigPlannerMath.computeBenchStripScoreOffset(
+                2, 2, 0, 15, 0, 15, 5.5, 2.5, true, false, 3.5);
+        double oddWrongWay = DigPlannerMath.computeBenchStripScoreOffset(
+                8, 2, 0, 15, 0, 15, 5.5, 2.5, true, false, 3.0);
+        assertTrue(oddReverseSweep < oddWrongWay,
+                "Odd bench strip must alternate boustrophedon direction (-X)");
+
+        // Planted stance footwork: at 1.15b from target in STANDARD pace, human stands still (does NOT backpedal!)
+        DigPlannerMath.MoveIntent plantedClose = DigPlannerMath.computeVptMiningMoveIntent(
+                0.5, 0.5, 0.0f,
+                0.5, 1.65,
+                false, 0.0, 0.0,
+                4.2, 3.3,
+                DigPlannerMath.BreakPace.STANDARD,
+                false, false, false, false);
+        assertFalse(plantedClose.anyKey(), "VPT human miner stands planted at 1.15b instead of backpedaling");
+
+        // Only backpedals if literally nose-crammed (< 0.78b)
+        DigPlannerMath.MoveIntent noseCrammed = DigPlannerMath.computeVptMiningMoveIntent(
+                0.5, 0.5, 0.0f,
+                0.5, 1.10,
+                false, 0.0, 0.0,
+                4.2, 3.3,
+                DigPlannerMath.BreakPace.STANDARD,
+                false, false, false, false);
+        assertTrue(noseCrammed.backward(), "Nose-crammed (<0.78b) should step back gently");
+    }
 }
 
 

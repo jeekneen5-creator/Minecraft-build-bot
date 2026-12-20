@@ -162,4 +162,33 @@ class QuarryPlannerMathTest {
         assertTrue(QuarryPlannerMath.shouldTriggerWalkLoopRecovery(0, 3, 40L));
         assertTrue(QuarryPlannerMath.shouldTriggerWalkLoopRecovery(0, 2, 200L));
     }
+
+    @Test
+    void benchStripMacroSchedulerGroupsActiveBenchAndRespectsBackoff() {
+        QuarryPlannerMath.QuarryBounds b = QuarryPlannerMath.QuarryBounds.of(0, 0, 0, 47, 63, 47);
+        // Active 3-high bench covers Y=61..63. Nearby section (0,3,0) at maxRemainingY=62 sits inside the
+        // active bench, so it should beat sprinting 45 blocks away to (2,3,2) just for a single stray Y=63 block,
+        // while STILL clearing the bench before dropping into deep section (0,1,0) at Y=31!
+        List<QuarryPlannerMath.SectionSummary> pending = List.of(
+                new QuarryPlannerMath.SectionSummary(0, 1, 0, 500, 31, false),
+                new QuarryPlannerMath.SectionSummary(0, 3, 0, 320, 62, false),
+                new QuarryPlannerMath.SectionSummary(2, 3, 2, 40, 63, false)
+        );
+        QuarryPlannerMath.SectionSummary picked = QuarryPlannerMath.selectBenchStripMacroSection(
+                b, 4, 62, 4, 4.5, 4.5, true, false, 3, pending);
+        assertNotNull(picked);
+        assertEquals(0, picked.sx(), "Nearby section inside active 3-high bench should clear before distant stray top block");
+        assertEquals(3, picked.sy());
+        assertEquals(0, picked.sz());
+
+        // When (0,3,0) is backed off, scheduler skips it cleanly to the other upper-bench section (2,3,2)
+        QuarryPlannerMath.SectionSummary backedOff = QuarryPlannerMath.selectBenchStripMacroSectionExcluding(
+                b, 4, 62, 4, 4.5, 4.5, true, false, 3, pending,
+                Set.of(new QuarryPlannerMath.SectionCoord(0, 3, 0)));
+        assertNotNull(backedOff);
+        assertEquals(2, backedOff.sx());
+        assertEquals(3, backedOff.sy());
+        assertEquals(2, backedOff.sz());
+    }
 }
+
