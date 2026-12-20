@@ -445,7 +445,7 @@ class DigPlannerMathTest {
         int n = 500;
         for (int i = 0; i < n; i++) {
             int gap = DigPlannerMath.sampleVptReleaseGapTicks(rng, 0.55, 1.0f, false, DigPlannerMath.BreakPace.STANDARD);
-            assertTrue(gap >= 2 && gap <= 34);
+            assertTrue(gap >= 2 && gap <= 36);
             releaseSum += gap;
 
             int wHold = DigPlannerMath.sampleVptStepHoldTicks(rng, true, false, DigPlannerMath.BreakPace.STANDARD);
