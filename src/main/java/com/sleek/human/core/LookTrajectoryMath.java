@@ -461,7 +461,7 @@ public final class LookTrajectoryMath {
         double urgency = Math.max(0.0, Math.min(1.0, excess / Math.max(1.2, span * 0.95)));
         double smoothUrgency = urgency * urgency * (3.0 - 2.0 * urgency);
         double effGain = gain * (0.45 + 0.85 * smoothUrgency);
-        double stepMag = Math.min(cap, excess * effGain);
+        double stepMag = softCapSpeed(excess * effGain, cap * 0.65, cap);
         if (stepMag <= 1.0e-5) {
             return ParallaxStep.ZERO;
         }

@@ -6020,7 +6020,9 @@ public final class AutoDigController {
         while ((queued = pendingServerBlockRestores.poll()) != null) {
             pendingRestoreQueueCount.decrementAndGet();
             Long completedAt = recentlyCompletedDigs.remove(queued);
-            if (completedAt != null && localTick - completedAt <= 35L) {
+            boolean activeRejected = activeTarget != null && isBreakingActive
+                    && miningTicks >= 6 && queued.equals(activeTarget.pos());
+            if ((completedAt != null && localTick - completedAt <= 35L) || activeRejected) {
                 rejected = queued;
             }
         }

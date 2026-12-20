@@ -768,10 +768,18 @@ public final class HumanLookController {
                 double ux = toNextYaw / toNextMag;
                 double uy = toNextPitch / toNextMag;
                 LookTrajectoryMath.CorrelatedDriftStep leadDrift = stepDegreeWristDrift(0.075, 0.042);
-                double rawDx = (ux * stepDeg + leadDrift.x()) / gcd;
-                double rawDy = (uy * stepDeg + leadDrift.y()) / gcd;
-                long dx = Math.clamp(Math.round(rawDx), -5L, 5L);
-                long dy = Math.clamp(Math.round(rawDy), -5L, 5L);
+                double leadStepXDeg = ux * stepDeg + leadDrift.x();
+                double leadStepYDeg = uy * stepDeg + leadDrift.y();
+                double rawLeadMagDeg = Math.hypot(leadStepXDeg, leadStepYDeg);
+                double maxLeadDeg = Math.max(gcd * 4.5, 0.58 * Math.exp(RNG.nextGaussian() * 0.14));
+                double softLeadMagDeg = LookTrajectoryMath.softCapSpeed(rawLeadMagDeg, maxLeadDeg * 0.62, maxLeadDeg * 1.15);
+                if (rawLeadMagDeg > 1.0e-6 && softLeadMagDeg < rawLeadMagDeg) {
+                    double leadScale = softLeadMagDeg / rawLeadMagDeg;
+                    leadStepXDeg *= leadScale;
+                    leadStepYDeg *= leadScale;
+                }
+                long dx = Math.round(leadStepXDeg / gcd);
+                long dy = Math.round(leadStepYDeg / gcd);
                 LookTrajectoryMath.LeadCountStep proj = LookTrajectoryMath.projectLeadCountsWithinCap(
                         curOffYaw, curOffPitch, dx, dy, gcd, maxFaceLeadDeg);
                 if (proj.dx() != 0L || proj.dy() != 0L) {
@@ -911,15 +919,30 @@ public final class HumanLookController {
 
         // S-curve velocity profile: brisk mid-arc, soft launch/arrival (breaks constant-ratio exponential tails)
         double norm = Mth.clamp(dist / Math.max(8.0, maxYawStep * 2.4), 0.10, 1.0);
-        double frac = (0.18 + 0.34 * Math.sin(norm * Math.PI * 0.5)) * Math.exp(RNG.nextGaussian() * 0.11);
-        float stepY = HumanRhythmEngine.softBoundFloat((float) (dy * frac), -maxYawStep, maxYawStep);
-        float stepP = HumanRhythmEngine.softBoundFloat((float) (dp * frac), -maxPitchStep, maxPitchStep);
+        double frac = (0.18 + 0.34 * Math.sin(norm * Math.PI * 0.5)) * Math.exp(RNG.nextGaussian() * 0.14);
+        double rawStepY = dy * frac;
+        double rawStepP = dp * frac;
+        // Soft radial L2 ceiling with per-tick envelope jitter eliminates flat-top runs (e.g. constant +/-2.794 deg)
+        double rawMag = Math.hypot(rawStepY, rawStepP);
+        double baseCap = Math.max(0.6, Math.hypot(maxYawStep * 0.85, maxPitchStep * 0.55));
+        double jitteredCap = Math.max(0.5, baseCap * Math.exp(RNG.nextGaussian() * 0.15));
+        double softMag = LookTrajectoryMath.softCapSpeed(rawMag, jitteredCap * 0.66, jitteredCap * 1.18);
+        if (rawMag > 1.0e-5 && softMag < rawMag) {
+            double sc = softMag / rawMag;
+            rawStepY *= sc;
+            rawStepP *= sc;
+        }
+        float stepY = (float) rawStepY;
+        float stepP = (float) rawStepP;
 
-        // Coupled orthogonal wrist jitter in explicit degrees centred on session wrist-bow steer bias
+        // Coupled tilted wrist-ellipse drift so steering never produces zero-variance straight lines
+        LookTrajectoryMath.CorrelatedDriftStep steerDrift = stepDegreeWristDrift(0.065, 0.036);
+        stepY += (float) steerDrift.x();
+        stepP += (float) steerDrift.y();
         if (Math.abs(stepY) > 0.7f && Math.abs(stepP) < 0.15f) {
-            stepP += (float) (RNG.nextGaussian() * 0.22 + HumanRhythmEngine.getWristBowSteerDeg());
+            stepP += (float) (RNG.nextGaussian() * 0.16 + HumanRhythmEngine.getWristBowSteerDeg());
         } else if (Math.abs(stepP) > 0.7f && Math.abs(stepY) < 0.15f) {
-            stepY += (float) (RNG.nextGaussian() * 0.24 + HumanRhythmEngine.getWristBowSteerDeg() * 0.75f);
+            stepY += (float) (RNG.nextGaussian() * 0.18 + HumanRhythmEngine.getWristBowSteerDeg() * 0.75f);
         }
         applyQuantizedRotation(player, player.getYRot() + stepY, Mth.clamp(player.getXRot() + stepP, -90.0f, 90.0f));
     }
@@ -1605,7 +1628,8 @@ public final class HumanLookController {
                     trackThresh = Math.max(trackThresh, miningLeadActiveCapDeg + Math.max(0.45, gcd * 2.0));
                 }
                 if (errMag >= trackThresh) {
-                    float maxStep = (!player.onGround() || player.isInWater()) ? 7.5f : (movingHoriz ? 4.4f : 2.8f);
+                    float baseMaxStep = (!player.onGround() || player.isInWater()) ? 7.5f : (movingHoriz ? 4.4f : 2.8f);
+                    float maxStep = baseMaxStep * (float) Math.exp(RNG.nextGaussian() * 0.12);
                     steerSmoothInternal(player, targetYaw, targetPitch, maxStep, maxStep * 0.85f);
                 } else if (movingHoriz && player.onGround() && !player.isInWater() && miningLeadActiveCapDeg <= 0.0) {
                     // Continuous smooth vestibulo-ocular parallax counter-tracking while walking/strafing
@@ -1614,8 +1638,9 @@ public final class HumanLookController {
                     double parallaxGain = HumanRhythmEngine.softBound(
                             (0.32 - fatigue * 0.07) * Math.exp(RNG.nextGaussian() * 0.12), 0.16, 0.44);
                     double innerDeadzone = Math.max(gcd * 2.5, Math.min(1.15, faceSpanDeg * 0.28));
+                    double parallaxMaxStep = 2.8 * Math.exp(RNG.nextGaussian() * 0.14);
                     LookTrajectoryMath.ParallaxStep pStep = LookTrajectoryMath.computeParallaxTrackingStep(
-                            dy, dp, innerDeadzone, faceSpanDeg, parallaxGain, 2.8);
+                            dy, dp, innerDeadzone, faceSpanDeg, parallaxGain, parallaxMaxStep);
                     if (Math.abs(pStep.stepYawDeg()) >= gcd * 0.55 || Math.abs(pStep.stepPitchDeg()) >= gcd * 0.55) {
                         LookTrajectoryMath.CorrelatedDriftStep parallaxDrift = stepDegreeWristDrift(0.055, 0.032);
                         applyQuantizedRotation(player,
@@ -1624,7 +1649,8 @@ public final class HumanLookController {
                     }
                 }
             } else if (Math.abs(dy) >= gcd * 0.65f || Math.abs(dp) >= gcd * 0.65f) {
-                float maxStep = (!player.onGround() || player.isInWater()) ? 9.5f : (movingHoriz ? 7.8f : 4.2f);
+                float baseMaxStep = (!player.onGround() || player.isInWater()) ? 9.5f : (movingHoriz ? 7.8f : 4.2f);
+                float maxStep = baseMaxStep * (float) Math.exp(RNG.nextGaussian() * 0.12);
                 steerSmoothInternal(player, targetYaw, targetPitch, maxStep, maxStep * 0.85f);
             } else if (!player.isUsingItem() && Math.hypot(dy, dp) < gcd * 0.90f) {
                 if (holdTwitchCooldown > 0) {
