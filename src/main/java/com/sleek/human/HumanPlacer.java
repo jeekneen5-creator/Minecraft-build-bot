@@ -741,12 +741,19 @@ public final class HumanPlacer {
             }
         }
         if (AutoDigController.isSessionActive()) {
-            BlockPos digPos = AutoDigController.getCurrentTargetPos();
             Minecraft mc = Minecraft.getInstance();
+            BlockPos digPos = AutoDigController.getCurrentTargetPos();
             if (digPos != null && mc != null && mc.level != null) {
                 BlockState cur = mc.level.getBlockState(digPos);
                 if (!cur.isAir()) {
                     return new NextBlockDisplay(digPos, cur, "MINING");
+                }
+            }
+            BlockPos walkDigPos = AutoDigController.getWalkingForTargetPos();
+            if (walkDigPos != null && mc != null && mc.level != null) {
+                BlockState cur = mc.level.getBlockState(walkDigPos);
+                if (!cur.isAir()) {
+                    return new NextBlockDisplay(walkDigPos, cur, "WALKING");
                 }
             }
         }

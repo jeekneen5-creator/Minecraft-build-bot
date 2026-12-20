@@ -53,6 +53,8 @@ public final class DigPlannerMath {
         double norm = (Math.max(0.10, Math.min(1.0, buildSpeed)) - 0.10) / 0.90;
         double prob = 0.78 + 0.15 * norm;
         if (manhattanHop <= 2) prob += 0.05;
+        else if (manhattanHop == 3) prob -= 0.42;
+        else prob -= 0.62;
         if (sameSlice) prob += 0.03;
         if (consecutiveBurst > 14) {
             prob -= Math.min(0.18, (consecutiveBurst - 14) * 0.015);
@@ -94,8 +96,9 @@ public final class DigPlannerMath {
 
     /**
      * Computes an organic excavation priority score (lower is better), combining:
-     * - Top-down cliff safety above head height vs fluid local working-slice clearing
-     * - Column (x,z), directional run-step, and 8x8 spatial sector locality
+     * - Strict top-down overhang/cliff clearing above head height
+     * - Clean horizontal bench discipline at or above standing feetY before carving sub-floor tiers
+     * - Column (x,z) above feetY, directional run-step, and 8x8 spatial sector locality
      * - 3-block lookahead chain bonus (mirroring HumanPlacer's cluster chain planner)
      * - Gaze-cone visual priority & 3x3 blast alignment
      */
@@ -120,33 +123,45 @@ public final class DigPlannerMath {
             int lookaheadChain,
             double jitter) {
         int bandTop = Math.min(boundsMaxY, feetY + 3);
+        boolean belowFeet = posY < feetY;
         double heightCost;
         if (posY > bandTop) {
-            heightCost = (boundsMaxY - posY) * 1.45;
+            heightCost = (boundsMaxY - posY) * 1.55;
+        } else if (!belowFeet) {
+            heightCost = (boundsMaxY - bandTop) * 1.55 + (bandTop - posY) * 0.55;
         } else {
-            heightCost = (boundsMaxY - bandTop) * 1.45 + (bandTop - posY) * 0.65;
+            int belowDepth = feetY - posY;
+            heightCost = (boundsMaxY - bandTop) * 1.55
+                    + Math.max(0, bandTop - feetY) * 0.55
+                    + 11.5
+                    + belowDepth * 3.4;
         }
 
         double score = heightCost + eyeDist * 0.95;
-        if (isFeetUnder) score += 16.0;
+        if (isFeetUnder) score += 28.0;
         if (hasFallingAbove) score -= 0.95;
 
         if (use3x3) {
             score -= blastYield * 2.85;
             if (spilledBoundary) score += 8.5;
-            if (gridAligned3x3) score -= 1.65;
+            if (gridAligned3x3) {
+                score -= 2.55;
+                if (manhattanFromLast == 3) {
+                    score -= 1.35;
+                }
+            }
         }
 
         if (distFromLast >= 0.0) {
             score += distFromLast * 1.35;
-            if (sameColumnXZ) {
+            if (sameColumnXZ && !belowFeet) {
                 score -= 2.55;
-            } else if (manhattanFromLast == 1) {
+            } else if (!sameColumnXZ && manhattanFromLast == 1) {
                 score -= 2.15;
             } else if (manhattanFromLast <= 2) {
                 score -= 1.15;
             }
-            if (hasRunStep && sameRunDir) {
+            if (hasRunStep && sameRunDir && (!belowFeet || !sameColumnXZ)) {
                 score -= 1.45;
             }
         }
@@ -191,6 +206,58 @@ public final class DigPlannerMath {
                 hasRunStep, sameRunDir, sameColumnXZ, isFeetUnder,
                 sameToolSlot, hasFallingAbove, use3x3, blastYield, spilledBoundary, gridAligned3x3,
                 sameSector8x8, lookaheadChain, jitter) + macroColumnAffinity;
+    }
+
+    public static boolean isWideTurn(double gazeDot) {
+        return gazeDot < 0.25;
+    }
+
+    /**
+     * Computes pre-click visual confirmation delay in ticks so sharp corner turns (> ~75 deg)
+     * never snap-click on 0 settle ticks while continuous same-wall LMB sweeps stay zero-gap.
+     */
+    public static int computeDigSettleTicks(double gazeDot, boolean sweepCarry,
+                                            int consecutiveBurst, double buildSpeed, double roll) {
+        if (sweepCarry && !isWideTurn(gazeDot)) {
+            return 0;
+        }
+        double clampedSpeed = Math.max(0.10, Math.min(1.0, buildSpeed));
+        if (isWideTurn(gazeDot)) {
+            return clampedSpeed >= 0.70 ? 2 : 3;
+        }
+        if (clampedSpeed >= 0.65 && consecutiveBurst >= 2 && roll < 0.30) {
+            return 0;
+        }
+        if (clampedSpeed >= 0.60) {
+            return 1;
+        }
+        return 2;
+    }
+
+    /**
+     * Scores candidate visible block faces cleanly rather than relying on {@code Direction.values()}
+     * enum order: preserves 3x3 blast yield & plane continuity and favors directly-facing walls/floors.
+     * {@code horizontalFace} is true for horizontal plane faces (UP/DOWN) and false for vertical wall faces.
+     */
+    public static double scoreDigFaceSelection(double facingDot,
+                                               boolean sameAsLastFace,
+                                               boolean horizontalFace,
+                                               boolean belowWaist,
+                                               boolean use3x3,
+                                               int blastYield) {
+        double facingClamped = Math.max(0.0, Math.min(1.0, facingDot));
+        if (use3x3) {
+            double score = blastYield * 4.0 + facingClamped * 1.45;
+            if (sameAsLastFace) score += 2.40;
+            if (horizontalFace && belowWaist) score += 1.25;
+            else if (!horizontalFace && !belowWaist) score += 1.15;
+            return score;
+        }
+        double score = facingClamped * 3.0;
+        if (sameAsLastFace) score += 0.85;
+        if (horizontalFace && belowWaist) score += 0.55;
+        else if (!horizontalFace && !belowWaist) score += 0.75;
+        return score;
     }
 
     public static double computeDigDelayBaseMu(double buildSpeed, float focusPaceMult,

@@ -195,13 +195,14 @@ public final class HumanLookController {
         // Peak time of underdamped step response is t_p = pi / (omega_n * sqrt(1 - zeta^2)).
         // Scale omega_n so primary saccade peaks near ~0.68 of plannedTicks and corrective return finishes cleanly.
         double dampedFactor = Math.sqrt(Math.max(0.08, 1.0 - springZeta * springZeta));
-        double minPeakTicks = digSweep ? 1.4 : 2.8;
+        double minPeakTicks = digSweep ? (sweepCarry ? 1.65 : 2.45) : 2.8;
         double targetPeakTicks = Math.max(minPeakTicks, plannedTicksCont * (0.62 + HumanRhythmEngine.nextBeta(2.0, 2.0) * 0.14));
-        double maxOmega = digSweep ? 1.45 : 1.15;
+        double maxOmega = digSweep ? (sweepCarry ? 1.32 : 1.18) : 1.15;
         double omegaRaw = (Math.PI / (targetPeakTicks * dampedFactor)) * HumanRhythmEngine.getHeadSpringOmegaScale();
         springOmega = HumanRhythmEngine.softBound(omegaRaw, 0.20, maxOmega);
         springCorrectZeta = HumanRhythmEngine.softBound(0.90 + (sessionZeta - 0.64) * 0.35 + RNG.nextGaussian() * 0.035, 0.84, 0.99);
-        springCorrectOmega = HumanRhythmEngine.softBound(springOmega * (1.28 + RNG.nextGaussian() * 0.08), 0.34, digSweep ? 1.55 : 1.35);
+        springCorrectOmega = HumanRhythmEngine.softBound(springOmega * (1.28 + RNG.nextGaussian() * 0.08), 0.34,
+                digSweep ? (sweepCarry ? 1.44 : 1.38) : 1.35);
 
         // Organic wrist-plane lateral arc using explicit dimensionless bow ratio
         float bowRatio = HumanRhythmEngine.getWristBowRatio();
@@ -249,7 +250,7 @@ public final class HumanLookController {
         holdTwitchCooldown = HumanRhythmEngine.exGaussianTicks(7.0, 2.5, 3.0, 4, 18);
 
         minSpringTicks = digSweep
-                ? Math.max(sweepCarry ? 1 : 2, Math.min(8, (int) Math.round(plannedTicksCont * 0.45)))
+                ? Math.max(sweepCarry ? 1 : 2, Math.min(8, (int) Math.round(plannedTicksCont * (sweepCarry ? 0.45 : 0.50))))
                 : Math.max(4, Math.min(10, (int) Math.round(plannedTicksCont * 0.48)));
         maxSpringTicks = Math.max(minSpringTicks + 6, Math.min(36, plannedTicks + 10));
         totalTicks = plannedTicks;
@@ -369,19 +370,28 @@ public final class HumanLookController {
      * centers synthetically on raw block center.
      */
     public static void applyMiningMicroDrift(LocalPlayer player, Vec3 anchorPoint) {
-        if (player == null || anchorPoint == null || active || RotationFreeze.isPinned()) return;
-        if (RNG.nextFloat() > 0.30f * HumanRhythmEngine.getJitterScale()) return;
+        if (player == null || anchorPoint == null || (active && !springSettled) || RotationFreeze.isPinned()) return;
+        if (pendingCountsX != 0L || pendingCountsY != 0L) return;
+        if (RNG.nextFloat() > 0.32f * HumanRhythmEngine.getJitterScale()) return;
         float[] ideal = computeAngles(player.getEyePosition(), anchorPoint);
-        float errYaw = Mth.wrapDegrees((ideal[0] + HumanRhythmEngine.getAimEndBiasYawDeg()) - player.getYRot());
-        float errPitch = Mth.clamp(ideal[1] + HumanRhythmEngine.getAimEndBiasPitchDeg(), -90.0f, 90.0f) - player.getXRot();
+        float biasYaw = active ? endBiasYaw : HumanRhythmEngine.getAimEndBiasYawDeg();
+        float biasPitch = active ? endBiasPitch : HumanRhythmEngine.getAimEndBiasPitchDeg();
+        float errYaw = Mth.wrapDegrees((ideal[0] + biasYaw) - player.getYRot());
+        float errPitch = Mth.clamp(ideal[1] + biasPitch, -90.0f, 90.0f) - player.getXRot();
         float gcd = getMouseGcd();
-        float wave = HumanRhythmEngine.nextPosturalWave(0.18f);
-        double wantX = (errYaw * 0.18 + (wave * 0.35 + HumanRhythmEngine.getRecoilBiasCountsX() * 0.25) * gcd) / Math.max(1.0e-4f, gcd);
-        double wantY = (errPitch * 0.18 + (wave * 0.28 + HumanRhythmEngine.getRecoilBiasCountsY() * 0.20) * gcd) / Math.max(1.0e-4f, gcd);
+        float wave = HumanRhythmEngine.nextPosturalWave(0.20f);
+        double wantX = (errYaw * 0.16 + (wave * 0.40 + HumanRhythmEngine.getRecoilBiasCountsX() * 0.25) * gcd) / Math.max(1.0e-4f, gcd);
+        double wantY = (errPitch * 0.16 + (wave * 0.32 + HumanRhythmEngine.getRecoilBiasCountsY() * 0.20) * gcd) / Math.max(1.0e-4f, gcd);
         long dx = HumanRhythmEngine.sampleTruncatedGaussianLong(wantX, 0.65, -2L, 2L);
         long dy = HumanRhythmEngine.sampleTruncatedGaussianLong(wantY, 0.58, -2L, 2L);
         if (dx == 0L && dy == 0L) return;
-        queueExactMouseCounts(player, dx, dy);
+        double candYaw = (double) player.getYRot() + dx * (double) gcd;
+        double candPitch = Math.clamp((double) player.getXRot() + dy * (double) gcd, -90.0, 90.0);
+        double maxDrift = Math.max(gcd * 2.0, 0.78);
+        if (Math.abs(wrapDegreesDouble((ideal[0] + biasYaw) - candYaw)) <= maxDrift
+                && Math.abs(Mth.clamp(ideal[1] + biasPitch, -90.0f, 90.0f) - candPitch) <= maxDrift) {
+            queueExactMouseCounts(player, dx, dy);
+        }
     }
 
     public static void resetAll() {
@@ -535,6 +545,17 @@ public final class HumanLookController {
         return targetPoint;
     }
 
+    /**
+     * Smoothly updates the live look target point (e.g., as player footing shifts slightly
+     * during excavation) without resetting the active head spring or trajectory state.
+     */
+    public static void updateTargetPoint(Vec3 newTargetPoint) {
+        if (!active || targetPoint == null || newTargetPoint == null || RotationFreeze.isPinned()) return;
+        if (newTargetPoint.distanceToSqr(targetPoint) > 0.03 * 0.03) {
+            targetPoint = newTargetPoint;
+        }
+    }
+
     public static boolean isActive() {
         return active;
     }
@@ -620,16 +641,27 @@ public final class HumanLookController {
     }
 
     /**
-     * Responsive mining readiness check: allows starting LMB as soon as the sweep reaches the block
-     * face and is no longer whipping rapidly across unrelated terrain.
+     * Responsive mining readiness check: requires the spring swing to finish (or settle into
+     * its final slow deceleration) with <= 1 queued mouse count so initial LMB clicks never
+     * chop an active camera turn via RotationFreeze / clearPendingCounts().
      */
     public static boolean isDigCrosshairReady(float maxTolDeg) {
         Minecraft mc = Minecraft.getInstance();
-        if (!active || targetPoint == null || mc.player == null) return false;
-        if (springSettled) return true;
-        if (elapsedTicks < minSpringTicks) return false;
+        if (!active || targetPoint == null || mc.player == null || RotationFreeze.isPinned()) return false;
+        if (!springSettled && elapsedTicks < minSpringTicks) return false;
         double velMag = Math.hypot(springVelYaw, springVelPitch);
-        if (velMag > 4.2 && !springCorrectivePhase) return false;
+        SleekConfig cfg = SleekConfig.get();
+        boolean freezeRot = cfg.vanillaParity == null || cfg.vanillaParity.freezeRotationOnClick;
+        if (freezeRot) {
+            if (!springSettled && (!springCorrectivePhase || velMag > 1.35)) {
+                return false;
+            }
+            if (Math.abs(pendingCountsX) + Math.abs(pendingCountsY) > 1L) {
+                return false;
+            }
+        } else if (!springSettled && velMag > 2.4 && !springCorrectivePhase) {
+            return false;
+        }
         float[] ideal = computeAngles(effectiveAimEye(mc.player), targetPoint);
         float dy = Math.abs(Mth.wrapDegrees(ideal[0] + endBiasYaw - mc.player.getYRot()));
         float dp = Math.abs(Mth.clamp(ideal[1] + endBiasPitch, -90.0f, 90.0f) - mc.player.getXRot());

@@ -256,4 +256,97 @@ class DigPlannerMathTest {
         assertEquals(-2.6, insideCol - outsideCol, 1e-9,
                 "Active 16x16 macro column (20>>4=1, 20>>4=1) should receive full affinity bonus");
     }
+
+    @Test
+    void scoreDigCandidatePreventsSelfPotholingBelowStandingFloor() {
+        int feetY = 64;
+        int boundsMaxY = 72;
+
+        // Adjacent block at standing feet level (y=64) vs block right below lastDugPos (y=63 < feetY).
+        // Even with sameColumnXZ + sameRunDir after breaking (10, 64, 10), (10, 63, 10) below floor
+        // must NOT beat clearing the neighboring standing-level wall block (11, 64, 10).
+        double adjacentBenchBlock = DigPlannerMath.scoreDigCandidate(
+                11, 64, 10, feetY, boundsMaxY,
+                2.4, 1.0, 1, 0.82,
+                true, false, false, false, true, false,
+                false, 1, false, false, 0.0);
+        double potholeBelowLastDug = DigPlannerMath.scoreDigCandidate(
+                10, 63, 10, feetY, boundsMaxY,
+                2.1, 1.0, 1, 0.92,
+                true, true, true, false, true, false,
+                false, 1, false, false, 0.0);
+
+        assertTrue(adjacentBenchBlock < potholeBelowLastDug,
+                "Standing-floor bench block (y>=feetY) must outrank digging potholes below feet (adjacent="
+                        + adjacentBenchBlock + ", pothole=" + potholeBelowLastDug + ")");
+
+        // Similarly, when trimming below floor level (all blocks < feetY), horizontal adjacent plane work (y=63)
+        // must strongly beat diving straight down a vertical well (y=62 sameColumnXZ).
+        double horizontalTrim = DigPlannerMath.scoreDigCandidate(
+                11, 63, 10, feetY, boundsMaxY,
+                2.3, 1.0, 1, 0.85,
+                true, true, false, false, true, false,
+                false, 1, false, false, 0.0);
+        double deeperWell = DigPlannerMath.scoreDigCandidate(
+                10, 62, 10, feetY, boundsMaxY,
+                2.3, 1.0, 1, 0.85,
+                true, true, true, false, true, false,
+                false, 1, false, false, 0.0);
+        assertTrue(horizontalTrim < deeperWell,
+                "Sub-floor trim should sweep horizontally rather than diving straight down columns");
+    }
+
+    @Test
+    void computeDigSettleTicksNeverSkipsSettleOnWideTurnAndAllowsForwardSweepCarry() {
+        assertTrue(DigPlannerMath.isWideTurn(0.10));
+        assertTrue(DigPlannerMath.isWideTurn(-0.50));
+        assertFalse(DigPlannerMath.isWideTurn(0.60));
+
+        // Forward adjacent sweepCarry keeps 0 gap ticks
+        assertEquals(0, DigPlannerMath.computeDigSettleTicks(0.92, true, 4, 0.85, 0.90));
+
+        // Wide turns (> ~75 deg, gazeDot < 0.25) MUST still enforce >= 2 settle ticks even at max speed or carry
+        int wideFast = DigPlannerMath.computeDigSettleTicks(0.0, true, 8, 1.0, 0.0);
+        int wideModerate = DigPlannerMath.computeDigSettleTicks(-0.25, false, 0, 0.50, 0.0);
+        assertTrue(wideFast >= 2, "Wide fast turn must still enforce >=2 visual settle ticks, got " + wideFast);
+        assertTrue(wideModerate >= 3, "Slower wide turn should pause >=3 settle ticks, got " + wideModerate);
+
+        // Discrete rapid flow vs regular settle
+        assertEquals(0, DigPlannerMath.computeDigSettleTicks(0.85, false, 3, 0.80, 0.10));
+        assertEquals(1, DigPlannerMath.computeDigSettleTicks(0.85, false, 3, 0.80, 0.55));
+        assertEquals(2, DigPlannerMath.computeDigSettleTicks(0.85, false, 1, 0.45, 0.10));
+    }
+
+    @Test
+    void scoreDigCandidatePrefersClean3x3CorridorAlignment() {
+        // Aligned 3x3 stride along tunnel (manhattanFromLast=3, gridAligned3x3=true) beats offset unaligned center
+        double cleanCorridor = DigPlannerMath.scoreDigCandidate(
+                13, 65, 10, 64, 72, 2.8,
+                3.0, 3, 0.92,
+                true, true, false, false, true, false,
+                true, 9, false, true, 0.0);
+        double offsetShift = DigPlannerMath.scoreDigCandidate(
+                12, 65, 11, 64, 72, 2.8,
+                3.0, 3, 0.92,
+                true, true, false, false, true, false,
+                true, 9, false, false, 0.0);
+        assertEquals(-3.90, cleanCorridor - offsetShift, 1e-6,
+                "Aligned 3x3 corridor stride (2.55 gridAligned + 1.35 stride-3) should gain -3.90 advantage");
+    }
+
+    @Test
+    void scoreDigFaceSelectionLocks3x3OrientationAndFavorsDirectFaces() {
+        // Equal blast yield (9 blocks): horizontal wall face matching lastDugFace keeps 3x3 tunnel plane
+        // instead of flipping to UP (horizontalFace=true) on block center
+        double continueWall = DigPlannerMath.scoreDigFaceSelection(0.80, true, false, false, true, 9);
+        double flipToFloor = DigPlannerMath.scoreDigFaceSelection(0.82, false, true, false, true, 9);
+        assertTrue(continueWall > flipToFloor,
+                "3x3 mode must preserve active tunnel orientation rather than flipping planes");
+
+        // On below-waist floor blocks in 1x1 mode, direct UP face beats grazing vertical side face
+        double topFloor = DigPlannerMath.scoreDigFaceSelection(0.85, false, true, true, false, 1);
+        double sideWallOnFloor = DigPlannerMath.scoreDigFaceSelection(0.45, false, false, true, false, 1);
+        assertTrue(topFloor > sideWallOnFloor);
+    }
 }
+

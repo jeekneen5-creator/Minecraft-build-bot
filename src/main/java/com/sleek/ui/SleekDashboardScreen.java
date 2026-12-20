@@ -842,7 +842,7 @@ public class SleekDashboardScreen extends Screen {
         }
 
         // Split bottom area: Schematic File List on the left, live 3D Preview Window on the right
-        int areaH = Math.max(82, (y + h) - curY);
+        int areaH = Math.max(40, (y + h) - curY);
         boolean splitPreview = w >= 320;
         int paneGap = splitPreview ? 8 : 0;
         int listW = splitPreview ? Math.round((w - paneGap) * 0.46f) : w;
