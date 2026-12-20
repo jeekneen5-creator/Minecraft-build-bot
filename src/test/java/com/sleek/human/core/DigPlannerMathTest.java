@@ -578,7 +578,620 @@ class DigPlannerMathTest {
                 0.5, 0.5, 0.0f, 0.5, 2.5, 2.4, true, false, false, false);
         assertFalse(arrived.anyKey());
     }
+
+    @Test
+    void biometricPursuitParamsReflectHandednessFatigueAndSmoothness() {
+        DigPlannerMath.PursuitSweepParams dominantFresh = DigPlannerMath.computeVptPursuitParams(
+                26.0, true, DigPlannerMath.BreakPace.STANDARD, 0.55, 0.50, 0.0,
+                1.08, 1.0, 0.80, 0.0);
+        DigPlannerMath.PursuitSweepParams nonDominantFresh = DigPlannerMath.computeVptPursuitParams(
+                26.0, true, DigPlannerMath.BreakPace.STANDARD, 0.55, 0.50, 0.0,
+                0.92, 1.0, 0.80, 0.0);
+        DigPlannerMath.PursuitSweepParams fatiguedSmooth = DigPlannerMath.computeVptPursuitParams(
+                26.0, true, DigPlannerMath.BreakPace.STANDARD, 0.55, 0.50, 0.0,
+                1.00, 1.15, 0.95, 0.75);
+
+        assertTrue(dominantFresh.plannedTicks() < nonDominantFresh.plannedTicks(),
+                "Dominant sweep direction should finish faster than non-dominant direction");
+        assertTrue(fatiguedSmooth.plannedTicks() > dominantFresh.plannedTicks(),
+                "Fatigue, slower rhythm, and higher aimSmoothness should lengthen pursuit duration");
+
+        // Fatigue raises overshoot probability on wide turns (> 8 deg)
+        DigPlannerMath.PursuitSweepParams freshBorderline = DigPlannerMath.computeVptPursuitParams(
+                42.0, true, DigPlannerMath.BreakPace.STANDARD, 0.55, 0.145, 0.0,
+                1.0, 1.0, 0.80, 0.0);
+        DigPlannerMath.PursuitSweepParams fatiguedBorderline = DigPlannerMath.computeVptPursuitParams(
+                42.0, true, DigPlannerMath.BreakPace.STANDARD, 0.55, 0.145, 0.0,
+                1.0, 1.0, 0.80, 0.80);
+        assertFalse(freshBorderline.hasOvershoot(), "Fresh turn at roll=0.145 should not overshoot");
+        assertTrue(fatiguedBorderline.hasOvershoot(), "Fatigued wide turn at roll=0.145 should trigger gentle overshoot");
+    }
+
+    @Test
+    void sweepCarryRespondsToFatigueAndHardnessSurprises() {
+        double steady = DigPlannerMath.computeVptSweepCarryProbability(
+                14.0, 1, 20, 2, true, true, DigPlannerMath.BreakPace.STANDARD, 0.55,
+                1.0, 0.0, 1.0);
+        double hardJump = DigPlannerMath.computeVptSweepCarryProbability(
+                14.0, 1, 20, 2, true, true, DigPlannerMath.BreakPace.STANDARD, 0.55,
+                1.0, 0.0, 5.5);
+        double softSurprise = DigPlannerMath.computeVptSweepCarryProbability(
+                14.0, 1, 20, 2, true, true, DigPlannerMath.BreakPace.STANDARD, 0.55,
+                1.0, 0.0, 0.18);
+        double fatigued = DigPlannerMath.computeVptSweepCarryProbability(
+                14.0, 1, 20, 2, true, true, DigPlannerMath.BreakPace.STANDARD, 0.55,
+                1.20, 0.80, 1.0);
+
+        assertTrue(hardJump < steady, "Sudden hard block (e.g. obsidian/deepslate) should lower blind sweep-carry");
+        assertTrue(softSurprise < steady, "Sudden soft surprise should gently lower blind sweep-carry");
+        assertTrue(fatigued < steady, "Fatigue and sluggish rhythm should slightly increase finger lifts");
+        assertTrue(hardJump >= 0.0 && hardJump <= 0.99);
+    }
+
+    @Test
+    void midBreakStillnessMarkovChainPreservesStationaryMeanAndMultiTickRuns() {
+        java.util.Random rng = new java.util.Random(2026L);
+        boolean still = true;
+        int n = 10000;
+        int stillCount = 0;
+        int stillRuns = 0;
+        int sameStateCount = 0;
+        boolean prev = still;
+        for (int i = 0; i < n; i++) {
+            still = DigPlannerMath.stepMidBreakStillnessState(still, DigPlannerMath.VPT_MID_BREAK_STILL_PROB, rng.nextDouble());
+            if (still) {
+                stillCount++;
+                if (!prev || i == 0) stillRuns++;
+            }
+            if (i > 0 && still == prev) sameStateCount++;
+            prev = still;
+        }
+        double stillFrac = (double) stillCount / n;
+        double meanStillRun = (double) stillCount / Math.max(1, stillRuns);
+        double stayFrac = (double) sameStateCount / (n - 1);
+
+        assertEquals(DigPlannerMath.VPT_MID_BREAK_STILL_PROB, stillFrac, 0.03,
+                "Markov stillness stationary mean should match VPT 65.7%");
+        assertTrue(meanStillRun >= 3.0 && meanStillRun <= 7.0,
+                "Stillness should cluster into realistic multi-tick runs, got mean=" + meanStillRun);
+        assertTrue(stayFrac > 0.62, "Markov stillness must exhibit temporal persistence, got stayFrac=" + stayFrac);
+    }
+
+    @Test
+    void projectedFaceLeadClampAndContinuousInstamineLead() {
+        double closeClamp = DigPlannerMath.computeMaxFaceLeadDeg(1.4, 0.5);
+        double farClamp = DigPlannerMath.computeMaxFaceLeadDeg(4.5, 0.5);
+        double narrowClamp = DigPlannerMath.computeMaxFaceLeadDeg(4.0, 0.2);
+
+        assertTrue(closeClamp > farClamp, "Closer blocks subtend larger angular width and allow wider safe lead");
+        assertTrue(farClamp > narrowClamp, "Narrower targets must tighten lead clamp");
+        assertTrue(closeClamp >= 1.15 && closeClamp <= 4.60);
+        assertTrue(narrowClamp >= 1.15 && narrowClamp <= 4.60);
+
+        assertEquals(0.0, DigPlannerMath.computeContinuousLeadWeight(0.5, DigPlannerMath.BreakPace.INSTAMINE, false), 1e-9);
+        double instaCarry = DigPlannerMath.computeContinuousLeadWeight(0.5, DigPlannerMath.BreakPace.INSTAMINE, true);
+        assertTrue(instaCarry > 0.25 && instaCarry < 0.60,
+                "Instamine continuous carry should apply gentle drag-lead, got " + instaCarry);
+    }
+
+    @Test
+    void postBreakReleaseLagAndStochasticDigSettleStayBounded() {
+        java.util.Random rng = new java.util.Random(77L);
+        int softLagSum = 0;
+        int stdLagSum = 0;
+        for (int i = 0; i < 600; i++) {
+            assertEquals(0, DigPlannerMath.samplePostBreakReleaseLagTicks(
+                    rng, false, DigPlannerMath.BreakPace.INSTAMINE, 0.9, true),
+                    "Unsafe crosshair must always release immediately (0 ticks)");
+            int softLag = DigPlannerMath.samplePostBreakReleaseLagTicks(
+                    rng, true, DigPlannerMath.BreakPace.FAST, 0.6, true);
+            int stdLag = DigPlannerMath.samplePostBreakReleaseLagTicks(
+                    rng, true, DigPlannerMath.BreakPace.STANDARD, 0.0, false);
+            assertTrue(softLag >= 0 && softLag <= 2);
+            assertTrue(stdLag >= 0 && stdLag <= 2);
+            softLagSum += softLag;
+            stdLagSum += stdLag;
+        }
+        assertTrue(softLagSum > stdLagSum, "Unexpected soft breaks + fatigue should increase 1-2t finger-lift lag");
+
+        // Stochastic VPT dig settle ticks
+        assertEquals(0, DigPlannerMath.computeVptDigSettleTicks(0.95, true, false, 3, 0.55, 0.0, 0.99));
+        for (double r : new double[]{0.02, 0.25, 0.55, 0.85, 0.98}) {
+            int wideSettle = DigPlannerMath.computeVptDigSettleTicks(0.10, false, false, 0, 0.55, 0.3, r);
+            int fwdSettle = DigPlannerMath.computeVptDigSettleTicks(0.92, false, false, 1, 0.55, 0.2, r);
+            assertTrue(wideSettle >= 1 && wideSettle <= 3, "Wide turn settle must be in [1,3], got " + wideSettle);
+            assertTrue(fwdSettle >= 0 && fwdSettle <= 2, "Forward discrete settle must be in [0,2], got " + fwdSettle);
+        }
+    }
+
+    @Test
+    void aimJitterFaceScatterAndFallbackProbeAvoidExactGridPoints() {
+        double lowJitter = DigPlannerMath.computeVptFaceHitCoord(0.0, 1.0, 0.0, 0.85, 0.05, 0.0);
+        double highJitter = DigPlannerMath.computeVptFaceHitCoord(0.0, 1.0, 0.0, 0.85, 0.70, 0.0);
+        double attemptA = DigPlannerMath.computeVptFaceHitCoord(0.0, 1.0, 0.0, 0.25, 0.35, -0.8);
+        double attemptB = DigPlannerMath.computeVptFaceHitCoord(0.0, 1.0, 0.0, 0.25, 0.35, +0.8);
+
+        assertTrue(Math.abs(highJitter - 0.5) > Math.abs(lowJitter - 0.5),
+                "Higher aimJitter should widen organic face hit scatter");
+        assertNotEquals(attemptA, attemptB, 1e-4, "Per-attempt scatter should vary across re-attempts");
+
+        double probe = DigPlannerMath.computeNaturalFallbackProbeCoord(0.70, -0.65, 0.35);
+        assertTrue(probe >= -0.88 && probe <= 0.88);
+        assertNotEquals(0.70, probe, 0.05, "Fallback probe should nudge away from exact 0.70 grid corner");
+    }
+
+    @Test
+    void visualConeOrePocketReachAndFootworkHelpersBehaveHumanly() {
+        assertEquals(0.0, DigPlannerMath.computeVisualConePenalty(0.85), 1e-9);
+        double sidePen = DigPlannerMath.computeVisualConePenalty(0.10);
+        double behindPen = DigPlannerMath.computeVisualConePenalty(-0.90);
+        assertTrue(sidePen > 0.0 && behindPen > sidePen * 3.0,
+                "Targets behind head must incur a much steeper visual-cone cost than side targets");
+
+        double adjOre = DigPlannerMath.computeMaterialPocketBonus(true, true, 1, true);
+        double adjStone = DigPlannerMath.computeMaterialPocketBonus(true, false, 1, true);
+        double diffTool = DigPlannerMath.computeMaterialPocketBonus(true, true, 1, false);
+        assertTrue(adjOre < adjStone && adjStone < 0.0, "Adjacent matching ore vein should be strongly favored");
+        assertEquals(0.0, diffTool, 1e-9, "Material pocket cohesion should not override tool changes");
+
+        double closeReach = DigPlannerMath.samplePreferredDigDist(4.2, 0.15);
+        double farReach = DigPlannerMath.samplePreferredDigDist(4.2, 0.85);
+        assertTrue(closeReach >= 2.5 && farReach <= 3.7 && farReach > closeReach);
+
+        double stopNear = DigPlannerMath.computeBenchApproachStopDist(4.2, 3.0, -1.0);
+        double stopFar = DigPlannerMath.computeBenchApproachStopDist(4.2, 3.0, +1.0);
+        assertTrue(stopNear < stopFar && stopNear >= 1.25 && stopFar <= 3.85);
+
+        assertFalse(DigPlannerMath.shouldSneakNearLedge(false, true, DigPlannerMath.BreakPace.INSTAMINE));
+        assertTrue(DigPlannerMath.shouldSneakNearLedge(true, true, DigPlannerMath.BreakPace.STANDARD));
+        assertTrue(DigPlannerMath.shouldSneakNearLedge(true, false, DigPlannerMath.BreakPace.INSTAMINE));
+        assertFalse(DigPlannerMath.shouldSneakNearLedge(true, false, DigPlannerMath.BreakPace.STANDARD));
+
+        assertTrue(DigPlannerMath.shouldSprintBenchApproach(5.5, 8.0, true, 0.1, 0.20));
+        assertFalse(DigPlannerMath.shouldSprintBenchApproach(3.0, 8.0, true, 0.1, 0.05));
+        assertFalse(DigPlannerMath.shouldSprintBenchApproach(5.5, 32.0, true, 0.1, 0.05));
+        assertFalse(DigPlannerMath.shouldSprintBenchApproach(5.5, 8.0, false, 0.1, 0.05));
+    }
+
+    @Test
+    void anisotropicPursuitAndSkewDifferentiateVerticalFromHorizontalSweeps() {
+        DigPlannerMath.PursuitSweepParams horiz = DigPlannerMath.computeVptPursuitParams(
+                32.0, 0.0, true, DigPlannerMath.BreakPace.STANDARD, 0.55, 0.50, 0.0,
+                1.0, 1.0, 0.80, 0.0);
+        DigPlannerMath.PursuitSweepParams vert = DigPlannerMath.computeVptPursuitParams(
+                0.0, 32.0, true, DigPlannerMath.BreakPace.STANDARD, 0.55, 0.50, 0.0,
+                1.0, 1.0, 0.80, 0.0);
+
+        assertTrue(vert.plannedTicks() > horiz.plannedTicks(),
+                "Vertical pitch sweeps should be ~14% slower than equal-magnitude horizontal yaw sweeps");
+        assertTrue(vert.zeta() > horiz.zeta(),
+                "Vertical pitch sweeps should carry slightly higher damping");
+        assertTrue(vert.bowScale() < horiz.bowScale(),
+                "Vertical column drops should exhibit less lateral bow than horizontal arcs");
+
+        // Borderline overshoot roll that overshoots horizontally stays monotonic vertically (~18% less pitch overshoot)
+        DigPlannerMath.PursuitSweepParams horizEdge = DigPlannerMath.computeVptPursuitParams(
+                30.0, 0.0, true, DigPlannerMath.BreakPace.STANDARD, 0.55, 0.095, 0.0,
+                1.0, 1.0, 0.80, 0.0);
+        DigPlannerMath.PursuitSweepParams vertEdge = DigPlannerMath.computeVptPursuitParams(
+                0.0, 30.0, true, DigPlannerMath.BreakPace.STANDARD, 0.55, 0.095, 0.0,
+                1.0, 1.0, 0.80, 0.0);
+        assertTrue(horizEdge.hasOvershoot());
+        assertFalse(vertEdge.hasOvershoot());
+
+        double shortSkew = DigPlannerMath.computeDigPursuitSkew(8.0, 0.0, 0.0);
+        double wideSkew = DigPlannerMath.computeDigPursuitSkew(54.0, 0.0, 0.0);
+        double vertWideSkew = DigPlannerMath.computeDigPursuitSkew(54.0, 1.0, 0.0);
+        assertTrue(wideSkew < shortSkew, "Wider turns should skew earlier for longer Fitts deceleration tail");
+        assertTrue(vertWideSkew > wideSkew, "Vertical sweeps should be mildly more symmetric");
+        assertTrue(wideSkew >= 0.74 && shortSkew <= 1.14);
+    }
+
+    @Test
+    void logNormalHoldHazardAndSweepAwarePrePauseKeepHoldAndReleaseTimingsAccurate() {
+        assertEquals(0.0, DigPlannerMath.computeLogNormalHoldHazard(10, 8, 0.0), 1e-9);
+        double shortStepHazard = DigPlannerMath.computeLogNormalHoldHazard(120, 4, 0.0);
+        double longStepHazard = DigPlannerMath.computeLogNormalHoldHazard(120, 24, 0.0);
+        double fatiguedHazard = DigPlannerMath.computeLogNormalHoldHazard(120, 10, 0.85);
+        double freshHazard = DigPlannerMath.computeLogNormalHoldHazard(120, 10, 0.0);
+
+        assertTrue(longStepHazard > shortStepHazard,
+                "Integrating survival hazard over longer next-block duration should yield higher release probability");
+        assertTrue(fatiguedHazard > freshHazard,
+                "Fatigue should shift Log-Normal hold survival downward");
+
+        // 12-arg speed-invariant sweep carry probability
+        double carryShortHold = DigPlannerMath.computeVptSweepCarryProbability(
+                14.0, 1, 12, 2, true, true, DigPlannerMath.BreakPace.STANDARD, 0.55,
+                1.0, 0.0, 1.0, 8);
+        double carryLongHoldSlowBlock = DigPlannerMath.computeVptSweepCarryProbability(
+                14.0, 1, 180, 10, true, true, DigPlannerMath.BreakPace.STANDARD, 0.55,
+                1.0, 0.0, 1.0, 24);
+        assertTrue(carryLongHoldSlowBlock < carryShortHold);
+        assertTrue(carryLongHoldSlowBlock >= 0.0 && carryShortHold <= 0.985);
+
+        // Sweep-duration-aware pre-sweep pause subtracts actual estimated sweep duration
+        java.util.Random r1 = new java.util.Random(314L);
+        java.util.Random r2 = new java.util.Random(314L);
+        double sumShortSweep = 0.0;
+        double sumLongSweep = 0.0;
+        for (int i = 0; i < 300; i++) {
+            int pShort = DigPlannerMath.sampleVptPreSweepPauseTicks(
+                    r1, 0.55, 1.0f, false, DigPlannerMath.BreakPace.STANDARD, 1.0, 1.0, 2.0);
+            int pLong = DigPlannerMath.sampleVptPreSweepPauseTicks(
+                    r2, 0.55, 1.0f, false, DigPlannerMath.BreakPace.STANDARD, 1.0, 1.0, 10.0);
+            assertTrue(pShort >= 1 && pShort <= 7);
+            assertTrue(pLong >= 1 && pLong <= 7);
+            sumShortSweep += pShort;
+            sumLongSweep += pLong;
+        }
+        assertTrue(sumShortSweep > sumLongSweep,
+                "Longer upcoming sweep turns should shrink pre-sweep pause to preserve total Weibull gap");
+    }
+
+    @Test
+    void breakReactionDelayAndWeberFechnerLeadBehaveStochastically() {
+        java.util.Random rng = new java.util.Random(101L);
+        int ledSum = 0;
+        int surpriseSum = 0;
+        for (int i = 0; i < 500; i++) {
+            int led = DigPlannerMath.sampleBreakReactionDelayTicks(
+                    rng, DigPlannerMath.BreakPace.STANDARD, 12.0, true, false, 0.0);
+            int surprise = DigPlannerMath.sampleBreakReactionDelayTicks(
+                    rng, DigPlannerMath.BreakPace.STANDARD, 42.0, false, true, 0.70);
+            assertTrue(led >= 0 && led <= 2);
+            assertTrue(surprise >= 0 && surprise <= 2);
+            ledSum += led;
+            surpriseSum += surprise;
+        }
+        assertTrue(surpriseSum > ledSum,
+                "Unexpected soft breaks without anticipatory lead should trigger more 1-2t confirmation lag");
+
+        // Weber-Fechner subjective break fraction lags behind on sudden soft block after hard stone
+        double perceivedSoftAfterHard = DigPlannerMath.computePerceivedBreakFraction(2, 0.25f, 0.05f, 0.0);
+        double perceivedMatched = DigPlannerMath.computePerceivedBreakFraction(2, 0.25f, 0.25f, 0.0);
+        assertTrue(perceivedSoftAfterHard < perceivedMatched,
+                "Remembered harder stone should make sudden soft block feel less complete early on");
+
+        // Stochastic lead onset + soft radial edge compression + intermittent hesitation
+        double earlyOnset = DigPlannerMath.computeStochasticLeadStartFrac(DigPlannerMath.BreakPace.STANDARD, 0.0, -1.5);
+        double lateOnset = DigPlannerMath.computeStochasticLeadStartFrac(DigPlannerMath.BreakPace.STANDARD, 0.8, +1.5);
+        assertTrue(earlyOnset >= 0.60 && lateOnset <= 0.88 && lateOnset > earlyOnset);
+
+        assertEquals(1.0, DigPlannerMath.computeSoftLeadStepScale(0.5, 3.0), 1e-9);
+        double nearEdge = DigPlannerMath.computeSoftLeadStepScale(2.5, 3.0);
+        assertTrue(nearEdge > 0.0 && nearEdge < 0.25, "Soft lead scale should smoothly taper near maxFaceLeadDeg");
+        assertEquals(0.0, DigPlannerMath.computeSoftLeadStepScale(3.0, 3.0), 1e-9);
+
+        assertTrue(DigPlannerMath.shouldSkipLeadTickIntermittent(0.10, 0.4, 0.05));
+        assertFalse(DigPlannerMath.shouldSkipLeadTickIntermittent(0.95, 0.0, 0.50));
+    }
+
+    @Test
+    void softmaxCandidateSelectionAxisStyleLazyToolAndProbeOrderWorkCleanly() {
+        double[] closeTie = {10.0, 10.2, 10.4, 15.0};
+        assertEquals(0, DigPlannerMath.sampleSoftmaxCandidateIndex(closeTie, 4, 0.45, 0.01));
+        int alt = DigPlannerMath.sampleSoftmaxCandidateIndex(closeTie, 4, 0.45, 0.85);
+        assertTrue(alt == 1 || alt == 2, "Close ties within 2.2 score delta should occasionally win softmax");
+        // Candidate 3 (delta = 5.0 > 2.2) must never be selected even at roll -> 1.0
+        assertNotEquals(3, DigPlannerMath.sampleSoftmaxCandidateIndex(closeTie, 4, 0.80, 0.999));
+
+        double vertPref = DigPlannerMath.computeSessionAxisStyleOffset(true, false, 1, +0.35);
+        double horizPref = DigPlannerMath.computeSessionAxisStyleOffset(false, false, 1, +0.35);
+        assertTrue(vertPref < 0.0 && horizPref > 0.0);
+        assertEquals(0.0, DigPlannerMath.computeSessionAxisStyleOffset(true, true, 1, +0.35), 1e-9);
+
+        // Lazy soft-block tool continuity: only on isolated soft blocks that don't require a specific tool
+        assertFalse(DigPlannerMath.shouldKeepCurrentToolForSoftBlock(0.35f, 1.0f, true, false, 0.5, 0.01));
+        assertFalse(DigPlannerMath.shouldKeepCurrentToolForSoftBlock(0.35f, 1.0f, false, true, 0.5, 0.01));
+        assertFalse(DigPlannerMath.shouldKeepCurrentToolForSoftBlock(0.08f, 1.0f, false, false, 0.5, 0.01));
+        assertTrue(DigPlannerMath.shouldKeepCurrentToolForSoftBlock(0.35f, 1.0f, false, false, 0.5, 0.05));
+
+        // Salted fallback probe order is always a valid permutation of {0,1,2,3} and varies across blocks/salts
+        int[] p1 = DigPlannerMath.computeFallbackProbeOrder(10, 64, 10, 111L);
+        int[] p2 = DigPlannerMath.computeFallbackProbeOrder(10, 64, 10, 111L);
+        assertArrayEquals(p1, p2);
+        boolean[] seen = new boolean[4];
+        for (int v : p1) {
+            assertTrue(v >= 0 && v < 4);
+            seen[v] = true;
+        }
+        assertTrue(seen[0] && seen[1] && seen[2] && seen[3]);
+
+        boolean foundDiff = false;
+        for (int dx = 1; dx <= 8; dx++) {
+            if (!java.util.Arrays.equals(p1, DigPlannerMath.computeFallbackProbeOrder(10 + dx, 64, 10, 111L))) {
+                foundDiff = true;
+                break;
+            }
+        }
+        assertTrue(foundDiff, "Fallback quadrant probe order should vary across blocks");
+    }
+
+    @Test
+    void handEyeDesyncOppositeKeyCrossoverPlantedCooldownAndSneakHysteresis() {
+        java.util.Random rng = new java.util.Random(55L);
+        assertEquals(0, DigPlannerMath.computeHandEyeDesyncTicks(rng, false, 0.5));
+        int nonZeroDesync = 0;
+        for (int i = 0; i < 200; i++) {
+            int d = DigPlannerMath.computeHandEyeDesyncTicks(rng, true, 0.4);
+            assertTrue(d >= 0 && d <= 2);
+            if (d > 0) nonZeroDesync++;
+        }
+        assertTrue(nonZeroDesync > 25 && nonZeroDesync < 140);
+
+        // Opposite-key crossover forces 1-tick neutral on reversing axis while preserving orthogonal axis
+        DigPlannerMath.KeyTransition flipFB = DigPlannerMath.resolveOppositeKeyCrossover(
+                true, false, true, false,
+                false, true, true, false);
+        assertTrue(flipFB.hadCrossover());
+        assertFalse(flipFB.forward());
+        assertFalse(flipFB.backward());
+        assertTrue(flipFB.left(), "Non-reversing strafe axis should remain uninterrupted during W->S crossover");
+
+        DigPlannerMath.KeyTransition normalMove = DigPlannerMath.resolveOppositeKeyCrossover(
+                true, false, false, false,
+                true, false, true, false);
+        assertFalse(normalMove.hadCrossover());
+        assertTrue(normalMove.forward() && normalMove.left());
+
+        // Post-step planted cooldown keeps mining footwork calm on standard blocks, nimble on instamine
+        int instaSum = 0;
+        int stdSum = 0;
+        for (int i = 0; i < 200; i++) {
+            int ci = DigPlannerMath.samplePostStepPlantedCooldownTicks(rng, DigPlannerMath.BreakPace.INSTAMINE, 1.0, 0.0);
+            int cs = DigPlannerMath.samplePostStepPlantedCooldownTicks(rng, DigPlannerMath.BreakPace.STANDARD, 1.0, 0.3);
+            assertTrue(ci >= 0 && ci <= 1);
+            assertTrue(cs >= 2 && cs <= 16);
+            instaSum += ci;
+            stdSum += cs;
+        }
+        assertTrue(stdSum > instaSum * 4);
+
+        // Ledge sneak hysteresis latches sampled hold ticks and decays smoothly to 0
+        int latched = DigPlannerMath.stepLedgeSneakHysteresis(true, 0, 4);
+        assertEquals(4, latched);
+        assertEquals(3, DigPlannerMath.stepLedgeSneakHysteresis(false, latched, 4));
+        assertEquals(0, DigPlannerMath.stepLedgeSneakHysteresis(false, 1, 4));
+        assertEquals(0, DigPlannerMath.stepLedgeSneakHysteresis(false, 0, 4));
+    }
+
+    @Test
+    void markovLeadHesitationRelaxationDriftAndStreakLazyToolBehaveNaturally() {
+        // Markov lead hesitation exhibits persistence (higher stay-paused prob than enter-pause prob)
+        double roll = 0.25;
+        assertTrue(DigPlannerMath.stepLeadHesitationState(true, 0.30, 0.2, roll),
+                "Paused state should persist more readily than fresh pause entry");
+        assertFalse(DigPlannerMath.stepLeadHesitationState(false, 0.30, 0.2, roll),
+                "Active drifting state should resist entering pause at roll=0.25");
+
+        // Wrist relaxation pitch drift stays strictly 0 on short holds (<18t) and gently ramps on long holds
+        assertEquals(0.0, DigPlannerMath.computeMiningHoldRelaxationPitchStep(10, 0.5, 0.5), 1e-9);
+        double sagFresh = DigPlannerMath.computeMiningHoldRelaxationPitchStep(45, 0.1, 1.0);
+        double sagTired = DigPlannerMath.computeMiningHoldRelaxationPitchStep(45, 0.85, 1.0);
+        assertTrue(sagFresh > 0.0 && sagTired > sagFresh && sagTired <= 0.018);
+
+        // Streak-aware lazy tool continuity boosts willingness during active LMB sweep streaks
+        boolean idleRoll = DigPlannerMath.shouldKeepCurrentToolForSoftBlock(
+                0.30f, 1.0f, false, false, 0.2, false, 0, 0.40);
+        boolean streakRoll = DigPlannerMath.shouldKeepCurrentToolForSoftBlock(
+                0.30f, 1.0f, false, false, 0.2, true, 5, 0.40);
+        assertFalse(idleRoll);
+        assertTrue(streakRoll, "Active LMB streak should make isolated 1-block soft continuity more likely");
+
+        // Signed hand-eye overlap spans [-1, +2] including parallel -1 eye-lead on tool swaps
+        java.util.Random rng = new java.util.Random(4242L);
+        assertEquals(0, DigPlannerMath.computeSignedHandEyeOverlapTicks(rng, false, 0.4));
+        int leadCount = 0, zeroCount = 0, lagCount = 0;
+        for (int i = 0; i < 400; i++) {
+            int d = DigPlannerMath.computeSignedHandEyeOverlapTicks(rng, true, 0.25);
+            assertTrue(d >= -1 && d <= 2);
+            if (d == -1) leadCount++;
+            else if (d == 0) zeroCount++;
+            else lagCount++;
+        }
+        assertTrue(leadCount > 40 && zeroCount > 80 && lagCount > 60);
+    }
+
+    @Test
+    void gazeAlignedFaceSelectionNaturalPullAndUnbiasedAnticipatoryOffsetsWork() {
+        // Gaze alignment breaks 45-degree diagonal face ties naturally
+        double alignedFace = DigPlannerMath.scoreDigFaceSelection(0.707, false, false, false, false, 1, 0.92, 0.0);
+        double offGazeFace = DigPlannerMath.scoreDigFaceSelection(0.707, false, false, false, false, 1, 0.35, 0.0);
+        assertTrue(alignedFace > offGazeFace + 0.10);
+
+        double jA = DigPlannerMath.computeFaceTieBreakJitter(12, 64, -8, 2, 12345L);
+        double jB = DigPlannerMath.computeFaceTieBreakJitter(12, 64, -8, 5, 12345L);
+        assertTrue(Math.abs(jA) <= 0.08 && Math.abs(jB) <= 0.08 && jA != jB);
+
+        // Dynamic natural block pull responds to eye distance and session center bias
+        double closePull = DigPlannerMath.computeNaturalBlockPointPull(1.4, 0.85, 0.0);
+        double farCenterPull = DigPlannerMath.computeNaturalBlockPointPull(4.0, 1.25, 0.0);
+        assertTrue(closePull > farCenterPull && closePull <= 0.34 && farCenterPull >= 0.15);
+
+        // Anticipatory offset order prioritizes active run/gaze direction (-Z) ahead of +X when mining -Z
+        int[][] orderNegZ = DigPlannerMath.computeAnticipatoryOffsetOrder(0, -1, 0.0, -1.0, 5, 64, 5, 777L);
+        assertEquals(6, orderNegZ.length);
+        int idxNegZ = -1, idxPosX = -1;
+        for (int i = 0; i < orderNegZ.length; i++) {
+            if (orderNegZ[i][0] == 0 && orderNegZ[i][1] == 0 && orderNegZ[i][2] == -1) idxNegZ = i;
+            if (orderNegZ[i][0] == 1 && orderNegZ[i][1] == 0 && orderNegZ[i][2] == 0) idxPosX = i;
+        }
+        assertTrue(idxNegZ >= 0 && idxPosX >= 0 && idxNegZ < idxPosX,
+                "Mining along -Z should prioritize -Z neighbor before +X instead of hardcoded enum order");
+    }
+
+    @Test
+    void diagonalOnsetSymmetricEarlyStopOuFocusDriftAndBoundaryGlancesWork() {
+        // Fresh diagonal start staggers secondary key when roll < 0.38; non-idle or cardinal never staggers
+        DigPlannerMath.DiagonalOnset staggered = DigPlannerMath.planDiagonalKeyOnset(
+                false, false, false, false, true, false, true, false, true, 0.15);
+        assertTrue(staggered.w() && !staggered.a() && staggered.delayedKey() == 3);
+        DigPlannerMath.DiagonalOnset simultaneous = DigPlannerMath.planDiagonalKeyOnset(
+                false, false, false, false, true, false, true, false, true, 0.75);
+        assertTrue(simultaneous.w() && simultaneous.a() && simultaneous.delayedKey() == 0);
+        DigPlannerMath.DiagonalOnset alreadyMoving = DigPlannerMath.planDiagonalKeyOnset(
+                true, false, false, false, true, false, true, false, true, 0.10);
+        assertTrue(alreadyMoving.w() && alreadyMoving.a() && alreadyMoving.delayedKey() == 0);
+
+        // Symmetric early stop covers W approach, S backpedal, and A/D strafe overshoot
+        assertTrue(DigPlannerMath.shouldStopDigMoveEarly(true, false, false, false, 1.05, 0.0, 1.15, 1.9));
+        assertTrue(DigPlannerMath.shouldStopDigMoveEarly(false, true, false, false, 2.05, 0.0, 1.15, 1.9));
+        assertTrue(DigPlannerMath.shouldStopDigMoveEarly(false, false, false, true, 2.2, -0.35, 1.15, 1.9));
+        assertFalse(DigPlannerMath.shouldStopDigMoveEarly(false, false, false, true, 2.2, +0.45, 1.15, 1.9));
+
+        // OU focus drift moves smoothly toward target rather than jumping instantly
+        double drifted = DigPlannerMath.stepFocusEpochDrift(2.4, 3.6, 0.14, 0.0, 0.0, 1.85, 3.85);
+        assertTrue(drifted > 2.50 && drifted < 2.70, "Expected gradual OU step toward 3.6, got " + drifted);
+
+        // Ambient glances increase at cognitive boundaries, tough blocks, and fatigue, and drop mid-burst
+        double midBurstFresh = DigPlannerMath.computeAmbientGlanceProbability(0.05, 1.0, false, false, true);
+        double boundaryTiredTough = DigPlannerMath.computeAmbientGlanceProbability(0.75, 1.15, true, true, false);
+        assertTrue(boundaryTiredTough > midBurstFresh * 3.0);
+        assertTrue(midBurstFresh >= 0.003 && boundaryTiredTough <= 0.055);
+    }
+
+    @Test
+    void biometricCouplingOutOfFovEyeBiasAndHumanMicroMistakesWorkCleanly() {
+        // Biometric diagonal stagger increases with fatigue and volatility
+        double freshStagger = DigPlannerMath.computeDiagonalStaggerProb(0.38, 0.05, 0.85);
+        double tiredStagger = DigPlannerMath.computeDiagonalStaggerProb(0.38, 0.85, 1.35);
+        assertTrue(tiredStagger > freshStagger && freshStagger >= 0.18 && tiredStagger <= 0.72);
+        DigPlannerMath.DiagonalOnset highStagger = DigPlannerMath.planDiagonalKeyOnset(
+                false, false, false, false, true, false, false, true, true, 0.60, 0.50);
+        assertEquals(4, highStagger.delayedKey());
+
+        // Break-time estimation noise scales with fatigue/volatility; adaptive EMA responds faster to big shifts
+        double freshSigma = DigPlannerMath.computeBreakEstBiasSigma(0.05, 0.85);
+        double tiredSigma = DigPlannerMath.computeBreakEstBiasSigma(0.85, 1.35);
+        assertTrue(tiredSigma > freshSigma && freshSigma >= 0.75 && tiredSigma <= 1.65);
+
+        float emaSmallShift = DigPlannerMath.updateExpectedDestroyProgress(0.10f, 0.12f, 0.1);
+        float emaBigShift = DigPlannerMath.updateExpectedDestroyProgress(0.10f, 0.50f, 0.1);
+        double alphaSmall = (emaSmallShift - 0.10f) / 0.02f;
+        double alphaBig = (emaBigShift - 0.10f) / 0.40f;
+        assertTrue(alphaBig > alphaSmall, "Large material shifts should adapt remembered hardness faster");
+        assertTrue(DigPlannerMath.isUnexpectedSoftBreak(0.10f, 0.25f, 0.2));
+        assertFalse(DigPlannerMath.isUnexpectedSoftBreak(0.10f, 0.15f, 0.2));
+
+        // Out-of-FOV reaction delay stays strictly 0 inside peripheral FOV and activates behind the player
+        assertEquals(0, DigPlannerMath.computeOutOfFovReactionDelayTicks(0.5, 0.8, 0.4, 0.01));
+        assertEquals(0, DigPlannerMath.computeOutOfFovReactionDelayTicks(-0.05, 0.8, 0.4, 0.01));
+        int behindDelay = DigPlannerMath.computeOutOfFovReactionDelayTicks(-0.92, 0.6, 0.5, 0.05);
+        assertTrue(behindDelay >= 1 && behindDelay <= 3);
+        assertEquals(1.0, DigPlannerMath.computeOutOfFovEndpointScatterScale(85.0), 1e-9);
+        assertTrue(DigPlannerMath.computeOutOfFovEndpointScatterScale(175.0) > 1.40);
+
+        // Eye-height face bias pulls slightly upward on low blocks and downward on overhead blocks
+        double lowBlockBias = DigPlannerMath.computeEyeElevationFaceBias(65.62, 64.5, 2.0);
+        double highBlockBias = DigPlannerMath.computeEyeElevationFaceBias(65.62, 67.5, 2.0);
+        assertTrue(lowBlockBias > 0.15 && lowBlockBias <= 0.55);
+        assertTrue(highBlockBias < -0.15 && highBlockBias >= -0.55);
+
+        // Dynamic aim readiness tightens for far/thin blocks and relaxes for close full cubes
+        float closeTol = DigPlannerMath.computeDynamicAimReadyTolDeg(1.4, 0.46, false);
+        float farThinTol = DigPlannerMath.computeDynamicAimReadyTolDeg(4.0, 0.22, false);
+        float closeCarryTol = DigPlannerMath.computeDynamicAimReadyTolDeg(1.4, 0.46, true);
+        assertTrue(closeTol > farThinTol && farThinTol >= 2.3f && closeCarryTol <= 5.2f);
+
+        // Wrong-tool realization lag and premature slow-block lift
+        int realizeLowRoll = DigPlannerMath.computeWrongToolRealizationTicks(true, 0.5, 1.1, 0.01);
+        int realizeHighRoll = DigPlannerMath.computeWrongToolRealizationTicks(true, 0.5, 1.1, 0.80);
+        assertTrue(realizeLowRoll >= 1 && realizeLowRoll <= 3);
+        assertEquals(0, realizeHighRoll);
+
+        assertFalse(DigPlannerMath.shouldPrematurelyLiftSlowBlock(DigPlannerMath.BreakPace.FAST, 0.95, 0.85, 0.5, 0.001));
+        assertFalse(DigPlannerMath.shouldPrematurelyLiftSlowBlock(DigPlannerMath.BreakPace.SLOW, 0.80, 0.85, 0.5, 0.001));
+        assertTrue(DigPlannerMath.shouldPrematurelyLiftSlowBlock(DigPlannerMath.BreakPace.SLOW, 0.93, 0.88, 0.5, 0.005));
+
+        // Boundary-aligned micro-breaks defer mid-column up to 2 blocks, never at boundaries
+        assertTrue(DigPlannerMath.shouldDeferMicroBreakForBoundary(0, false, 0.30));
+        assertFalse(DigPlannerMath.shouldDeferMicroBreakForBoundary(0, true, 0.01));
+        assertFalse(DigPlannerMath.shouldDeferMicroBreakForBoundary(2, false, 0.01));
+
+        // Post-rest wake-up warm-up ramp decays monotonically back to 1.0 over 5 blocks
+        assertEquals(1.0, DigPlannerMath.computePostRestWarmupMultiplier(0, 40), 1e-9);
+        double w0 = DigPlannerMath.computePostRestWarmupMultiplier(0, 1200);
+        double w2 = DigPlannerMath.computePostRestWarmupMultiplier(2, 1200);
+        double w5 = DigPlannerMath.computePostRestWarmupMultiplier(5, 1200);
+        assertTrue(w0 > 1.30 && w2 > 1.05 && w0 > w2 && w5 == 1.0);
+
+        // Distance-coupled stillness offset is slightly negative close up and positive further back
+        assertTrue(DigPlannerMath.computeDistanceStillnessOffset(1.3) < 0.0);
+        assertTrue(DigPlannerMath.computeDistanceStillnessOffset(3.8) > 0.0);
+    }
+
+    @Test
+    void anticipatoryLeadSpeedMousePadLiftDiagonalReleaseWaterHysteresisAndLogisticsWorkCleanly() {
+        // Dynamic anticipatory lead step scales with angular distance, buildSpeed, handedness, and smoothness
+        assertEquals(0.0, DigPlannerMath.computeAnticipatoryLeadStepDeg(0.0, 1.0, 30.0, 0.6, 0.8, 1.0, 1.0), 1e-9);
+        assertEquals(0.0, DigPlannerMath.computeAnticipatoryLeadStepDeg(0.8, 0.0, 30.0, 0.6, 0.8, 1.0, 1.0), 1e-9);
+        double shortSlow = DigPlannerMath.computeAnticipatoryLeadStepDeg(0.6, 0.9, 6.0, 0.30, 0.95, 0.94, 1.15);
+        double wideFast = DigPlannerMath.computeAnticipatoryLeadStepDeg(0.6, 0.9, 45.0, 0.90, 0.45, 1.08, 0.90);
+        assertTrue(shortSlow > 0.15 && wideFast > shortSlow * 1.4 && wideFast <= 2.35);
+
+        // Mouse-pad lift hesitation stays strictly 0 below 175 deg and activates on large unidirectional sweeps
+        assertEquals(0, DigPlannerMath.computeMousePadLiftPauseTicks(160.0, 0.8, 0.01));
+        int liftLowRoll = DigPlannerMath.computeMousePadLiftPauseTicks(285.0, 0.5, 0.02);
+        int liftHighRoll = DigPlannerMath.computeMousePadLiftPauseTicks(285.0, 0.5, 0.95);
+        assertTrue(liftLowRoll >= 1 && liftLowRoll <= 2);
+        assertEquals(0, liftHighRoll);
+
+        // Asymmetric 1-2t diagonal release: cardinal never staggers, diagonal respects middle-finger preference & 2t tail
+        assertEquals(DigPlannerMath.DiagonalRelease.IMMEDIATE,
+                DigPlannerMath.planDiagonalKeyRelease(true, false, false, false, 0.60, 0.3, 0.01, 0.2, 0.05));
+        DigPlannerMath.DiagonalRelease keepLong2t = DigPlannerMath.planDiagonalKeyRelease(
+                true, false, true, false, 0.50, 0.5, 0.10, 0.30, 0.05);
+        assertTrue(keepLong2t.keepW() && !keepLong2t.keepA() && keepLong2t.holdTicks() == 2);
+        DigPlannerMath.DiagonalRelease keepLat1t = DigPlannerMath.planDiagonalKeyRelease(
+                true, false, false, true, 0.50, 0.1, 0.10, 0.80, 0.70);
+        assertTrue(!keepLat1t.keepW() && keepLat1t.keepD() && keepLat1t.holdTicks() == 1);
+
+        // Water-treading hysteresis prevents 1-tick Spacebar fluttering around bobTarget
+        DigPlannerMath.WaterTreadDecision pressLow = DigPlannerMath.stepWaterTreadHysteresis(
+                false, 0.08, 0.22, false, 0, 3);
+        assertTrue(pressLow.jumpDown() && pressLow.nextHoldTicks() == 3);
+        // Crossing slightly above bobTarget while holdTicksRemaining > 0 must NOT release immediately
+        DigPlannerMath.WaterTreadDecision holdPress = DigPlannerMath.stepWaterTreadHysteresis(
+                false, 0.36, 0.22, true, 2, 3);
+        assertTrue(holdPress.jumpDown() && holdPress.nextHoldTicks() == 1);
+        // Inside neutral deadband [0.13, 0.33] with hold=0 keeps current state without chattering
+        DigPlannerMath.WaterTreadDecision deadbandStayDown = DigPlannerMath.stepWaterTreadHysteresis(
+                false, 0.25, 0.22, true, 0, 3);
+        assertTrue(deadbandStayDown.jumpDown());
+        DigPlannerMath.WaterTreadDecision releaseHigh = DigPlannerMath.stepWaterTreadHysteresis(
+                false, 0.36, 0.22, true, 0, 4);
+        assertFalse(releaseHigh.jumpDown());
+        assertEquals(4, releaseHigh.nextHoldTicks());
+        // Underwater always presses Space
+        DigPlannerMath.WaterTreadDecision underWater = DigPlannerMath.stepWaterTreadHysteresis(
+                true, 0.50, 0.22, false, 3, 3);
+        assertTrue(underWater.jumpDown());
+
+        // Stochastic stray adoption dwell, organic bag-dump slot threshold, and per-walk handoff thresholds
+        assertEquals(2, DigPlannerMath.computeStrayAdoptionMinTicks(1, 0.4, 0.10));
+        assertEquals(1, DigPlannerMath.computeStrayAdoptionMinTicks(1, 0.4, 0.85));
+        assertEquals(3, DigPlannerMath.computeStrayAdoptionMinTicks(2, 0.6, 0.10));
+        assertEquals(2, DigPlannerMath.computeStrayAdoptionMinTicks(2, 0.6, 0.85));
+
+        java.util.Random rng = new java.util.Random(909L);
+        boolean[] seenSlots = new boolean[5];
+        for (int i = 0; i < 200; i++) {
+            int thr = DigPlannerMath.sampleBagDumpFreeSlotThreshold(rng, 0.3);
+            assertTrue(thr >= 1 && thr <= 4);
+            seenSlots[thr] = true;
+            DigPlannerMath.WalkHandoffThresholds wh = DigPlannerMath.sampleWalkHandoffThresholds(rng, 0.3);
+            assertTrue(wh.nearGoalDist() >= 1.22 && wh.nearGoalDist() <= 1.88);
+            assertTrue(wh.enRouteMinDist() >= 3.10 && wh.enRouteMinDist() <= 4.15);
+            assertTrue(wh.prepToolDist() >= 1.95 && wh.prepToolDist() <= 3.15);
+            assertTrue(wh.preAimDist() >= 0.48 && wh.preAimDist() <= 0.92);
+        }
+        assertTrue(seenSlots[1] && seenSlots[2] && seenSlots[3] && seenSlots[4],
+                "Bag dump threshold should span 1..4 free slots organically across bouts");
+    }
 }
+
+
 
 
 

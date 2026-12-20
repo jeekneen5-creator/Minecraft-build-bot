@@ -247,5 +247,148 @@ class LookTrajectoryMathTest {
         assertEquals(18.0, LookTrajectoryMath.hermiteQuinticPosition(1.0, 0.90, 0.0, 18.0, 2.5, 6.0), 1e-9);
         assertEquals(0.0, LookTrajectoryMath.hermiteQuinticVelocity(1.0, 0.90, 0.0, 18.0, 2.5, 6.0), 1e-9);
     }
+
+    @Test
+    void obliqueAxisDesyncCurvesDiagonalSweepsWithoutAffectingCardinalMoves() {
+        // Purely horizontal or vertical moves produce zero desync
+        LookTrajectoryMath.ObliqueAxisDesync cardinalH =
+                LookTrajectoryMath.computeObliqueAxisDesync(24.0, 0.4, 0.8, 0.7, 0.6);
+        assertEquals(LookTrajectoryMath.ObliqueAxisDesync.NONE, cardinalH);
+        LookTrajectoryMath.ObliqueAxisDesync cardinalV =
+                LookTrajectoryMath.computeObliqueAxisDesync(0.3, 18.0, -0.8, -0.7, -0.6);
+        assertEquals(LookTrajectoryMath.ObliqueAxisDesync.NONE, cardinalV);
+
+        // Oblique diagonal sweep produces bounded onset lag, reciprocal duration skew, and non-equal mid-arc tau
+        LookTrajectoryMath.ObliqueAxisDesync oblique =
+                LookTrajectoryMath.computeObliqueAxisDesync(20.0, 18.0, 0.75, 0.80, -0.65);
+        assertTrue(oblique.yawLagTicks() > 0.15 && oblique.yawLagTicks() <= 0.45);
+        assertEquals(0.0, oblique.pitchLagTicks(), 1e-9);
+        assertTrue(oblique.yawDurScale() > 1.0 && oblique.pitchDurScale() < 1.0);
+        assertEquals(2.0, oblique.yawDurScale() + oblique.pitchDurScale(), 1e-9);
+        assertTrue(oblique.pitchSkewOffset() < 0.0);
+
+        double yawTauMid = LookTrajectoryMath.computeAxisProgress(3.0, 6.0, oblique.yawLagTicks(), oblique.yawDurScale());
+        double pitchTauMid = LookTrajectoryMath.computeAxisProgress(3.0, 6.0, oblique.pitchLagTicks(), oblique.pitchDurScale());
+        assertTrue(pitchTauMid > yawTauMid + 0.05,
+                "Pitch should lead yaw at mid-sweep when yaw has onset lag and longer duration scale");
+
+        // Both axes must complete cleanly and report complete only after the slower/lagging axis finishes
+        assertFalse(LookTrajectoryMath.isObliqueSweepComplete(6.0, 6.0, oblique));
+        assertTrue(LookTrajectoryMath.isObliqueSweepComplete(8.0, 6.0, oblique));
+    }
+
+    @Test
+    void subTickReleasePhaseCurvatureAndParallaxTrackingBehaveSmoothly() {
+        // Beta-mapped single-count release phase stays bounded in [0.12, 0.86]
+        assertEquals(0.12, LookTrajectoryMath.sampleSingleCountReleasePhase(0.0), 1e-9);
+        assertEquals(0.86, LookTrajectoryMath.sampleSingleCountReleasePhase(1.0), 1e-9);
+        assertEquals(0.49, LookTrajectoryMath.sampleSingleCountReleasePhase(0.5), 1e-9);
+        assertEquals(0.49, LookTrajectoryMath.sampleSingleCountReleasePhase(Double.NaN), 1e-9);
+
+        // Sub-tick curvature: zero slope stays flat 1.0; positive slope ramps up; negative slope tapers down
+        assertEquals(1.0, LookTrajectoryMath.computeSubTickCurvatureWeight(0.2, 0.0), 1e-9);
+        double accelEarly = LookTrajectoryMath.computeSubTickCurvatureWeight(0.15, +0.9);
+        double accelLate = LookTrajectoryMath.computeSubTickCurvatureWeight(0.85, +0.9);
+        double decelEarly = LookTrajectoryMath.computeSubTickCurvatureWeight(0.15, -0.9);
+        double decelLate = LookTrajectoryMath.computeSubTickCurvatureWeight(0.85, -0.9);
+        assertTrue(accelLate > accelEarly && accelEarly >= 0.76 && accelLate <= 1.28);
+        assertTrue(decelEarly > decelLate && decelLate >= 0.76 && decelEarly <= 1.28);
+        assertEquals(1.0, 0.5 * (accelEarly + accelLate), 1e-9,
+                "Symmetric progress samples should preserve average rate = 1.0");
+
+        // Parallax counter-tracking: strictly zero inside deadzone, smooth progressive step outside, capped cleanly
+        LookTrajectoryMath.ParallaxStep inside =
+                LookTrajectoryMath.computeParallaxTrackingStep(0.4, 0.3, 0.85, 4.0, 0.32, 2.8);
+        assertEquals(LookTrajectoryMath.ParallaxStep.ZERO, inside);
+
+        LookTrajectoryMath.ParallaxStep gentle =
+                LookTrajectoryMath.computeParallaxTrackingStep(1.6, 0.0, 0.85, 4.0, 0.32, 2.8);
+        LookTrajectoryMath.ParallaxStep larger =
+                LookTrajectoryMath.computeParallaxTrackingStep(3.6, 0.0, 0.85, 4.0, 0.32, 2.8);
+        assertTrue(gentle.stepYawDeg() > 0.0 && gentle.stepYawDeg() < 0.45,
+                "Small excess past deadzone should produce gentle micro-tracking, got " + gentle.stepYawDeg());
+        assertTrue(larger.stepYawDeg() > gentle.stepYawDeg() * 2.5 && larger.stepYawDeg() <= 2.8);
+        assertEquals(0.0, larger.stepPitchDeg(), 1e-9);
+
+        LookTrajectoryMath.ParallaxStep capped =
+                LookTrajectoryMath.computeParallaxTrackingStep(30.0, 40.0, 0.85, 4.0, 0.50, 2.4);
+        assertEquals(2.4, Math.hypot(capped.stepYawDeg(), capped.stepPitchDeg()), 1e-6);
+    }
+
+    @Test
+    void twoPhaseOvershootAxisIsC1ContinuousAcrossSplitAndDesyncedAxes() {
+        double split = 0.72;
+        double peak = 26.4;
+        double goal = 24.0;
+        double dur = 8.0;
+
+        LookTrajectoryMath.OvershootAxisSample start =
+                LookTrajectoryMath.evaluateTwoPhaseOvershootAxis(0.0, split, 0.88, peak, goal, 1.2, dur);
+        assertEquals(0.0, start.position(), 1e-9);
+        assertFalse(start.inCorrectivePhase());
+
+        LookTrajectoryMath.OvershootAxisSample justBefore =
+                LookTrajectoryMath.evaluateTwoPhaseOvershootAxis(split - 1e-5, split, 0.88, peak, goal, 1.2, dur);
+        LookTrajectoryMath.OvershootAxisSample atSplit =
+                LookTrajectoryMath.evaluateTwoPhaseOvershootAxis(split, split, 0.88, peak, goal, 1.2, dur);
+        LookTrajectoryMath.OvershootAxisSample justAfter =
+                LookTrajectoryMath.evaluateTwoPhaseOvershootAxis(split + 1e-5, split, 0.88, peak, goal, 1.2, dur);
+        assertEquals(peak, atSplit.position(), 1e-9);
+        assertEquals(0.0, atSplit.velocity(), 1e-9);
+        assertTrue(Math.abs(justAfter.position() - justBefore.position()) < 1e-3,
+                "Position must remain C0-continuous across primary->corrective split");
+        assertTrue(Math.abs(justBefore.velocity()) < 1e-2 && Math.abs(justAfter.velocity()) < 1e-2,
+                "Velocity must smoothly reach zero at peak turnaround without a discontinuity");
+        assertFalse(justBefore.inCorrectivePhase());
+        assertTrue(justAfter.inCorrectivePhase());
+
+        LookTrajectoryMath.OvershootAxisSample end =
+                LookTrajectoryMath.evaluateTwoPhaseOvershootAxis(1.0, split, 0.88, peak, goal, 1.2, dur);
+        assertEquals(goal, end.position(), 1e-9);
+        assertEquals(0.0, end.velocity(), 1e-9);
+        assertTrue(end.inCorrectivePhase());
+
+        // Oblique desynced sweep: lagging yaw axis must never teleport when faster pitch crosses split
+        LookTrajectoryMath.ObliqueAxisDesync desync =
+                LookTrajectoryMath.computeObliqueAxisDesync(24.0, 20.0, 0.90, 0.90, -0.50);
+        double prevYaw = 0.0;
+        double maxYawStep = 0.0;
+        for (int t = 1; t <= 12; t++) {
+            double tauY = LookTrajectoryMath.computeAxisProgress(t, dur, desync.yawLagTicks(), desync.yawDurScale());
+            LookTrajectoryMath.OvershootAxisSample yS = LookTrajectoryMath.evaluateTwoPhaseOvershootAxis(
+                    tauY, split, 0.90, peak, goal, 0.0, dur * desync.yawDurScale());
+            double step = Math.abs(yS.position() - prevYaw);
+            if (step > maxYawStep) maxYawStep = step;
+            prevYaw = yS.position();
+        }
+        assertEquals(goal, prevYaw, 1e-6);
+        assertTrue(maxYawStep < 8.5, "Lagging oblique axis should never spike/teleport across split, maxStep=" + maxYawStep);
+    }
+
+    @Test
+    void projectLeadCountsWithinCapSlidesSmoothlyInsteadOfDroppingTicks() {
+        double gcd = LookTrajectoryMath.mouseGcd(0.5); // ~0.15 deg/count
+        double cap = gcd * 10.0;
+
+        // Well inside cap: returns raw counts unchanged
+        LookTrajectoryMath.LeadCountStep inside =
+                LookTrajectoryMath.projectLeadCountsWithinCap(0.0, 0.0, 4L, 2L, gcd, cap);
+        assertEquals(4L, inside.dx());
+        assertEquals(2L, inside.dy());
+
+        // Step crosses cap by 2 counts: scales back instead of dropping to zero
+        LookTrajectoryMath.LeadCountStep scaled =
+                LookTrajectoryMath.projectLeadCountsWithinCap(gcd * 8.0, 0.0, 4L, 1L, gcd, cap);
+        assertTrue(scaled.dx() > 0L || scaled.dy() > 0L, "Should scale down smoothly rather than dropping tick");
+        assertTrue(scaled.dx() * 4L + scaled.dy() * 1L > 0L, "Projected step must advance in desired direction");
+        assertTrue(Math.hypot(gcd * 8.0 + scaled.dx() * gcd, scaled.dy() * gcd) <= cap + 1e-9);
+
+        // Already pinned at +X cap with diagonal (+X, +Y) request: slides tangentially or stops safely inside cap
+        LookTrajectoryMath.LeadCountStep zeroed =
+                LookTrajectoryMath.projectLeadCountsWithinCap(gcd * 10.0, 0.0, 3L, 0L, gcd, cap);
+        assertEquals(LookTrajectoryMath.LeadCountStep.ZERO, zeroed);
+    }
 }
+
+
 

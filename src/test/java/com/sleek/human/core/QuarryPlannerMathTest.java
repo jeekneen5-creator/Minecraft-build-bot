@@ -190,5 +190,28 @@ class QuarryPlannerMathTest {
         assertEquals(3, backedOff.sy());
         assertEquals(2, backedOff.sz());
     }
-}
 
+    @Test
+    void sessionSaltedBenchMacroSchedulerBreaksSymmetricTiesWithoutViolatingTopDownBenches() {
+        QuarryPlannerMath.QuarryBounds b = QuarryPlannerMath.QuarryBounds.of(0, 0, 0, 47, 63, 47);
+        // Symmetric pair (0,3,1) and (2,3,1) equidistant from player at (24,62,24), plus a deeper section (1,1,1)
+        List<QuarryPlannerMath.SectionSummary> pending = List.of(
+                new QuarryPlannerMath.SectionSummary(1, 1, 1, 600, 31, false),
+                new QuarryPlannerMath.SectionSummary(0, 3, 1, 300, 62, false),
+                new QuarryPlannerMath.SectionSummary(2, 3, 1, 300, 62, false)
+        );
+
+        boolean pickedZero = false;
+        boolean pickedTwo = false;
+        for (long salt = 1L; salt <= 64L; salt++) {
+            QuarryPlannerMath.SectionSummary chosen = QuarryPlannerMath.selectBenchStripMacroSection(
+                    b, 24, 62, 24, 24.5, 24.5, false, false, 3, pending, salt);
+            assertNotNull(chosen);
+            assertEquals(3, chosen.sy(), "Salted organic jitter must never override top-down bench tier priority");
+            if (chosen.sx() == 0) pickedZero = true;
+            if (chosen.sx() == 2) pickedTwo = true;
+        }
+        assertTrue(pickedZero && pickedTwo,
+                "Different session salts should organically vary symmetric macro section ties");
+    }
+}

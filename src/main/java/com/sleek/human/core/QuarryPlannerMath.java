@@ -321,6 +321,24 @@ public final class QuarryPlannerMath {
             boolean use3x3,
             int benchHeight,
             List<SectionSummary> pendingSections) {
+        return selectBenchStripMacroSection(
+                b, playerX, playerY, playerZ, anchorX, anchorZ,
+                stripAlongX, use3x3, benchHeight, pendingSections, 0L);
+    }
+
+    /**
+     * Session-salted macro section selector adding subtle organic tie-breaking jitter ({@code +/-1.8})
+     * when {@code sessionSalt != 0L} without ever overriding top-down bench tier penalties.
+     */
+    public static SectionSummary selectBenchStripMacroSection(
+            QuarryBounds b,
+            int playerX, int playerY, int playerZ,
+            double anchorX, double anchorZ,
+            boolean stripAlongX,
+            boolean use3x3,
+            int benchHeight,
+            List<SectionSummary> pendingSections,
+            long sessionSalt) {
         if (b == null || pendingSections == null || pendingSections.isEmpty()) {
             return null;
         }
@@ -369,8 +387,11 @@ public final class QuarryPlannerMath {
             double stripScore = DigPlannerMath.computeBenchStripScoreOffset(
                     cx, cz, b.minX(), b.maxX(), b.minZ(), b.maxZ(),
                     anchorX, anchorZ, stripAlongX, use3x3, -1.0) * 1.25;
+            double organicJitter = (sessionSalt != 0L)
+                    ? DigPlannerMath.computeDeterministicBlockJitter(s.sx(), s.sy(), s.sz(), sessionSalt, 1.8)
+                    : 0.0;
 
-            double total = tierPenalty + unloadedPenalty + dist * 0.55 + stripScore;
+            double total = tierPenalty + unloadedPenalty + dist * 0.55 + stripScore + organicJitter;
             if (best == null || total < bestScore) {
                 bestScore = total;
                 best = s;
@@ -392,6 +413,21 @@ public final class QuarryPlannerMath {
             int benchHeight,
             List<SectionSummary> pendingSections,
             Set<SectionCoord> backedOffSections) {
+        return selectBenchStripMacroSectionExcluding(
+                b, playerX, playerY, playerZ, anchorX, anchorZ,
+                stripAlongX, use3x3, benchHeight, pendingSections, backedOffSections, 0L);
+    }
+
+    public static SectionSummary selectBenchStripMacroSectionExcluding(
+            QuarryBounds b,
+            int playerX, int playerY, int playerZ,
+            double anchorX, double anchorZ,
+            boolean stripAlongX,
+            boolean use3x3,
+            int benchHeight,
+            List<SectionSummary> pendingSections,
+            Set<SectionCoord> backedOffSections,
+            long sessionSalt) {
         if (b == null || pendingSections == null || pendingSections.isEmpty()) {
             return null;
         }
@@ -405,14 +441,16 @@ public final class QuarryPlannerMath {
             }
             if (!filtered.isEmpty()) {
                 SectionSummary picked = selectBenchStripMacroSection(
-                        b, playerX, playerY, playerZ, anchorX, anchorZ, stripAlongX, use3x3, benchHeight, filtered);
+                        b, playerX, playerY, playerZ, anchorX, anchorZ,
+                        stripAlongX, use3x3, benchHeight, filtered, sessionSalt);
                 if (picked != null) {
                     return picked;
                 }
             }
         }
         return selectBenchStripMacroSection(
-                b, playerX, playerY, playerZ, anchorX, anchorZ, stripAlongX, use3x3, benchHeight, pendingSections);
+                b, playerX, playerY, playerZ, anchorX, anchorZ,
+                stripAlongX, use3x3, benchHeight, pendingSections, sessionSalt);
     }
 
     /**

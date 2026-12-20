@@ -317,4 +317,245 @@ public final class LookTrajectoryMath {
         double dy = Math.abs(wrapDegreesDouble(targetYaw - curYaw));
         return dy < yawTolDeg;
     }
+
+    /**
+     * Anisotropic inter-axis timing parameters for oblique human mouse sweeps.
+     * Real human wrist/forearm (yaw) and finger-flexion (pitch) musculature exhibit small
+     * onset-phase lags (~6-25ms) and independent duration/skew profiles during diagonal flicks,
+     * producing naturally curved trajectories whose yaw/pitch ratio evolves across the sweep.
+     */
+    public record ObliqueAxisDesync(double yawLagTicks, double pitchLagTicks,
+                                    double yawDurScale, double pitchDurScale,
+                                    double pitchSkewOffset) {
+        public static final ObliqueAxisDesync NONE = new ObliqueAxisDesync(0.0, 0.0, 1.0, 1.0, 0.0);
+    }
+
+    /**
+     * Computes bounded inter-axis desynchronization scaled smoothly to how oblique a sweep is.
+     * Purely horizontal or purely vertical sweeps return {@link ObliqueAxisDesync#NONE}.
+     *
+     * @param absYawDeg         absolute yaw delta in degrees
+     * @param absPitchDeg       absolute pitch delta in degrees
+     * @param lagUnitSigned     sampled value in [-1, 1] (sign chooses which axis starts slightly later)
+     * @param durSkewUnitSigned sampled value in [-1, 1] (asymmetric duration ratio between yaw and pitch)
+     * @param skewUnitSigned    sampled value in [-1, 1] (independent pitch velocity skew offset)
+     */
+    public static ObliqueAxisDesync computeObliqueAxisDesync(double absYawDeg, double absPitchDeg,
+                                                             double lagUnitSigned, double durSkewUnitSigned,
+                                                             double skewUnitSigned) {
+        double ay = Math.max(0.0, Double.isFinite(absYawDeg) ? absYawDeg : 0.0);
+        double ap = Math.max(0.0, Double.isFinite(absPitchDeg) ? absPitchDeg : 0.0);
+        double minor = Math.min(ay, ap);
+        double major = Math.max(ay, ap);
+        if (minor < 1.25 || major < 3.0) {
+            return ObliqueAxisDesync.NONE;
+        }
+        double ratio = minor / major; // (0, 1]
+        // Smoothstep ramp so near-cardinal sweeps have minimal desync while diagonal sweeps show natural curvature
+        double t = Math.max(0.0, Math.min(1.0, (ratio - 0.12) / 0.55));
+        double obliqueWeight = t * t * (3.0 - 2.0 * t);
+        if (obliqueWeight <= 1.0e-4) {
+            return ObliqueAxisDesync.NONE;
+        }
+
+        double lagU = Math.max(-1.0, Math.min(1.0, Double.isFinite(lagUnitSigned) ? lagUnitSigned : 0.0));
+        double durU = Math.max(-1.0, Math.min(1.0, Double.isFinite(durSkewUnitSigned) ? durSkewUnitSigned : 0.0));
+        double skewU = Math.max(-1.0, Math.min(1.0, Double.isFinite(skewUnitSigned) ? skewUnitSigned : 0.0));
+
+        double maxLag = 0.44 * obliqueWeight;
+        double yawLag = lagU > 0.0 ? lagU * maxLag : 0.0;
+        double pitchLag = lagU < 0.0 ? (-lagU) * maxLag : 0.0;
+
+        double durDelta = 0.11 * obliqueWeight * durU;
+        double yawDurScale = Math.max(0.86, Math.min(1.14, 1.0 + durDelta));
+        double pitchDurScale = Math.max(0.86, Math.min(1.14, 1.0 - durDelta));
+        double pitchSkewOffset = 0.075 * obliqueWeight * skewU;
+        return new ObliqueAxisDesync(yawLag, pitchLag, yawDurScale, pitchDurScale, pitchSkewOffset);
+    }
+
+    /**
+     * Evaluates normalized progress {@code tau in [0, 1]} for one axis given its onset lag and duration scale.
+     */
+    public static double computeAxisProgress(double elapsedTicks, double totalDurationTicks,
+                                             double lagTicks, double durScale) {
+        double dur = Math.max(1.0, totalDurationTicks * Math.max(0.75, Math.min(1.25, durScale)));
+        double raw = (elapsedTicks - Math.max(0.0, lagTicks)) / dur;
+        return Math.max(0.0, Math.min(1.0, raw));
+    }
+
+    /**
+     * Returns true once both yaw and pitch have completed their respective desynchronized durations.
+     */
+    public static boolean isObliqueSweepComplete(double elapsedTicks, double totalDurationTicks,
+                                                 ObliqueAxisDesync desync) {
+        ObliqueAxisDesync d = desync != null ? desync : ObliqueAxisDesync.NONE;
+        double yawTau = computeAxisProgress(elapsedTicks, totalDurationTicks, d.yawLagTicks(), d.yawDurScale());
+        double pitchTau = computeAxisProgress(elapsedTicks, totalDurationTicks, d.pitchLagTicks(), d.pitchDurScale());
+        return yawTau >= 1.0 && pitchTau >= 1.0;
+    }
+
+    /**
+     * Maps a Beta-distributed sample in {@code [0, 1]} to a natural single-count frame release phase
+     * inside {@code [0.12, 0.86]}, avoiding flat uniform release timing across the 50ms tick window.
+     */
+    public static double sampleSingleCountReleasePhase(double betaUnit) {
+        double u = Double.isFinite(betaUnit) ? Math.max(0.0, Math.min(1.0, betaUnit)) : 0.5;
+        return 0.12 + u * 0.74;
+    }
+
+    /**
+     * Computes a bounded intra-tick velocity slant weight in {@code [0.76, 1.28]} for sub-tick
+     * render-frame mouse gliding: on accelerating ticks ({@code accelSlopeNorm > 0}) counts cluster
+     * slightly denser toward the second half of the 50ms tick, while on decelerating ticks
+     * ({@code accelSlopeNorm < 0}) counts taper gently toward the end of the tick, producing
+     * C1-smooth high-refresh-rate cursor velocity across tick boundaries.
+     *
+     * @param tickProgress   normalized elapsed fraction within the current 50ms tick in {@code [0, 1]}
+     * @param accelSlopeNorm normalized tick-to-tick speed trend in {@code [-1, +1]}
+     */
+    public static double computeSubTickCurvatureWeight(double tickProgress, double accelSlopeNorm) {
+        double p = Double.isFinite(tickProgress) ? Math.max(0.0, Math.min(1.0, tickProgress)) : 0.5;
+        double slope = Double.isFinite(accelSlopeNorm) ? Math.max(-1.0, Math.min(1.0, accelSlopeNorm)) : 0.0;
+        // Centered linear ramp: integral over p in [0, 1] equals 1.0, preserving average rate cleanly
+        double centered = (p - 0.5) * 2.0; // [-1, +1]
+        double raw = 1.0 + slope * 0.24 * centered;
+        return Math.max(0.76, Math.min(1.28, raw));
+    }
+
+    /**
+     * Result of one smooth vestibulo-ocular / hand-eye parallax counter-tracking step (degrees).
+     */
+    public record ParallaxStep(double stepYawDeg, double stepPitchDeg) {
+        public static final ParallaxStep ZERO = new ParallaxStep(0.0, 0.0);
+    }
+
+    /**
+     * Computes a continuous, softly lagged human hand-eye parallax counter-tracking step while
+     * walking or strafing during an active mining hold. Replaces deadband-then-snap sawtooth
+     * corrections with a gentle deadzone + progressive proportional-softstep response that stays
+     * smooth across ticks and never pixel-locks the moving 3D point.
+     *
+     * @param errYawDeg       wrapped yaw error (target - current) in degrees
+     * @param errPitchDeg     pitch error (target - current) in degrees
+     * @param deadzoneDeg     inner angular deadzone where hand stays relaxed (~0.6-1.2 deg)
+     * @param faceSpanDeg     projected angular half-width of the mined block face
+     * @param trackingGain    base tracking responsiveness in [0.15, 0.55] (lower when fatigued)
+     * @param maxStepDeg      per-tick ceiling in degrees
+     */
+    public static ParallaxStep computeParallaxTrackingStep(double errYawDeg, double errPitchDeg,
+                                                           double deadzoneDeg, double faceSpanDeg,
+                                                           double trackingGain, double maxStepDeg) {
+        double dy = Double.isFinite(errYawDeg) ? errYawDeg : 0.0;
+        double dp = Double.isFinite(errPitchDeg) ? errPitchDeg : 0.0;
+        double errMag = Math.hypot(dy, dp);
+        double dz = Math.max(0.35, Double.isFinite(deadzoneDeg) ? deadzoneDeg : 0.85);
+        if (errMag <= dz) {
+            return ParallaxStep.ZERO;
+        }
+        double span = Math.max(1.2, Double.isFinite(faceSpanDeg) ? faceSpanDeg : 3.0);
+        double gain = Math.max(0.14, Math.min(0.55, Double.isFinite(trackingGain) ? trackingGain : 0.30));
+        double cap = Math.max(0.4, Double.isFinite(maxStepDeg) ? maxStepDeg : 3.2);
+
+        // Excess error past inner deadzone ramps smoothly so small parallax drifts gently without snapping
+        double excess = errMag - dz;
+        double urgency = Math.max(0.0, Math.min(1.0, excess / Math.max(1.2, span * 0.95)));
+        double smoothUrgency = urgency * urgency * (3.0 - 2.0 * urgency);
+        double effGain = gain * (0.45 + 0.85 * smoothUrgency);
+        double stepMag = Math.min(cap, excess * effGain);
+        if (stepMag <= 1.0e-5) {
+            return ParallaxStep.ZERO;
+        }
+        double scale = stepMag / errMag;
+        return new ParallaxStep(dy * scale, dp * scale);
+    }
+
+    /**
+     * Per-axis position/velocity sample for a two-phase minimum-jerk overshoot sweep.
+     */
+    public record OvershootAxisSample(double position, double velocity, boolean inCorrectivePhase) {}
+
+    /**
+     * Evaluates a single axis of a two-phase minimum-jerk overshoot trajectory ({@code 0 -> peak -> goal})
+     * using that axis's own normalized progress {@code axisTau in [0, 1]} so oblique yaw/pitch
+     * desynchronization ({@link ObliqueAxisDesync}) remains strictly C1-continuous across {@code split}
+     * without teleporting the lagging axis when the leading axis crosses {@code split}.
+     */
+    public static OvershootAxisSample evaluateTwoPhaseOvershootAxis(double axisTau,
+                                                                    double split,
+                                                                    double primarySkew,
+                                                                    double peakVal,
+                                                                    double goalVal,
+                                                                    double initVel,
+                                                                    double axisDur) {
+        double tau = Double.isFinite(axisTau) ? Math.max(0.0, Math.min(1.0, axisTau)) : 1.0;
+        double s = Double.isFinite(split) ? Math.max(0.45, Math.min(0.88, split)) : 0.72;
+        double dur = Math.max(1.0, Double.isFinite(axisDur) ? axisDur : 4.0);
+        if (tau <= s) {
+            double t1 = Math.min(1.0, tau / s);
+            double d1 = Math.max(0.5, dur * s);
+            double pos = hermiteQuinticPosition(t1, primarySkew, 0.0, peakVal, initVel, d1);
+            double vel = hermiteQuinticVelocity(t1, primarySkew, 0.0, peakVal, initVel, d1);
+            return new OvershootAxisSample(pos, vel, false);
+        }
+        double rem = Math.max(0.08, 1.0 - s);
+        double t2 = Math.max(0.0, Math.min(1.0, (tau - s) / rem));
+        double d2 = Math.max(0.5, dur * rem);
+        double pos = hermiteQuinticPosition(t2, 1.0, peakVal, goalVal, 0.0, d2);
+        double vel = hermiteQuinticVelocity(t2, 1.0, peakVal, goalVal, 0.0, d2);
+        return new OvershootAxisSample(pos, vel, true);
+    }
+
+    /**
+     * Quantized integer hardware mouse counts for an anticipatory pre-break lead step.
+     */
+    public record LeadCountStep(long dx, long dy) {
+        public static final LeadCountStep ZERO = new LeadCountStep(0L, 0L);
+    }
+
+    /**
+     * Projects a quantized pre-break lead step {@code (rawDx, rawDy)} smoothly inside the circular
+     * face-lead radius {@code maxCapDeg} instead of silently discarding the entire tick whenever
+     * an unclipped step crosses the boundary by a single mouse count. Guarantees every returned
+     * non-zero step advances strictly forward along {@code (rawDx, rawDy)} and remains inside {@code maxCapDeg}.
+     */
+    public static LeadCountStep projectLeadCountsWithinCap(double curOffYawDeg, double curOffPitchDeg,
+                                                           long rawDx, long rawDy,
+                                                           double gcdDeg, double maxCapDeg) {
+        if ((rawDx == 0L && rawDy == 0L) || !Double.isFinite(gcdDeg) || gcdDeg <= 1.0e-6
+                || !Double.isFinite(maxCapDeg) || maxCapDeg <= 0.0) {
+            return LeadCountStep.ZERO;
+        }
+        double cy = Double.isFinite(curOffYawDeg) ? curOffYawDeg : 0.0;
+        double cp = Double.isFinite(curOffPitchDeg) ? curOffPitchDeg : 0.0;
+        if (Math.hypot(cy + rawDx * gcdDeg, cp + rawDy * gcdDeg) <= maxCapDeg) {
+            return new LeadCountStep(rawDx, rawDy);
+        }
+        double[] scales = {0.80, 0.62, 0.45, 0.28};
+        for (double s : scales) {
+            long sx = Math.round(rawDx * s);
+            long sy = Math.round(rawDy * s);
+            if ((sx == 0L && sy == 0L) || (sx * rawDx + sy * rawDy <= 0L)) continue;
+            if (Math.hypot(cy + sx * gcdDeg, cp + sy * gcdDeg) <= maxCapDeg) {
+                return new LeadCountStep(sx, sy);
+            }
+        }
+        // Try single-count tangential slide along the dominant axis inside the face cap
+        long signX = Long.signum(rawDx);
+        long signY = Long.signum(rawDy);
+        boolean preferX = Math.abs(rawDx) >= Math.abs(rawDy);
+        long[][] singles = preferX
+                ? new long[][]{{signX, signY}, {signX, 0L}, {0L, signY}}
+                : new long[][]{{signX, signY}, {0L, signY}, {signX, 0L}};
+        for (long[] cand : singles) {
+            long cx = cand[0];
+            long cyCount = cand[1];
+            if ((cx == 0L && cyCount == 0L) || (cx * rawDx + cyCount * rawDy <= 0L)) continue;
+            if (Math.hypot(cy + cx * gcdDeg, cp + cyCount * gcdDeg) <= maxCapDeg) {
+                return new LeadCountStep(cx, cyCount);
+            }
+        }
+        return LeadCountStep.ZERO;
+    }
 }
+
+

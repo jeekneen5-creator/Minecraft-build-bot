@@ -49,10 +49,28 @@ public final class HumanLookController {
     private static boolean digPursuitOvershoot = false;
     private static double digPursuitDuration = 5.0;
     private static double digPursuitSkew = 0.92;
+    private static double digPursuitPitchSkew = 0.92;
+    private static LookTrajectoryMath.ObliqueAxisDesync digPursuitAxisDesync = LookTrajectoryMath.ObliqueAxisDesync.NONE;
     private static double digPursuitInitVelYaw = 0.0;
     private static double digPursuitInitVelPitch = 0.0;
     private static double digPursuitOvershootFrac = 0.0;
     private static double digPursuitPrimarySplit = 0.72;
+    private static double digPursuitOvershootCurlYaw = 0.0;
+    private static double digPursuitOvershootCurlPitch = 0.0;
+    private static int digPursuitOvershootDwellPending = 0;
+    private static int digPursuitDwellUsed = 0;
+    private static double digPursuitTargetRadius = 0.44;
+    private static double digPursuitReadyTau = 0.80;
+    private static double digPursuitReadyVel = 1.15;
+    private static double releaseInertiaVelYaw = 0.0;
+    private static double releaseInertiaVelPitch = 0.0;
+    private static boolean miningHoldStillState = true;
+    private static boolean miningLeadPaused = false;
+    private static double miningLeadActiveCapDeg = 0.0;
+    private static double miningRelaxPitchAccumDeg = 0.0;
+    private static double miningRelaxPhaseRad = RNG.nextDouble() * Math.PI * 2.0;
+    private static double cumulativeSameDirYawDeg = 0.0;
+    private static int lastYawSweepSign = 0;
 
     private static float ouYaw = 0f;
     private static float ouPitch = 0f;
@@ -64,6 +82,8 @@ public final class HumanLookController {
     private static long lastFlushedCountsMag = 0L;
     private static float lastTickDeltaYaw = 0f;
     private static float lastTickDeltaPitch = 0f;
+    private static double prevTickSpeedDeg = 0.0;
+    private static double tickAccelSlopeNorm = 0.0;
     private static float subTickRateNoise = 0f;
 
     private static int totalTicks = 0;
@@ -90,6 +110,7 @@ public final class HumanLookController {
     private static boolean idleLookActive = false;
     private static int idleLookTicks = 0;
     private static boolean deferredClickRecoilPending = false;
+    private static boolean deferredReleaseLiftPending = false;
 
     private HumanLookController() {}
 
@@ -166,7 +187,8 @@ public final class HumanLookController {
         float rawPitchDiff = angles[1] - startPitch;
         float rawDist = (float) Math.hypot(rawYawDiff, rawPitchDiff);
 
-        double scatterCap = HumanRhythmEngine.softBound(angularWidthDeg * 0.044, 0.14, 0.42);
+        double fovScatterMult = digSweep ? DigPlannerMath.computeOutOfFovEndpointScatterScale(rawDist) : 1.0;
+        double scatterCap = HumanRhythmEngine.softBound(angularWidthDeg * 0.044 * fovScatterMult, 0.14, 0.62);
         double endScale = Math.tanh(rawDist / 10.0);
         endBiasYaw = (float) HumanRhythmEngine.softBound(
                 HumanRhythmEngine.getAimEndBiasYawDeg() + RNG.nextGaussian() * scatterCap * 0.45 * endScale,
@@ -191,20 +213,71 @@ public final class HumanLookController {
 
         if (digSweep) {
             // OpenAI VPT human mining pursuit dynamics: minimum-jerk Hermite quintic bell curve
-            // (~90% monotonic zero-tail glide peaking at ticks +3..+4, ~10% subtle 2-component overshoot >8 deg)
+            // (~90% monotonic zero-tail glide peaking at ticks +3..+4, ~10% subtle 2-component overshoot >8 deg),
+            // coupled to per-session handedness, pink-noise pace, fatigue, and aimSmoothness.
+            float smoothness = SleekConfig.get().aimSmoothness;
+            float handedMult = HumanRhythmEngine.getHandednessMultiplier(yawDiff);
+            float rhythmPace = HumanRhythmEngine.getPaceMultiplier();
+            float fatigue = HumanRhythmEngine.getFatigueLevel();
+            double vertRatio = angularDist > 1.0e-4f
+                    ? Math.max(0.0, Math.min(1.0, Math.abs(pitchDiff) / angularDist))
+                    : 0.0;
             DigPlannerMath.PursuitSweepParams pursuit = DigPlannerMath.computeVptPursuitParams(
-                    angularDist, sweepCarry, digPace, buildSpeed, RNG.nextDouble(), RNG.nextGaussian());
+                    yawDiff, pitchDiff, sweepCarry, digPace, buildSpeed, RNG.nextDouble(), RNG.nextGaussian(),
+                    handedMult, rhythmPace, smoothness, fatigue);
             digPursuitMode = true;
             digPursuitOvershoot = pursuit.hasOvershoot();
+            digPursuitTargetRadius = clampedRadius;
+            if (Math.abs(yawDiff) >= 6.0f) {
+                int yawSign = yawDiff > 0.0f ? 1 : -1;
+                if (yawSign == lastYawSweepSign) {
+                    cumulativeSameDirYawDeg += Math.abs(yawDiff);
+                } else {
+                    cumulativeSameDirYawDeg = Math.abs(yawDiff);
+                    lastYawSweepSign = yawSign;
+                }
+            }
+            digPursuitReadyTau = HumanRhythmEngine.softBound(0.80 + RNG.nextGaussian() * 0.045, 0.70, 0.90);
+            digPursuitReadyVel = HumanRhythmEngine.softBound(1.15 + RNG.nextGaussian() * 0.16, 0.85, 1.55);
+            releaseInertiaVelYaw = 0.0;
+            releaseInertiaVelPitch = 0.0;
+            // After wide fast sweeps, humans take 1-2 micro-settling ticks before locking completely still
+            double postSweepStillProb = Math.max(0.32, 0.82 - Math.min(0.45, angularDist * 0.011));
+            miningHoldStillState = RNG.nextDouble() < postSweepStillProb;
             plannedTicksCont = pursuit.plannedTicks();
             plannedTicks = Math.max(2, (int) Math.round(plannedTicksCont));
             digPursuitDuration = Math.max(sweepCarry ? 2.0 : 2.6, plannedTicksCont);
-            // Slight per-sweep asymmetry matching VPT velocity bell peaking at ~36-48% of duration
-            digPursuitSkew = HumanRhythmEngine.softBound(0.90 + RNG.nextGaussian() * 0.08, 0.76, 1.14);
+            // Amplitude- and axis-coupled asymmetry + anisotropic inter-axis phase/duration desync
+            digPursuitSkew = DigPlannerMath.computeDigPursuitSkew(angularDist, vertRatio, RNG.nextGaussian());
+            digPursuitAxisDesync = LookTrajectoryMath.computeObliqueAxisDesync(
+                    Math.abs(yawDiff), Math.abs(pitchDiff),
+                    RNG.nextDouble() * 2.0 - 1.0,
+                    RNG.nextDouble() * 2.0 - 1.0,
+                    RNG.nextDouble() * 2.0 - 1.0);
+            digPursuitPitchSkew = HumanRhythmEngine.softBound(
+                    digPursuitSkew + digPursuitAxisDesync.pitchSkewOffset(), 0.72, 1.12);
+            miningLeadPaused = false;
+            miningLeadActiveCapDeg = 0.0;
+            miningRelaxPitchAccumDeg = 0.0;
             digPursuitOvershootFrac = digPursuitOvershoot
-                    ? HumanRhythmEngine.softBound(0.045 + RNG.nextDouble() * 0.065, 0.035, 0.12)
+                    ? HumanRhythmEngine.softBound(0.045 + RNG.nextDouble() * 0.065 + fatigue * 0.015, 0.035, 0.13)
                     : 0.0;
             digPursuitPrimarySplit = HumanRhythmEngine.softBound(0.68 + RNG.nextDouble() * 0.08, 0.64, 0.78);
+            if (digPursuitOvershoot && angularDist > 1.0f) {
+                // Subtle cross-axis wrist curl at overshoot peak so reversals aren't strictly colinear
+                double perpY = -pitchDiff / angularDist;
+                double perpP = yawDiff / angularDist;
+                double curlAmp = (HumanRhythmEngine.getWristBowRatio() * 0.55 + RNG.nextGaussian() * 0.45)
+                        * HumanRhythmEngine.softBound(angularDist * 0.025, 0.20, 1.35);
+                digPursuitOvershootCurlYaw = perpY * curlAmp;
+                digPursuitOvershootCurlPitch = perpP * curlAmp * 0.80;
+                digPursuitOvershootDwellPending = (angularDist >= 18.0f && RNG.nextFloat() < (0.38f + fatigue * 0.20f)) ? 1 : 0;
+            } else {
+                digPursuitOvershootCurlYaw = 0.0;
+                digPursuitOvershootCurlPitch = 0.0;
+                digPursuitOvershootDwellPending = 0;
+            }
+            digPursuitDwellUsed = 0;
             springZeta = pursuit.zeta();
             springOmega = HumanRhythmEngine.softBound(
                     pursuit.omega() * (0.94 + 0.12 * HumanRhythmEngine.getHeadSpringOmegaScale()), 0.24, 1.42);
@@ -214,6 +287,11 @@ public final class HumanLookController {
         } else {
             digPursuitMode = false;
             digPursuitOvershoot = false;
+            digPursuitAxisDesync = LookTrajectoryMath.ObliqueAxisDesync.NONE;
+            digPursuitPitchSkew = 0.92;
+            miningLeadPaused = false;
+            miningLeadActiveCapDeg = 0.0;
+            miningRelaxPitchAccumDeg = 0.0;
 
             // True Fitts' Law Index of Difficulty -> target settling time -> spring natural frequency omega_n
             double indexOfDifficulty = Math.log1p(angularDist / angularWidthDeg) / Math.log(2.0);
@@ -352,9 +430,70 @@ public final class HumanLookController {
         digPursuitOvershoot = false;
         digPursuitDuration = 5.0;
         digPursuitSkew = 0.92;
+        digPursuitPitchSkew = 0.92;
+        digPursuitAxisDesync = LookTrajectoryMath.ObliqueAxisDesync.NONE;
         digPursuitInitVelYaw = 0.0;
         digPursuitInitVelPitch = 0.0;
         digPursuitOvershootFrac = 0.0;
+        digPursuitOvershootCurlYaw = 0.0;
+        digPursuitOvershootCurlPitch = 0.0;
+        digPursuitOvershootDwellPending = 0;
+        digPursuitDwellUsed = 0;
+        digPursuitTargetRadius = 0.44;
+        digPursuitReadyTau = 0.80;
+        digPursuitReadyVel = 1.15;
+        releaseInertiaVelYaw = 0.0;
+        releaseInertiaVelPitch = 0.0;
+        miningHoldStillState = true;
+        miningLeadPaused = false;
+        miningLeadActiveCapDeg = 0.0;
+        miningRelaxPitchAccumDeg = 0.0;
+    }
+
+    /**
+     * Clears active dig look tracking upon block-break LMB release while preserving a brief
+     * snapshot of any active anticipatory lead velocity so {@link #applyReleaseMicroLift} can
+     * emit natural 1-tick damped inertial follow-through instead of stopping dead on Tick 0.
+     */
+    public static void clearForDigRelease() {
+        double snapVy = Math.hypot(springVelYaw, springVelPitch) > 0.15 ? springVelYaw : lastTickDeltaYaw * 0.65;
+        double snapVp = Math.hypot(springVelYaw, springVelPitch) > 0.15 ? springVelPitch : lastTickDeltaPitch * 0.65;
+        clear();
+        releaseInertiaVelYaw = HumanRhythmEngine.softBound(snapVy, -3.5, 3.5);
+        releaseInertiaVelPitch = HumanRhythmEngine.softBound(snapVp, -2.8, 2.8);
+    }
+
+    /**
+     * Emits gentle damped inertial camera coasting (1–2 mouse counts decaying each tick) during a
+     * brief break-confirmation or post-break release lag whenever the hand had active pre-break
+     * lead velocity, eliminating synthetic 0.00°/tick dead stops between lead and next sweep.
+     */
+    public static void tickDigReactionCoast(LocalPlayer player) {
+        if (player == null || active || RotationFreeze.isPinned()) return;
+        double velMag = Math.hypot(releaseInertiaVelYaw, releaseInertiaVelPitch);
+        if (velMag <= 0.14) {
+            releaseInertiaVelYaw = 0.0;
+            releaseInertiaVelPitch = 0.0;
+            return;
+        }
+        releaseInertiaVelYaw *= 0.56;
+        releaseInertiaVelPitch *= 0.56;
+        if (pendingCountsX != 0L || pendingCountsY != 0L) return;
+        double gcd = Math.max(1.0e-4, getMouseGcd());
+        long dx = Math.clamp(Math.round((releaseInertiaVelYaw + RNG.nextGaussian() * 0.04) / gcd), -2L, 2L);
+        long dy = Math.clamp(Math.round((releaseInertiaVelPitch + RNG.nextGaussian() * 0.03) / gcd), -2L, 2L);
+        if (dx != 0L || dy != 0L) {
+            queueExactMouseCounts(player, dx, dy);
+        }
+    }
+
+    public static double getCumulativeSameDirYawDeg() {
+        return cumulativeSameDirYawDeg;
+    }
+
+    public static void resetCumulativeSameDirYaw() {
+        cumulativeSameDirYawDeg = 0.0;
+        lastYawSweepSign = 0;
     }
 
     /**
@@ -394,13 +533,15 @@ public final class HumanLookController {
         long now = System.nanoTime();
         if (pendingCountsX == 0L && pendingCountsY == 0L) {
             tickStartNanos = now;
-            singleCountReleasePhase = 0.14 + RNG.nextDouble() * 0.70;
+            singleCountReleasePhase = LookTrajectoryMath.sampleSingleCountReleasePhase(HumanRhythmEngine.nextBeta(2.2, 2.2));
         }
         pendingCountsX += countsX;
         pendingCountsY += countsY;
         tickTotalCountsX += countsX;
         tickTotalCountsY += countsY;
         tickTraveledCountsMag = LookTrajectoryMath.accumulateTickCountsMag(tickTraveledCountsMag, countsX, countsY);
+        double queuedSpeedDeg = tickTraveledCountsMag * degPerCount;
+        tickAccelSlopeNorm = Math.max(-1.0, Math.min(1.0, (queuedSpeedDeg - prevTickSpeedDeg) / Math.max(2.5, Math.max(queuedSpeedDeg, prevTickSpeedDeg))));
         lastFrameNanos = now;
     }
 
@@ -408,8 +549,14 @@ public final class HumanLookController {
         return LookTrajectoryMath.wrapDegreesDouble(deg);
     }
 
+    private static boolean isBlockedByActiveSaccade() {
+        if (!active || springSettled) return false;
+        if (!digPursuitMode) return true;
+        return elapsedTicks < Math.max(1, (int) (digPursuitDuration * 0.65));
+    }
+
     public static void applyClickMicroRecoil(LocalPlayer player) {
-        if (player == null || active) return;
+        if (player == null || isBlockedByActiveSaccade()) return;
         if (RotationFreeze.isPinned()) {
             deferredClickRecoilPending = true;
             return;
@@ -419,21 +566,66 @@ public final class HumanLookController {
     }
 
     /**
-     * Executes click micro-recoil deferred from a tick where RotationFreeze pinned the camera.
+     * Gentle finger-lift micro-deflection when releasing LMB after finishing a block break
+     * (~24% of releases, 0-1 count slightly upward/lateral), distinct from click-press recoil.
+     */
+    public static void applyReleaseMicroLift(LocalPlayer player) {
+        if (player == null || (active && !springSettled)) return;
+        if (RotationFreeze.isPinned()) {
+            deferredReleaseLiftPending = true;
+            return;
+        }
+        boolean hasInertia = Math.hypot(releaseInertiaVelYaw, releaseInertiaVelPitch) > 0.25;
+        float prob = hasInertia
+                ? Math.min(0.85f, HumanRhythmEngine.getClickRecoilProb() * 0.62f + 0.42f)
+                : HumanRhythmEngine.getClickRecoilProb() * 0.62f;
+        if (RNG.nextFloat() >= prob) {
+            releaseInertiaVelYaw = 0.0;
+            releaseInertiaVelPitch = 0.0;
+            return;
+        }
+        applyReleaseMicroLiftNow(player);
+    }
+
+    /**
+     * Executes click micro-recoil or release-lift deferred from a tick where RotationFreeze pinned the camera.
      * Called once at the start of the next tick right after flushPendingFrameStep.
      */
     public static void applyDeferredClickRecoil(LocalPlayer player) {
-        if (!deferredClickRecoilPending) return;
+        boolean press = deferredClickRecoilPending;
+        boolean lift = deferredReleaseLiftPending;
         deferredClickRecoilPending = false;
-        if (player == null || active || RotationFreeze.isPinned()) return;
-        if (RNG.nextFloat() >= HumanRhythmEngine.getClickRecoilProb()) return;
-        applyClickMicroRecoilNow(player);
+        deferredReleaseLiftPending = false;
+        if (player == null || RotationFreeze.isPinned()) return;
+        if (press && !isBlockedByActiveSaccade() && RNG.nextFloat() < HumanRhythmEngine.getClickRecoilProb()) {
+            applyClickMicroRecoilNow(player);
+        } else if (lift && (!active || springSettled) && RNG.nextFloat() < HumanRhythmEngine.getClickRecoilProb() * 0.62f) {
+            applyReleaseMicroLiftNow(player);
+        }
+        releaseInertiaVelYaw = 0.0;
+        releaseInertiaVelPitch = 0.0;
     }
 
     private static void applyClickMicroRecoilNow(LocalPlayer player) {
         // Session-biased recoil in explicit mouse counts (X coupled to -SESSION_DOMINANT_DIR)
         long dx = HumanRhythmEngine.sampleTruncatedGaussianLong(HumanRhythmEngine.getRecoilBiasCountsX(), 0.92, -2L, 2L);
         long dy = HumanRhythmEngine.sampleTruncatedGaussianLong(HumanRhythmEngine.getRecoilBiasCountsY(), 0.82, -2L, 2L);
+        if (dx == 0L && dy == 0L) return;
+        queueExactMouseCounts(player, dx, dy);
+    }
+
+    private static void applyReleaseMicroLiftNow(LocalPlayer player) {
+        // Finger lift exerts lighter, slightly upward-biased (-Y pitch counts) micro-deflection,
+        // blended with brief damped inertial coasting if the hand was actively leading pre-break.
+        double gcd = Math.max(1.0e-4, getMouseGcd());
+        double coastX = HumanRhythmEngine.softBound((releaseInertiaVelYaw * 0.30) / gcd, -1.6, 1.6);
+        double coastY = HumanRhythmEngine.softBound((releaseInertiaVelPitch * 0.30) / gcd, -1.4, 1.4);
+        releaseInertiaVelYaw = 0.0;
+        releaseInertiaVelPitch = 0.0;
+        long dx = HumanRhythmEngine.sampleTruncatedGaussianLong(
+                HumanRhythmEngine.getRecoilBiasCountsX() * 0.35 + coastX, 0.58, -2L, 2L);
+        long dy = HumanRhythmEngine.sampleTruncatedGaussianLong(
+                -0.28 + HumanRhythmEngine.getRecoilBiasCountsY() * 0.20 + coastY, 0.55, -2L, 2L);
         if (dx == 0L && dy == 0L) return;
         queueExactMouseCounts(player, dx, dy);
     }
@@ -459,67 +651,148 @@ public final class HumanLookController {
      */
     public static void applyMiningHoldSteadinessAndLead(LocalPlayer player, Vec3 anchorPoint, Vec3 nextTargetPoint,
                                                         double breakProgressFrac, DigPlannerMath.BreakPace pace) {
-        if (player == null || anchorPoint == null || (active && !springSettled) || RotationFreeze.isPinned()) return;
-        if (pendingCountsX != 0L || pendingCountsY != 0L) return;
+        applyMiningHoldSteadinessAndLead(player, anchorPoint, nextTargetPoint, breakProgressFrac,
+                pace, false, digPursuitTargetRadius);
+    }
 
-        float[] anchorIdeal = computeAngles(player.getEyePosition(), anchorPoint);
+    public static void applyMiningHoldSteadinessAndLead(LocalPlayer player, Vec3 anchorPoint, Vec3 nextTargetPoint,
+                                                        double breakProgressFrac, DigPlannerMath.BreakPace pace,
+                                                        boolean sweepCarry, double targetRadiusBlocks) {
+        DigPlannerMath.BreakPace effPace = pace != null ? pace : DigPlannerMath.BreakPace.STANDARD;
+        double defaultStart = (effPace == DigPlannerMath.BreakPace.SLOW) ? 0.78 : DigPlannerMath.VPT_ANTICIPATORY_LEAD_START_FRAC;
+        applyMiningHoldSteadinessAndLead(player, anchorPoint, nextTargetPoint, breakProgressFrac,
+                effPace, sweepCarry, targetRadiusBlocks, defaultStart);
+    }
+
+    public static void applyMiningHoldSteadinessAndLead(LocalPlayer player, Vec3 anchorPoint, Vec3 nextTargetPoint,
+                                                        double breakProgressFrac, DigPlannerMath.BreakPace pace,
+                                                        boolean sweepCarry, double targetRadiusBlocks,
+                                                        double leadStartFrac) {
+        applyMiningHoldSteadinessAndLead(player, anchorPoint, nextTargetPoint, breakProgressFrac,
+                pace, sweepCarry, targetRadiusBlocks, leadStartFrac, 0);
+    }
+
+    public static void applyMiningHoldSteadinessAndLead(LocalPlayer player, Vec3 anchorPoint, Vec3 nextTargetPoint,
+                                                        double breakProgressFrac, DigPlannerMath.BreakPace pace,
+                                                        boolean sweepCarry, double targetRadiusBlocks,
+                                                        double leadStartFrac, int ticksOnBlock) {
+        if (player == null || anchorPoint == null || (active && !springSettled) || RotationFreeze.isPinned()) return;
+
+        Vec3 eye = player.getEyePosition();
+        float[] anchorIdeal = computeAngles(eye, anchorPoint);
         float biasYaw = active ? endBiasYaw : HumanRhythmEngine.getAimEndBiasYawDeg();
         float biasPitch = active ? endBiasPitch : HumanRhythmEngine.getAimEndBiasPitchDeg();
         float anchorYaw = anchorIdeal[0] + biasYaw;
         float anchorPitch = Mth.clamp(anchorIdeal[1] + biasPitch, -90.0f, 90.0f);
         float gcd = Math.max(1.0e-4f, getMouseGcd());
 
+        double eyeDist = Math.max(0.75, eye.distanceTo(anchorPoint));
+        double maxFaceLeadDeg = Math.max(gcd * 3.0,
+                DigPlannerMath.computeMaxFaceLeadDeg(eyeDist, targetRadiusBlocks));
+
         DigPlannerMath.BreakPace effPace = pace != null ? pace : DigPlannerMath.BreakPace.STANDARD;
-        double leadWeight = DigPlannerMath.computeAnticipatoryLeadWeight(breakProgressFrac, effPace);
-        if (leadWeight > 0.02 && nextTargetPoint != null) {
-            float[] nextIdeal = computeAngles(player.getEyePosition(), nextTargetPoint);
+        double leadWeight = DigPlannerMath.computeContinuousLeadWeight(breakProgressFrac, effPace, sweepCarry, leadStartFrac);
+        boolean activelyLeading = leadWeight > 0.02 && nextTargetPoint != null;
+        // Inform tick()'s post-settle anchor tracking that deliberate pre-break lead is active so it
+        // does not yank the crosshair back toward anchorPoint during the final ~28% of a break.
+        miningLeadActiveCapDeg = activelyLeading ? maxFaceLeadDeg : 0.0;
+        if (!activelyLeading) {
+            miningLeadPaused = false;
+        }
+        if (pendingCountsX != 0L || pendingCountsY != 0L) return;
+
+        double curOffYaw = wrapDegreesDouble((double) player.getYRot() - anchorYaw);
+        double curOffPitch = (double) player.getXRot() - anchorPitch;
+        double curOffAnchorDeg = Math.hypot(curOffYaw, curOffPitch);
+
+        if (activelyLeading) {
+            // 2-state Markov lead hesitation produces organic human micro-pulses (move 2-4t, hold 1-2t)
+            miningLeadPaused = DigPlannerMath.stepLeadHesitationState(
+                    miningLeadPaused, leadWeight, HumanRhythmEngine.getFatigueLevel(), RNG.nextDouble());
+            if (miningLeadPaused) {
+                springVelYaw *= 0.45;
+                springVelPitch *= 0.45;
+                miningHoldStillState = true;
+                return;
+            }
+            float[] nextIdeal = computeAngles(eye, nextTargetPoint);
             float toNextYaw = Mth.wrapDegrees(nextIdeal[0] - player.getYRot());
             float toNextPitch = nextIdeal[1] - player.getXRot();
             double toNextMag = Math.hypot(toNextYaw, toNextPitch);
-            if (toNextMag > 2.0) {
-                // Smooth pre-break drift across the current block face toward the next block (up to ~3.6 deg
-                // from face anchor, always staying safely inside the block so break progress never resets).
-                double maxFaceLeadDeg = Math.max(gcd * 3.0, 3.60);
-                double stepDeg = (0.42 + 1.35 * leadWeight) * Math.exp(RNG.nextGaussian() * 0.14);
+            double edgeScale = DigPlannerMath.computeSoftLeadStepScale(curOffAnchorDeg, maxFaceLeadDeg);
+            if (toNextMag > 2.0 && edgeScale > 0.04) {
+                // Smooth pre-break drift across the current block face toward the next block,
+                // coupled to angular distance, speed/smoothness, handedness, and 1/f pace,
+                // and projected smoothly inside maxFaceLeadDeg instead of silently dropping ticks.
+                SleekConfig cfg = SleekConfig.get();
+                double baseStepDeg = DigPlannerMath.computeAnticipatoryLeadStepDeg(
+                        leadWeight, edgeScale, toNextMag,
+                        cfg.buildSpeed, cfg.aimSmoothness,
+                        HumanRhythmEngine.getHandednessMultiplier(toNextYaw),
+                        HumanRhythmEngine.getPaceMultiplier());
+                double stepDeg = baseStepDeg * Math.exp(RNG.nextGaussian() * 0.16);
                 double ux = toNextYaw / toNextMag;
                 double uy = toNextPitch / toNextMag;
-                double rawDx = (ux * stepDeg + RNG.nextGaussian() * 0.07) / gcd;
-                double rawDy = (uy * stepDeg + RNG.nextGaussian() * 0.06) / gcd;
+                double rawDx = (ux * stepDeg + RNG.nextGaussian() * 0.08) / gcd;
+                double rawDy = (uy * stepDeg + RNG.nextGaussian() * 0.07) / gcd;
                 long dx = Math.clamp(Math.round(rawDx), -5L, 5L);
                 long dy = Math.clamp(Math.round(rawDy), -5L, 5L);
-                if (dx != 0L || dy != 0L) {
-                    double candYaw = (double) player.getYRot() + dx * (double) gcd;
-                    double candPitch = Math.clamp((double) player.getXRot() + dy * (double) gcd, -90.0, 90.0);
-                    double offAnchorYaw = wrapDegreesDouble(candYaw - anchorYaw);
-                    double offAnchorPitch = candPitch - anchorPitch;
-                    if (Math.hypot(offAnchorYaw, offAnchorPitch) <= maxFaceLeadDeg) {
-                        queueExactMouseCounts(player, dx, dy);
-                        springVelYaw = dx * gcd;
-                        springVelPitch = dy * gcd;
-                        return;
-                    }
+                LookTrajectoryMath.LeadCountStep proj = LookTrajectoryMath.projectLeadCountsWithinCap(
+                        curOffYaw, curOffPitch, dx, dy, gcd, maxFaceLeadDeg);
+                if (proj.dx() != 0L || proj.dy() != 0L) {
+                    queueExactMouseCounts(player, proj.dx(), proj.dy());
+                    springVelYaw = proj.dx() * (double) gcd;
+                    springVelPitch = proj.dy() * (double) gcd;
+                    miningHoldStillState = false;
+                    return;
                 }
             }
         }
 
-        // Mid-break steadiness: real VPT human miners hold completely still (<0.05 deg/tick) on 65.7% of ticks.
-        // On the remaining ~34% of ticks, let physiological hand sway meander gently within a natural
-        // ~1.6 deg radius inside the face instead of ping-ponging +/-1 count back to an exact fixed pixel.
-        double stillProb = Math.max(0.50, Math.min(0.80,
-                DigPlannerMath.VPT_MID_BREAK_STILL_PROB / Math.max(0.75, HumanRhythmEngine.getJitterScale())));
-        if (RNG.nextDouble() < stillProb) return;
+        // Ultra-subtle downward wrist-relaxation sag accumulator on prolonged slow-block holds (>= 18 ticks)
+        double fatigue = HumanRhythmEngine.getFatigueLevel();
+        if (ticksOnBlock >= 18) {
+            miningRelaxPhaseRad += 0.24 * (0.82 + RNG.nextDouble() * 0.36);
+            if (miningRelaxPhaseRad > Math.PI * 200.0) {
+                miningRelaxPhaseRad -= Math.PI * 200.0;
+            }
+            miningRelaxPitchAccumDeg += DigPlannerMath.computeMiningHoldRelaxationPitchStep(
+                    ticksOnBlock, fatigue, miningRelaxPhaseRad);
+            miningRelaxPitchAccumDeg = Math.min(miningRelaxPitchAccumDeg, gcd * 1.4);
+        } else {
+            miningRelaxPitchAccumDeg = 0.0;
+        }
+
+        // Mid-break steadiness: 2-state Markov dwell matching VPT's 65.7% stationary stillness fraction
+        // with realistic 3-10 tick still runs punctuated by 1-3 tick postural micro-adjustments,
+        // coupled gently to standing eye distance (further stance = smaller angular tremor).
+        double distStillOff = DigPlannerMath.computeDistanceStillnessOffset(eyeDist);
+        double stillProb = Math.max(0.50, Math.min(0.82,
+                (DigPlannerMath.VPT_MID_BREAK_STILL_PROB - fatigue * 0.04 + distStillOff)
+                        / Math.max(0.75, HumanRhythmEngine.getJitterScale())));
+        miningHoldStillState = DigPlannerMath.stepMidBreakStillnessState(
+                miningHoldStillState, stillProb, RNG.nextDouble());
+        if (miningHoldStillState) return;
 
         float wave = HumanRhythmEngine.nextPosturalWave(0.18f);
-        double wantX = (wave * 0.32 + HumanRhythmEngine.getRecoilBiasCountsX() * 0.14) + RNG.nextGaussian() * 0.42;
-        double wantY = (wave * 0.24 + HumanRhythmEngine.getRecoilBiasCountsY() * 0.12) + RNG.nextGaussian() * 0.38;
-        long dx = HumanRhythmEngine.sampleTruncatedGaussianLong(wantX, 0.55, -1L, 1L);
-        long dy = HumanRhythmEngine.sampleTruncatedGaussianLong(wantY, 0.50, -1L, 1L);
+        // Subtle restoring bias toward anchor + gentle wrist-relaxation pitch sag + rare +/-2 count recenter
+        double restoreX = -curOffYaw * 0.18 / gcd;
+        double restoreY = -curOffPitch * 0.18 / gcd;
+        double relaxY = miningRelaxPitchAccumDeg / gcd;
+        double wantX = (wave * 0.32 + HumanRhythmEngine.getRecoilBiasCountsX() * 0.14 + restoreX * 0.35) + RNG.nextGaussian() * 0.46;
+        double wantY = (wave * 0.24 + HumanRhythmEngine.getRecoilBiasCountsY() * 0.12 + restoreY * 0.35 + relaxY * 0.45) + RNG.nextGaussian() * 0.42;
+        long maxCount = (curOffAnchorDeg > gcd * 2.2 && RNG.nextDouble() < 0.10) ? 2L : 1L;
+        long dx = HumanRhythmEngine.sampleTruncatedGaussianLong(wantX, 0.58, -maxCount, maxCount);
+        long dy = HumanRhythmEngine.sampleTruncatedGaussianLong(wantY, 0.52, -maxCount, maxCount);
         if (dx == 0L && dy == 0L) return;
         double candYaw = (double) player.getYRot() + dx * (double) gcd;
         double candPitch = Math.clamp((double) player.getXRot() + dy * (double) gcd, -90.0, 90.0);
-        double maxDrift = Math.max(gcd * 2.5, 1.55);
+        double maxDrift = Math.max(gcd * 2.5, Math.min(1.65, maxFaceLeadDeg * 0.62));
         if (Math.hypot(wrapDegreesDouble(anchorYaw - candYaw), anchorPitch - candPitch) <= maxDrift) {
             queueExactMouseCounts(player, dx, dy);
+            if (dy > 0L) {
+                miningRelaxPitchAccumDeg = Math.max(0.0, miningRelaxPitchAccumDeg - dy * (double) gcd);
+            }
         }
     }
 
@@ -542,11 +815,17 @@ public final class HumanLookController {
         lastFlushedCountsMag = 0L;
         lastTickDeltaYaw = 0f;
         lastTickDeltaPitch = 0f;
+        prevTickSpeedDeg = 0.0;
+        tickAccelSlopeNorm = 0.0;
         subTickRateNoise = 0f;
         lastFrameNanos = 0L;
         tickStartNanos = 0L;
         singleCountReleasePhase = 0.5;
         deferredClickRecoilPending = false;
+        deferredReleaseLiftPending = false;
+        miningRelaxPhaseRad = RNG.nextDouble() * Math.PI * 2.0;
+        cumulativeSameDirYawDeg = 0.0;
+        lastYawSweepSign = 0;
     }
 
     /**
@@ -797,16 +1076,24 @@ public final class HumanLookController {
             double velMag = Math.hypot(springVelYaw, springVelPitch);
             SleekConfig cfg = SleekConfig.get();
             boolean freezeRot = cfg.vanillaParity == null || cfg.vanillaParity.freezeRotationOnClick;
-            double tau = digPursuitMode ? Math.min(1.0, elapsedTicks / Math.max(1.0, digPursuitDuration)) : 0.0;
-            boolean decelPhase = springCorrectivePhase || (digPursuitMode && tau >= 0.80);
+            double tau = 0.0;
+            if (digPursuitMode) {
+                double effEl = Math.max(0.0, elapsedTicks - digPursuitDwellUsed);
+                double dur = Math.max(1.0, digPursuitDuration);
+                LookTrajectoryMath.ObliqueAxisDesync desync = digPursuitAxisDesync;
+                double yTau = LookTrajectoryMath.computeAxisProgress(effEl, dur, desync.yawLagTicks(), desync.yawDurScale());
+                double pTau = LookTrajectoryMath.computeAxisProgress(effEl, dur, desync.pitchLagTicks(), desync.pitchDurScale());
+                tau = Math.min(yTau, pTau);
+            }
+            boolean decelPhase = springCorrectivePhase || (digPursuitMode && tau >= digPursuitReadyTau);
             if (freezeRot) {
-                if (!springSettled && (!decelPhase || velMag > 1.15)) {
+                if (!springSettled && (!decelPhase || velMag > digPursuitReadyVel)) {
                     return false;
                 }
                 if (Math.abs(pendingCountsX) + Math.abs(pendingCountsY) > 1L) {
                     return false;
                 }
-            } else if (!springSettled && velMag > 2.2 && !decelPhase) {
+            } else if (!springSettled && velMag > (digPursuitReadyVel * 1.9) && !decelPhase) {
                 return false;
             }
         }
@@ -858,6 +1145,10 @@ public final class HumanLookController {
         springSettled = false;
         digPursuitMode = false;
         digPursuitOvershoot = false;
+        digPursuitAxisDesync = LookTrajectoryMath.ObliqueAxisDesync.NONE;
+        digPursuitPitchSkew = 0.92;
+        miningLeadPaused = false;
+        miningLeadActiveCapDeg = 0.0;
         lastPrimaryBowEnv = 0.0;
         bowEnvAtCorrectiveStart = 0.0;
         errMagAtCorrectiveStart = 1.0;
@@ -907,6 +1198,8 @@ public final class HumanLookController {
         double degPerCount = sensCube8 * 0.15;
         lastTickDeltaYaw = (float) (tickTotalCountsX * degPerCount);
         lastTickDeltaPitch = (float) (tickTotalCountsY * degPerCount);
+        prevTickSpeedDeg = Math.hypot(lastTickDeltaYaw, lastTickDeltaPitch);
+        tickAccelSlopeNorm = 0.0;
         long totalPendingMag = Math.abs(pendingCountsX) + Math.abs(pendingCountsY);
         if (player != null && (mc == null || mc.gui.screen() == null) && totalPendingMag > 0L) {
             double maxTickDeg = Mth.lerp(SleekConfig.get().aimSmoothness, 26.0f, 15.5f);
@@ -976,17 +1269,21 @@ public final class HumanLookController {
 
         // Avoid dumping an entire queued tick burst on one frame after a lag hitch or minimize
         double elapsedInTickNanos = Math.max(0.0, (double) (now - tickStartNanos));
+        double tickProgress = Math.clamp(elapsedInTickNanos / TICK_NANOS, 0.0, 1.0);
         double maxFrameStepFrac = dtNanos < TICK_NANOS * 0.90 ? 0.55 : 0.75;
         double remainingNanos = Math.max(2_000_000.0, TICK_NANOS - Math.min(elapsedInTickNanos, TICK_NANOS));
         subTickRateNoise = HumanRhythmEngine.softBoundFloat(
                 subTickRateNoise * 0.72f + (float) (RNG.nextGaussian() * 0.055), -0.16f, 0.16f);
-        double rateMod = (Math.abs(pendingCountsX) + Math.abs(pendingCountsY) >= 4)
-                ? (1.0 + subTickRateNoise)
+        long pendingAbs = Math.abs(pendingCountsX) + Math.abs(pendingCountsY);
+        double curveWeight = (pendingAbs >= 3L)
+                ? LookTrajectoryMath.computeSubTickCurvatureWeight(tickProgress, tickAccelSlopeNorm)
                 : 1.0;
+        double rateMod = (pendingAbs >= 4L)
+                ? ((1.0 + subTickRateNoise) * curveWeight)
+                : curveWeight;
         long stepX;
         long stepY;
-        if (Math.abs(pendingCountsX) + Math.abs(pendingCountsY) == 1L) {
-            double tickProgress = Math.clamp(elapsedInTickNanos / TICK_NANOS, 0.0, 1.0);
+        if (pendingAbs == 1L) {
             if (!LookTrajectoryMath.isSingleCountReleaseReady(tickProgress, singleCountReleasePhase)) {
                 return;
             }
@@ -1048,64 +1345,82 @@ public final class HumanLookController {
             double goalRelPitch = targetPitch - startPitch;
 
             if (digPursuitMode) {
-                // True Flash & Hogan minimum-jerk Hermite quintic bell curve for mining sweeps:
-                // zero Tick-1 acceleration cliff, natural bell peak around ticks +3..+4, finite-time
-                // zero-velocity arrival with ZERO exponential decay tail.
+                // True Flash & Hogan minimum-jerk Hermite quintic bell curve for mining sweeps with
+                // anisotropic yaw/pitch phase & duration desynchronization on oblique flicks,
+                // cross-axis overshoot curl + turnaround dwell, and organic postural landing.
                 double dur = Math.max(1.5, digPursuitDuration);
-                double tau = Math.min(1.0, elapsedTicks / dur);
+                double effElapsed = Math.max(0.0, elapsedTicks - digPursuitDwellUsed);
+                LookTrajectoryMath.ObliqueAxisDesync desync = digPursuitAxisDesync;
+                double yawDur = Math.max(1.0, dur * desync.yawDurScale());
+                double pitchDur = Math.max(1.0, dur * desync.pitchDurScale());
+                double tauYaw = LookTrajectoryMath.computeAxisProgress(effElapsed, dur, desync.yawLagTicks(), desync.yawDurScale());
+                double tauPitch = LookTrajectoryMath.computeAxisProgress(effElapsed, dur, desync.pitchLagTicks(), desync.pitchDurScale());
+                double avgTau = 0.5 * (tauYaw + tauPitch);
                 double bowEnv;
                 if (digPursuitOvershoot && digPursuitOvershootFrac > 1.0e-3) {
                     double split = digPursuitPrimarySplit;
-                    double peakYaw = goalRelYaw * (1.0 + digPursuitOvershootFrac);
-                    double peakPitch = goalRelPitch * (1.0 + digPursuitOvershootFrac);
-                    if (tau <= split) {
-                        double t1 = tau / split;
-                        double d1 = dur * split;
-                        springOffsetYaw = LookTrajectoryMath.hermiteQuinticPosition(
-                                t1, digPursuitSkew, 0.0, peakYaw, digPursuitInitVelYaw, d1);
-                        springOffsetPitch = LookTrajectoryMath.hermiteQuinticPosition(
-                                t1, digPursuitSkew, 0.0, peakPitch, digPursuitInitVelPitch, d1);
-                        springVelYaw = LookTrajectoryMath.hermiteQuinticVelocity(
-                                t1, digPursuitSkew, 0.0, peakYaw, digPursuitInitVelYaw, d1);
-                        springVelPitch = LookTrajectoryMath.hermiteQuinticVelocity(
-                                t1, digPursuitSkew, 0.0, peakPitch, digPursuitInitVelPitch, d1);
-                        bowEnv = Math.sin(t1 * Math.PI);
-                        lastPrimaryBowEnv = bowEnv;
-                    } else {
+                    double peakYaw = goalRelYaw * (1.0 + digPursuitOvershootFrac) + digPursuitOvershootCurlYaw;
+                    double peakPitch = goalRelPitch * (1.0 + digPursuitOvershootFrac) + digPursuitOvershootCurlPitch;
+                    if (avgTau > split && digPursuitOvershootDwellPending > 0) {
+                        // Brief 1-tick visual-feedback pause near peak overshoot: hold elapsed time steady
+                        // so neither desynchronized axis ever teleports or discontinuities across split.
+                        digPursuitOvershootDwellPending--;
+                        digPursuitDwellUsed++;
                         springCorrectivePhase = true;
-                        double t2 = (tau - split) / Math.max(0.08, 1.0 - split);
-                        double d2 = dur * Math.max(0.08, 1.0 - split);
-                        springOffsetYaw = LookTrajectoryMath.hermiteQuinticPosition(
-                                t2, 1.0, peakYaw, goalRelYaw, 0.0, d2);
-                        springOffsetPitch = LookTrajectoryMath.hermiteQuinticPosition(
-                                t2, 1.0, peakPitch, goalRelPitch, 0.0, d2);
-                        springVelYaw = LookTrajectoryMath.hermiteQuinticVelocity(
-                                t2, 1.0, peakYaw, goalRelYaw, 0.0, d2);
-                        springVelPitch = LookTrajectoryMath.hermiteQuinticVelocity(
-                                t2, 1.0, peakPitch, goalRelPitch, 0.0, d2);
-                        bowEnv = lastPrimaryBowEnv * (1.0 - LookTrajectoryMath.minJerkPosition(t2, 1.0));
+                        springVelYaw *= 0.25;
+                        springVelPitch *= 0.25;
+                        bowEnv = lastPrimaryBowEnv;
+                        effElapsed = Math.max(0.0, elapsedTicks - digPursuitDwellUsed);
+                        tauYaw = LookTrajectoryMath.computeAxisProgress(effElapsed, dur, desync.yawLagTicks(), desync.yawDurScale());
+                        tauPitch = LookTrajectoryMath.computeAxisProgress(effElapsed, dur, desync.pitchLagTicks(), desync.pitchDurScale());
+                        avgTau = 0.5 * (tauYaw + tauPitch);
+                    } else {
+                        // Strictly C1-continuous per-axis two-phase evaluation (each axis crosses split on its own tau)
+                        LookTrajectoryMath.OvershootAxisSample ySample = LookTrajectoryMath.evaluateTwoPhaseOvershootAxis(
+                                tauYaw, split, digPursuitSkew, peakYaw, goalRelYaw, digPursuitInitVelYaw, yawDur);
+                        LookTrajectoryMath.OvershootAxisSample pSample = LookTrajectoryMath.evaluateTwoPhaseOvershootAxis(
+                                tauPitch, split, digPursuitPitchSkew, peakPitch, goalRelPitch, digPursuitInitVelPitch, pitchDur);
+                        springOffsetYaw = ySample.position();
+                        springVelYaw = ySample.velocity();
+                        springOffsetPitch = pSample.position();
+                        springVelPitch = pSample.velocity();
+                        if (ySample.inCorrectivePhase() || pSample.inCorrectivePhase()) {
+                            springCorrectivePhase = true;
+                        }
+                        if (avgTau <= split) {
+                            bowEnv = Math.sin((avgTau / split) * Math.PI);
+                            lastPrimaryBowEnv = bowEnv;
+                        } else {
+                            double remSplit = Math.max(0.08, 1.0 - split);
+                            double t2Avg = Math.max(0.0, Math.min(1.0, (avgTau - split) / remSplit));
+                            bowEnv = lastPrimaryBowEnv * (1.0 - LookTrajectoryMath.minJerkPosition(t2Avg, 1.0));
+                        }
                     }
                 } else {
                     springOffsetYaw = LookTrajectoryMath.hermiteQuinticPosition(
-                            tau, digPursuitSkew, 0.0, goalRelYaw, digPursuitInitVelYaw, dur);
+                            tauYaw, digPursuitSkew, 0.0, goalRelYaw, digPursuitInitVelYaw, yawDur);
                     springOffsetPitch = LookTrajectoryMath.hermiteQuinticPosition(
-                            tau, digPursuitSkew, 0.0, goalRelPitch, digPursuitInitVelPitch, dur);
+                            tauPitch, digPursuitPitchSkew, 0.0, goalRelPitch, digPursuitInitVelPitch, pitchDur);
                     springVelYaw = LookTrajectoryMath.hermiteQuinticVelocity(
-                            tau, digPursuitSkew, 0.0, goalRelYaw, digPursuitInitVelYaw, dur);
+                            tauYaw, digPursuitSkew, 0.0, goalRelYaw, digPursuitInitVelYaw, yawDur);
                     springVelPitch = LookTrajectoryMath.hermiteQuinticVelocity(
-                            tau, digPursuitSkew, 0.0, goalRelPitch, digPursuitInitVelPitch, dur);
-                    bowEnv = Math.sin(tau * Math.PI);
+                            tauPitch, digPursuitPitchSkew, 0.0, goalRelPitch, digPursuitInitVelPitch, pitchDur);
+                    bowEnv = Math.sin(avgTau * Math.PI);
                 }
 
                 double velMag = Math.hypot(springVelYaw, springVelPitch);
                 double bowX = arcYawBow * bowEnv;
                 double bowY = arcPitchBow * bowEnv;
 
-                // Signal-dependent motor noise scaled strictly by bell progress & velocity (fades cleanly to 0 at tau=1)
-                double tremorEnv = Math.sin(tau * Math.PI) * (plannedDistDeg > 4.0f ? 0.62 : 0.0);
+                // Signal-dependent motor noise coupled to aimJitter with soft terminal postural floor so landing
+                // never snaps mathematically dead-exact to (targetYaw, targetPitch) on tick ceil(dur).
+                double jitterMult = 0.65 + 0.70 * SleekConfig.get().aimJitter;
+                double tremorEnv = (plannedDistDeg > 4.0f)
+                        ? (0.08 + 0.56 * Math.sin(avgTau * Math.PI))
+                        : (0.06 * Math.sin(avgTau * Math.PI));
                 double velNoiseBoost = HumanRhythmEngine.softBound(0.45 + velMag * 0.055, 0.45, 1.45);
-                ouYawVel = ouYawVel * ouDecay + (float) (RNG.nextGaussian() * 0.14 * velNoiseBoost) - ouYaw * ouRestore;
-                ouPitchVel = ouPitchVel * ouDecay + (float) (RNG.nextGaussian() * 0.12 * velNoiseBoost) - ouPitch * ouRestore;
+                ouYawVel = ouYawVel * ouDecay + (float) (RNG.nextGaussian() * 0.14 * velNoiseBoost * jitterMult) - ouYaw * ouRestore;
+                ouPitchVel = ouPitchVel * ouDecay + (float) (RNG.nextGaussian() * 0.12 * velNoiseBoost * jitterMult) - ouPitch * ouRestore;
                 ouYaw = HumanRhythmEngine.softBoundFloat(ouYaw + ouYawVel, -0.65f, 0.65f);
                 ouPitch = HumanRhythmEngine.softBoundFloat(ouPitch + ouPitchVel, -0.48f, 0.48f);
 
@@ -1116,10 +1431,11 @@ public final class HumanLookController {
 
                 applyQuantizedRotation(player, nextYaw, nextPitch);
 
-                if (tau >= 1.0 || elapsedTicks >= maxSpringTicks) {
+                boolean bothComplete = LookTrajectoryMath.isObliqueSweepComplete(effElapsed, dur, desync);
+                if (bothComplete || elapsedTicks >= maxSpringTicks) {
                     springSettled = true;
-                    springVelYaw = 0.0;
-                    springVelPitch = 0.0;
+                    springVelYaw *= 0.20;
+                    springVelPitch *= 0.20;
                 }
             } else {
                 if (springCorrectDwellTicks > 0) {
@@ -1200,15 +1516,37 @@ public final class HumanLookController {
             boolean movingHoriz = Math.hypot(player.getDeltaMovement().x, player.getDeltaMovement().z) > 0.065;
             if (digPursuitMode) {
                 // During active mining hold, NEVER pixel-lock a moving 3D point every tick while stepping:
-                // allow natural face-width crosshair drift (~3.6° planted / ~5.2° moving) so VPT 65.7%
-                // zero-motion steadiness and anticipatory pre-break lead operate cleanly without fighting.
+                // scale face-width re-center threshold to projected angular block width so far/thin faces stay
+                // locked on-block while close faces allow natural VPT steadiness & anticipatory lead.
                 double errMag = Math.hypot(dy, dp);
+                double eyeDist = Math.max(0.75, effectiveAimEye(player).distanceTo(targetPoint));
+                double faceSpanDeg = DigPlannerMath.computeMaxFaceLeadDeg(eyeDist, digPursuitTargetRadius);
                 double trackThresh = (!player.onGround() || player.isInWater())
-                        ? 2.2
-                        : (movingHoriz ? 5.2 : 3.6);
+                        ? Math.min(2.4, faceSpanDeg * 0.78)
+                        : (movingHoriz ? Math.max(3.0, Math.min(5.8, faceSpanDeg * 1.42))
+                                : Math.max(2.2, Math.min(4.4, faceSpanDeg * 1.08)));
+                if (miningLeadActiveCapDeg > 0.0) {
+                    trackThresh = Math.max(trackThresh, miningLeadActiveCapDeg + Math.max(0.45, gcd * 2.0));
+                }
                 if (errMag >= trackThresh) {
                     float maxStep = (!player.onGround() || player.isInWater()) ? 7.5f : (movingHoriz ? 4.4f : 2.8f);
                     steerSmoothInternal(player, targetYaw, targetPitch, maxStep, maxStep * 0.85f);
+                } else if (movingHoriz && player.onGround() && !player.isInWater() && miningLeadActiveCapDeg <= 0.0) {
+                    // Continuous smooth vestibulo-ocular parallax counter-tracking while walking/strafing
+                    // mid-break, eliminating sawtooth drift-to-deadband-then-snap velocity spikes.
+                    double fatigue = HumanRhythmEngine.getFatigueLevel();
+                    double parallaxGain = HumanRhythmEngine.softBound(
+                            (0.32 - fatigue * 0.07) * Math.exp(RNG.nextGaussian() * 0.12), 0.16, 0.44);
+                    double innerDeadzone = Math.max(gcd * 2.5, Math.min(1.15, faceSpanDeg * 0.28));
+                    LookTrajectoryMath.ParallaxStep pStep = LookTrajectoryMath.computeParallaxTrackingStep(
+                            dy, dp, innerDeadzone, faceSpanDeg, parallaxGain, 2.8);
+                    if (Math.abs(pStep.stepYawDeg()) >= gcd * 0.55 || Math.abs(pStep.stepPitchDeg()) >= gcd * 0.55) {
+                        double jitterY = RNG.nextGaussian() * 0.05;
+                        double jitterP = RNG.nextGaussian() * 0.04;
+                        applyQuantizedRotation(player,
+                                (float) (player.getYRot() + pStep.stepYawDeg() + jitterY),
+                                Mth.clamp((float) (player.getXRot() + pStep.stepPitchDeg() + jitterP), -90.0f, 90.0f));
+                    }
                 }
             } else if (Math.abs(dy) >= gcd * 0.65f || Math.abs(dp) >= gcd * 0.65f) {
                 float maxStep = (!player.onGround() || player.isInWater()) ? 9.5f : (movingHoriz ? 7.8f : 4.2f);
@@ -1289,13 +1627,15 @@ public final class HumanLookController {
         long now = System.nanoTime();
         if (pendingCountsX == 0L && pendingCountsY == 0L) {
             tickStartNanos = now;
-            singleCountReleasePhase = 0.14 + RNG.nextDouble() * 0.70;
+            singleCountReleasePhase = LookTrajectoryMath.sampleSingleCountReleasePhase(HumanRhythmEngine.nextBeta(2.2, 2.2));
         }
         pendingCountsX += countsX;
         pendingCountsY += countsY;
         tickTotalCountsX += countsX;
         tickTotalCountsY += countsY;
         tickTraveledCountsMag = LookTrajectoryMath.accumulateTickCountsMag(tickTraveledCountsMag, countsX, countsY);
+        double queuedSpeedDeg = tickTraveledCountsMag * degPerCount;
+        tickAccelSlopeNorm = Math.max(-1.0, Math.min(1.0, (queuedSpeedDeg - prevTickSpeedDeg) / Math.max(2.5, Math.max(queuedSpeedDeg, prevTickSpeedDeg))));
         lastFrameNanos = now;
     }
 

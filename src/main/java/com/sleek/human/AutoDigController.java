@@ -22,6 +22,7 @@ import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.gizmos.GizmoStyle;
 import net.minecraft.gizmos.Gizmos;
 import net.minecraft.network.chat.Component;
@@ -114,6 +115,7 @@ public final class AutoDigController {
     private static DigTarget activeTarget = null;
     private static BlockPos prevDugPos = null;
     private static BlockPos lastDugPos = null;
+    private static Block lastDugBlock = null;
     private static Direction lastDugFace = null;
     private static int lastDugLayerY = Integer.MIN_VALUE;
     private static long lastDugSectorKey = Long.MIN_VALUE;
@@ -122,6 +124,7 @@ public final class AutoDigController {
     private static boolean stripAlongX = true;
     private static long layerLockBypassUntilTick = -100L;
     private static int activeToolSlot = -1;
+    private static int pendingToolSwapSlot = -1;
     private static boolean isBreakingActive = false;
     private static boolean sweepCarryAttack = false;
     private static int postBreakReleaseLag = 0;
@@ -129,6 +132,20 @@ public final class AutoDigController {
     private static int lmbBlocksInHold = 0;
     private static DigPlannerMath.BreakPace activeBreakPace = DigPlannerMath.BreakPace.STANDARD;
     private static float activeDestroyProgress = 0.08f;
+    private static float lastDugDestroyProgress = 0.08f;
+    private static float expectedDestroyProgress = 0.08f;
+    private static double activeBreakEstBias = 0.0;
+    private static double activeLeadStartFrac = DigPlannerMath.VPT_ANTICIPATORY_LEAD_START_FRAC;
+    private static boolean activeHadAnticipatoryLead = false;
+    private static int pendingSweepReactTicks = 0;
+    private static DigTarget pendingSweepReactTarget = null;
+    private static int pendingAimDesyncTicks = 0;
+    private static double pendingAimDesyncRadius = 0.44;
+    private static boolean pendingAimDesyncCarry = false;
+    private static boolean pendingEyeLeadSwap = false;
+    private static long digAttemptCounter = 1L;
+    private static double sessionVerticalBias = 0.0;
+    private static boolean pendingBenchDropBreath = false;
     private static long lookMovedAtLocalTick = -1L;
     private static Vec3 activeWaterAnchor = null;
 
@@ -145,7 +162,9 @@ public final class AutoDigController {
     private static int blocksUntilMicroBreak = 24;
     private static int blocksUntilFocusShift = 55;
     private static double preferredDigDist = 3.25;
+    private static double targetPreferredDigDist = 3.25;
     private static float focusPaceMult = 1.0f;
+    private static float targetFocusPaceMult = 1.0f;
     private static long nextShortPauseTick = 1200L;
     private static long nextMedPauseTick = 4800L;
     private static long nextLongAfkTick = 18000L;
@@ -176,11 +195,33 @@ public final class AutoDigController {
     private static long digSessionSalt = 0x517CC1B727220A95L;
     private static BlockPos approachGoalPos = null;
     private static int approachTicks = 0;
+    private static double approachStopDist = 3.2;
+    private static int approachMinHoldTicks = 0;
+    private static int slowBlockRegripTargetHash = 0;
+    private static int prematureLiftTargetHash = 0;
+    private static int wrongToolRealizeTicks = 0;
+    private static int wrongToolDesiredSlot = -1;
+    private static int deferredMicroBreakBlocks = 0;
+    private static int postRestWarmupBlocks = 5;
+    private static int lastRestDurationTicks = 0;
+    private static int session3x3PhaseX = 1;
+    private static int session3x3PhaseZ = 1;
+    private static long nextBagToolCheckTick = 0L;
+    private static long nextHandoffCheckTick = 0L;
+    private static long nextLookaheadCheckTick = 0L;
+    private static long nextHazardEntityCheckTick = 0L;
+    private static long nextNearbyPlayerCheckTick = 0L;
 
     // Swimming / breath & water stabilization
     private static int surfaceAirThreshold = 120;
     private static double waterBobTarget = 0.22;
     private static int waterBobTicks = 0;
+    private static boolean waterTreadJumpDown = false;
+    private static int waterTreadHoldTicks = 0;
+    private static double waterStationDeadzone = 0.18;
+    private static int bagDumpFreeSlotThreshold = 2;
+    private static DigPlannerMath.WalkHandoffThresholds activeWalkHandoff =
+            new DigPlannerMath.WalkHandoffThresholds(1.54, 3.55, 2.48, 0.68);
 
     // Auto-recovery & stall tracking (matches HumanPlacer's 3-tier cascade + soft restart)
     private static long lastProgressTick = 0L;
@@ -216,6 +257,8 @@ public final class AutoDigController {
     private static Vec3 pendingLavaHitPt = null;
     private static Item pendingLavaPlugItem = null;
     private static int lavaPlugAimTicks = 0;
+    private static int lavaPlugSettleTicks = 0;
+    private static int lavaPlugRequiredSettleTicks = 1;
     private static final Map<BlockPos, Long> badLavaPlugUntilTick = new HashMap<>();
 
     private static final Map<BlockPos, Long> skippedUntilTick = new HashMap<>();
@@ -236,12 +279,110 @@ public final class AutoDigController {
     private static boolean digMoveS = false;
     private static boolean digMoveA = false;
     private static boolean digMoveD = false;
+    private static boolean digMoveSneak = false;
+    private static boolean digMoveSprint = false;
+    private static boolean prevKeyW = false;
+    private static boolean prevKeyS = false;
+    private static boolean prevKeyA = false;
+    private static boolean prevKeyD = false;
+    private static int digMovePlantedCooldownTicks = 0;
+    private static int ledgeSneakHoldTicks = 0;
+    private static double digMoveStopMargin = 1.15;
     private static int digMoveHoldTicks = 0;
+    private static int staggerReleaseTicks = 0;
+    private static boolean staggerW = false;
+    private static boolean staggerS = false;
+    private static boolean staggerA = false;
+    private static boolean staggerD = false;
+    private static int pendingOnsetKey = 0;
     private static BlockPos strayCrosshairPos = null;
     private static int strayCrosshairTicks = 0;
+    private static int strayCrosshairReqTicks = 1;
     private static int offTargetGraceTicks = 0;
     private static int blockedAimTicks = 0;
     private static int activeTargetRetryCount = 0;
+    private static int activeOffTargetReleaseThresh = 4;
+    private static int activeOffTargetAbandonThresh = 9;
+    private static int activeBlockedAimThresh = 4;
+    private static int activeSweepAbortThresh = 18;
+    private static int activeMaxAimTicks = 52;
+    private static int activeLookOnlyMaxTicks = 24;
+    private static int activeApproachMaxTicks = 34;
+    private static double activeApproachHeadTurnDeg = 14.0;
+    private static int activeLavaPlugMaxTicks = 26;
+    private static long stationaryStuckThreshTicks = 160L;
+    private static long noProgressStuckThreshTicks = 480L;
+
+    private static void clearTransientDigSubstates() {
+        activeBreakEstBias = 0.0;
+        activeLeadStartFrac = DigPlannerMath.VPT_ANTICIPATORY_LEAD_START_FRAC;
+        activeHadAnticipatoryLead = false;
+        pendingSweepReactTicks = 0;
+        pendingSweepReactTarget = null;
+        pendingAimDesyncTicks = 0;
+        pendingAimDesyncRadius = 0.44;
+        pendingAimDesyncCarry = false;
+        pendingEyeLeadSwap = false;
+        wrongToolRealizeTicks = 0;
+        wrongToolDesiredSlot = -1;
+        pendingOnsetKey = 0;
+        digMovePlantedCooldownTicks = 0;
+        ledgeSneakHoldTicks = 0;
+        prevKeyW = prevKeyS = prevKeyA = prevKeyD = false;
+    }
+
+    private static void refreshPerTargetNoiseAndThresholds(ClientLevel level, LocalPlayer player) {
+        double fatigue = HumanRhythmEngine.getFatigueLevel();
+        double vol = HumanRhythmEngine.getVolatilityScale();
+        activeBreakEstBias = RNG.nextGaussian() * DigPlannerMath.computeBreakEstBiasSigma(fatigue, vol);
+        activeLeadStartFrac = DigPlannerMath.computeStochasticLeadStartFrac(
+                activeBreakPace, fatigue, RNG.nextGaussian());
+        activeHadAnticipatoryLead = false;
+        activeTargetRetryCount = 0;
+        activeOffTargetReleaseThresh = HumanRhythmEngine.exGaussianTicksUnpaced(3.6, 0.7, 0.8, 3, 6);
+        activeOffTargetAbandonThresh = Math.max(activeOffTargetReleaseThresh + 4,
+                HumanRhythmEngine.exGaussianTicksUnpaced(8.6, 1.1, 1.3, 7, 12));
+        activeBlockedAimThresh = HumanRhythmEngine.exGaussianTicksUnpaced(3.6, 0.7, 0.8, 3, 6);
+        activeSweepAbortThresh = HumanRhythmEngine.exGaussianTicksUnpaced(17.5, 2.0, 2.5, 14, 24);
+        boolean slipperyFloor = HumanNavigator.isStandingOnSlipperyFloor(level, player);
+        activeMaxAimTicks = slipperyFloor
+                ? HumanRhythmEngine.exGaussianTicksUnpaced(74.0, 5.5, 6.5, 64, 90)
+                : HumanRhythmEngine.exGaussianTicksUnpaced(50.0, 4.5, 5.5, 42, 64);
+    }
+
+    private static long jitterBackoffTicks(long baseTicks) {
+        double mult = 0.82 + RNG.nextDouble() * 0.36;
+        return Math.max(15L, Math.round(baseTicks * mult));
+    }
+
+    private static Vec3 computeNaturalBlockPoint(BlockPos pos, Vec3 eye) {
+        double hx = DigPlannerMath.computeDeterministicBlockJitter(
+                pos.getX(), pos.getY(), pos.getZ(), digSessionSalt ^ 0x3141592653589793L, 0.26);
+        double hy = DigPlannerMath.computeDeterministicBlockJitter(
+                pos.getX(), pos.getY(), pos.getZ(), digSessionSalt ^ 0x2718281828459045L, 0.24);
+        double hz = DigPlannerMath.computeDeterministicBlockJitter(
+                pos.getX(), pos.getY(), pos.getZ(), digSessionSalt ^ 0x1618033988749895L, 0.26);
+        double bx = pos.getX() + 0.5 + hx;
+        double by = pos.getY() + 0.5 + hy;
+        double bz = pos.getZ() + 0.5 + hz;
+        if (eye != null) {
+            // Pull gently toward the player-facing side of the block (distance & session-personality coupled)
+            double dx = eye.x - bx;
+            double dy = eye.y - by;
+            double dz = eye.z - bz;
+            double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (len > 1.0e-4) {
+                double pullUnit = DigPlannerMath.computeDeterministicBlockJitter(
+                        pos.getX(), pos.getY(), pos.getZ(), digSessionSalt ^ 0x428A2F98D728AE22L, 1.0);
+                double centerBias = 1.0 / Math.max(0.65, HumanRhythmEngine.getJitterScale());
+                double pull = DigPlannerMath.computeNaturalBlockPointPull(len, centerBias, pullUnit);
+                bx = Mth.clamp(bx + (dx / len) * pull, pos.getX() + 0.14, pos.getX() + 0.86);
+                by = Mth.clamp(by + (dy / len) * pull, pos.getY() + 0.14, pos.getY() + 0.86);
+                bz = Mth.clamp(bz + (dz / len) * pull, pos.getZ() + 0.14, pos.getZ() + 0.86);
+            }
+        }
+        return new Vec3(bx, by, bz);
+    }
 
     private AutoDigController() {}
 
@@ -411,6 +552,7 @@ public final class AutoDigController {
         activeTarget = null;
         prevDugPos = null;
         lastDugPos = null;
+        lastDugBlock = null;
         lastDugFace = null;
         lastDugLayerY = Integer.MIN_VALUE;
         lastDugSectorKey = Long.MIN_VALUE;
@@ -428,6 +570,7 @@ public final class AutoDigController {
         thoughtPathTargets.clear();
         thoughtCandidatesScratch.clear();
         activeToolSlot = -1;
+        pendingToolSwapSlot = -1;
         isBreakingActive = false;
         sweepCarryAttack = false;
         postBreakReleaseLag = 0;
@@ -435,17 +578,20 @@ public final class AutoDigController {
         lmbBlocksInHold = 0;
         activeBreakPace = DigPlannerMath.BreakPace.STANDARD;
         activeDestroyProgress = 0.08f;
+        lastDugDestroyProgress = 0.08f;
         lookMovedAtLocalTick = -1L;
         activeWaterAnchor = null;
-        cooldownTicks = 3;
+        cooldownTicks = HumanRhythmEngine.exGaussianTicks(2.6, 0.7, 0.9, 1, 6);
         hotbarSwapDelay = 0;
         aimTicks = 0;
         settleTicks = 0;
         miningTicks = 0;
         consecutiveBurst = 0;
         double initReach = ReachCheck.getBreakReach(4.2);
-        preferredDigDist = initReach * (0.76 + RNG.nextDouble() * 0.12);
+        preferredDigDist = DigPlannerMath.samplePreferredDigDist(initReach, HumanRhythmEngine.nextBeta(2.2, 2.4));
+        targetPreferredDigDist = preferredDigDist;
         focusPaceMult = HumanRhythmEngine.softBoundFloat(0.92f + RNG.nextFloat() * 0.18f, 0.82f, 1.24f);
+        targetFocusPaceMult = focusPaceMult;
         blocksUntilFocusShift = HumanLookController.exponentialTicks(55.0, 22, 120);
 
         float pauseChance = Math.max(0.0f, Math.min(1.0f, SleekConfig.get().pauseChance));
@@ -478,11 +624,42 @@ public final class AutoDigController {
         nextAllowedLookOnlyTick = localTick + HumanRhythmEngine.exponentialTicks(320.0, 160, 680);
         microHabitsTargetPt = null;
         digSessionSalt = RNG.nextLong();
+        sessionVerticalBias = HumanRhythmEngine.softBound(RNG.nextGaussian() * 0.24, -0.50, 0.50);
+        expectedDestroyProgress = 0.08f;
+        pendingBenchDropBreath = false;
+        stationaryStuckThreshTicks = HumanRhythmEngine.exGaussianTicksUnpaced(158.0, 14.0, 16.0, 138, 198);
+        noProgressStuckThreshTicks = HumanRhythmEngine.exGaussianTicksUnpaced(470.0, 28.0, 32.0, 425, 550);
+        clearTransientDigSubstates();
         approachGoalPos = null;
         approachTicks = 0;
+        approachStopDist = DigPlannerMath.computeBenchApproachStopDist(initReach, preferredDigDist, RNG.nextGaussian());
+        approachMinHoldTicks = 0;
+        slowBlockRegripTargetHash = 0;
+        prematureLiftTargetHash = 0;
+        deferredMicroBreakBlocks = 0;
+        postRestWarmupBlocks = 5;
+        lastRestDurationTicks = 0;
+        session3x3PhaseX = diggingStandaloneQuarry ? RNG.nextInt(3) : 1;
+        session3x3PhaseZ = diggingStandaloneQuarry ? RNG.nextInt(3) : 1;
+        nextBagToolCheckTick = localTick;
+        digMoveSneak = false;
+        digMoveSprint = false;
+        digMoveStopMargin = HumanRhythmEngine.softBound(Math.min(1.48, preferredDigDist * 0.42), 1.04, 1.48);
+        staggerReleaseTicks = 0;
+        staggerW = staggerS = staggerA = staggerD = false;
+        nextHandoffCheckTick = localTick + 1L;
+        nextLookaheadCheckTick = localTick + 2L;
+        nextHazardEntityCheckTick = localTick + 3L;
+        nextNearbyPlayerCheckTick = localTick + 3L;
 
         surfaceAirThreshold = HumanRhythmEngine.exGaussianTicksUnpaced(118.0, 18.0, 24.0, 80, 195);
         waterBobTicks = 0;
+        waterTreadJumpDown = false;
+        waterTreadHoldTicks = 0;
+        waterStationDeadzone = 0.14 + RNG.nextDouble() * 0.10;
+        bagDumpFreeSlotThreshold = DigPlannerMath.sampleBagDumpFreeSlotThreshold(RNG, HumanRhythmEngine.getFatigueLevel());
+        activeWalkHandoff = DigPlannerMath.sampleWalkHandoffThresholds(RNG, HumanRhythmEngine.getFatigueLevel());
+        strayCrosshairReqTicks = 1;
 
         skippedUntilTick.clear();
         badStandUntilTick.clear();
@@ -549,6 +726,7 @@ public final class AutoDigController {
         chainToBuild = false;
         activeTarget = null;
         prevDugPos = null;
+        lastDugBlock = null;
         lastDugFace = null;
         lastDugLayerY = Integer.MIN_VALUE;
         lastDugSectorKey = Long.MIN_VALUE;
@@ -563,6 +741,7 @@ public final class AutoDigController {
         offTargetGraceTicks = 0;
         blockedAimTicks = 0;
         activeTargetRetryCount = 0;
+        pendingToolSwapSlot = -1;
         isBreakingActive = false;
         sweepCarryAttack = false;
         postBreakReleaseLag = 0;
@@ -570,8 +749,15 @@ public final class AutoDigController {
         lmbBlocksInHold = 0;
         activeBreakPace = DigPlannerMath.BreakPace.STANDARD;
         activeDestroyProgress = 0.08f;
+        lastDugDestroyProgress = 0.08f;
+        expectedDestroyProgress = 0.08f;
+        pendingBenchDropBreath = false;
+        clearTransientDigSubstates();
         lookMovedAtLocalTick = -1L;
         activeWaterAnchor = null;
+        waterTreadJumpDown = false;
+        waterTreadHoldTicks = 0;
+        strayCrosshairReqTicks = 1;
         clearPendingLavaPlug();
         deepAfkPauseActive = false;
         deepAfkInitialTicks = 0;
@@ -581,6 +767,15 @@ public final class AutoDigController {
         microHabitsTargetPt = null;
         approachGoalPos = null;
         approachTicks = 0;
+        approachMinHoldTicks = 0;
+        slowBlockRegripTargetHash = 0;
+        prematureLiftTargetHash = 0;
+        deferredMicroBreakBlocks = 0;
+        postRestWarmupBlocks = 5;
+        lastRestDurationTicks = 0;
+        nextBagToolCheckTick = 0L;
+        staggerReleaseTicks = 0;
+        staggerW = staggerS = staggerA = staggerD = false;
         unexpectedGuiTicks = 0;
         walkingToSpot = null;
         walkingForTarget = null;
@@ -639,13 +834,22 @@ public final class AutoDigController {
         offTargetGraceTicks = 0;
         blockedAimTicks = 0;
         activeTargetRetryCount = 0;
+        pendingToolSwapSlot = -1;
         layerLockBypassUntilTick = -100L;
         isBreakingActive = false;
         sweepCarryAttack = false;
         postBreakReleaseLag = 0;
         lmbHoldStartTick = -1L;
         lmbBlocksInHold = 0;
+        pendingBenchDropBreath = false;
+        clearTransientDigSubstates();
         activeWaterAnchor = null;
+        waterTreadJumpDown = false;
+        waterTreadHoldTicks = 0;
+        strayCrosshairReqTicks = 1;
+        approachMinHoldTicks = 0;
+        staggerReleaseTicks = 0;
+        staggerW = staggerS = staggerA = staggerD = false;
         deepAfkPauseActive = false;
         deepAfkInitialTicks = 0;
         intentionalRestUntilTick = -100L;
@@ -714,6 +918,7 @@ public final class AutoDigController {
                 postBreakReleaseLag = 0;
                 lmbHoldStartTick = -1L;
                 lmbBlocksInHold = 0;
+                clearTransientDigSubstates();
                 activeWaterAnchor = null;
                 deepAfkPauseActive = false;
                 deepAfkInitialTicks = 0;
@@ -822,7 +1027,8 @@ public final class AutoDigController {
             StaffSafetyGuard.consumeObstructionAlert();
         }
 
-        if (cfg.pauseOnNearbyPlayer && (localTick % 5L == 0L)) {
+        if (cfg.pauseOnNearbyPlayer && localTick >= nextNearbyPlayerCheckTick) {
+            nextNearbyPlayerCheckTick = localTick + HumanRhythmEngine.exGaussianTicksUnpaced(5.2, 0.9, 1.1, 3, 9);
             AbstractClientPlayer nearby = StaffSafetyGuard.findNearbyRealPlayer(mc, cfg.nearbyPlayerPauseRadius);
             if (nearby != null) {
                 pauseDigWithNotice(mc, "§e[Sleek] Digger paused — nearby player detected (" + nearby.getName().getString() + ")");
@@ -976,10 +1182,10 @@ public final class AutoDigController {
                     if (++unexpectedGuiTicks >= unexpectedGuiCloseDelay) {
                         player.closeContainer();
                         if (activeTarget != null) {
-                            skippedUntilTick.put(activeTarget.pos(), localTick + 160L);
+                            skippedUntilTick.put(activeTarget.pos(), localTick + jitterBackoffTicks(160L));
                             activeTarget = null;
                         }
-                        badStandUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + 180L);
+                        badStandUntilTick.put(HumanNavigator.getPlayerFeetPos(player), localTick + jitterBackoffTicks(180L));
                         unexpectedGuiTicks = 0;
                         cooldownTicks = HumanRhythmEngine.exGaussianTicks(5.0, 1.0, 1.3, 4, 9);
                     }
@@ -1032,6 +1238,7 @@ public final class AutoDigController {
                 lmbHoldStartTick = -1L;
                 lmbBlocksInHold = 0;
                 HumanPlacer.releaseAttackKey(mc);
+                HumanLookController.applyReleaseMicroLift(player);
             } else if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
                 if (!HumanPlacer.performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(),
                         false, ClickArbiter.Source.AUTO_DIG)) {
@@ -1039,7 +1246,11 @@ public final class AutoDigController {
                     sweepCarryAttack = false;
                     lmbHoldStartTick = -1L;
                     lmbBlocksInHold = 0;
+                } else {
+                    HumanLookController.tickDigReactionCoast(player);
                 }
+            } else {
+                HumanLookController.tickDigReactionCoast(player);
             }
         } else if (sweepCarryAttack && activeTarget != null && isBreakingActive) {
             if (!isLiveCrosshairSafeToHoldAttack(mc, player, level, cfg, true)) {
@@ -1069,19 +1280,65 @@ public final class AutoDigController {
             }
         }
 
+        // Always advance 1-tick diagonal key release & onset staggers BEFORE any early-return branches
+        // (pendingSweepReactTicks / cooldownTicks) so staggered diagonal keys never get stuck held!
+        tickStaggeredDigKeyRelease(mc);
+        tickStaggeredDigKeyOnset(mc);
+
+        // Natural 1-2 tick proprioceptive/visual break-confirmation lag before accelerating into
+        // the next continuous LMB sweep-carry arc (eliminates 100% Tick-0 ballistic launch signature).
+        if (pendingSweepReactTicks > 0) {
+            boolean safeReactHold = isLiveCrosshairSafeToHoldAttack(mc, player, level, cfg, true);
+            boolean targetStillValid = pendingSweepReactTarget != null
+                    && level.isLoaded(pendingSweepReactTarget.pos())
+                    && needsExcavation(level, pendingSweepReactTarget.pos(), level.getBlockState(pendingSweepReactTarget.pos()));
+            if (!safeReactHold || !targetStillValid) {
+                pendingSweepReactTicks = 0;
+                pendingSweepReactTarget = null;
+                sweepCarryAttack = false;
+                isBreakingActive = false;
+                lmbHoldStartTick = -1L;
+                lmbBlocksInHold = 0;
+                HumanPlacer.releaseAttackKey(mc);
+            } else if (--pendingSweepReactTicks <= 0) {
+                DigTarget launchTarget = pendingSweepReactTarget;
+                pendingSweepReactTarget = null;
+                if (mc.options != null) {
+                    mc.options.keyAttack.setDown(true);
+                }
+                beginAimAtTarget(mc, player, level, cfg, launchTarget, true);
+                updateDigMovement(mc, player, level, cfg);
+                return;
+            } else {
+                // Coast gently with damped pre-break inertia during the confirmation dwell instead of freezing at 0 deg/t
+                HumanLookController.tickDigReactionCoast(player);
+                if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
+                    HumanPlacer.performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(),
+                            false, ClickArbiter.Source.AUTO_DIG);
+                } else if (mc.options != null) {
+                    mc.options.keyAttack.setDown(true);
+                }
+                return;
+            }
+        }
+
         // Drain dirty section scanner smoothly within strict ~0.75ms/tick budget
         stepSectionStatsIfNeeded(level);
 
-        // Chest logistics: dump mined bulk items when bag is nearly full, or fetch tools/XP/food
+        // Chest logistics: dump mined bulk items when bag is nearly full (organic per-bout slot threshold)
         if (!isBreakingActive && !player.hasInfiniteMaterials() && SurvivalSupplyManager.getTaggedCount() > 0) {
             Inventory digInv = player.getInventory();
             int freeSlots = SurvivalSupplyManager.getFreeBagSlots(digInv);
             boolean preserveBp = chainToBuild || BlueprintManager.hasPlacement();
-            boolean needDump = cfg.autoDumpDigInventory && freeSlots <= 2
+            boolean needDump = cfg.autoDumpDigInventory && freeSlots <= bagDumpFreeSlotThreshold
                     && SurvivalSupplyManager.hasDumpableDigItems(player, preserveBp);
             boolean needFood = cfg.autoEat && SurvivalSupplyManager.needsFoodFromChest(mc);
             if (needDump || needFood) {
                 if (SurvivalSupplyManager.tryStartDigLogistics(mc, needDump, true, needFood, preserveBp)) {
+                    if (needDump) {
+                        bagDumpFreeSlotThreshold = DigPlannerMath.sampleBagDumpFreeSlotThreshold(
+                                RNG, HumanRhythmEngine.getFatigueLevel());
+                    }
                     HumanPlacer.releaseAttackKey(mc);
                     releaseDigMovementKeys(mc);
                     activeTarget = null;
@@ -1117,15 +1374,17 @@ public final class AutoDigController {
 
             boolean handoffReady = false;
             if (!recoveringWalk
-                    && (localTick % 2L == 0L)
+                    && localTick >= nextHandoffCheckTick
                     && player.onGround()
                     && !player.isInWater()
                     && walkingToSpot != null
                     && !HumanNavigator.isAdjacentToLava(level, HumanNavigator.getPlayerFeetPos(player))) {
+                nextHandoffCheckTick = localTick + HumanRhythmEngine.exGaussianTicksUnpaced(2.8, 0.65, 0.75, 2, 6);
                 double maxReach = ReachCheck.getBreakReach(4.2);
                 double remDist = Math.hypot(walkingToSpot.getX() + 0.5 - player.getX(), walkingToSpot.getZ() + 0.5 - player.getZ());
-                boolean nearGoal = remDist <= 1.55 && Math.abs(walkingToSpot.getY() - player.getY()) <= 0.75;
-                boolean enRoute = remDist > 3.5;
+                boolean nearGoal = remDist <= activeWalkHandoff.nearGoalDist()
+                        && Math.abs(walkingToSpot.getY() - player.getY()) <= 0.75;
+                boolean enRoute = remDist > activeWalkHandoff.enRouteMinDist();
                 if (nearGoal || enRoute) {
                     DigTarget early = findBestVisibleDigTarget(player, level, cfg);
                     BlockPos feetUnder = HumanNavigator.getPlayerFeetPos(player).below();
@@ -1154,7 +1413,9 @@ public final class AutoDigController {
                         && !HumanNavigator.isAdjacentToLava(level, HumanNavigator.getPlayerFeetPos(player))) {
                     double remSq = player.position().distanceToSqr(
                             walkingToSpot.getX() + 0.5, walkingToSpot.getY(), walkingToSpot.getZ() + 0.5);
-                    if (remSq <= 2.4 * 2.4 && level.isLoaded(walkingForTarget)) {
+                    double prepDist = activeWalkHandoff.prepToolDist();
+                    double preAimDist = activeWalkHandoff.preAimDist();
+                    if (remSq <= prepDist * prepDist && level.isLoaded(walkingForTarget)) {
                         BlockState upcomingState = level.getBlockState(walkingForTarget);
                         if (needsExcavation(level, walkingForTarget, upcomingState)) {
                             int prepSlot = HumanPlacer.findBestToolHotbarSlot(level, walkingForTarget, player.getInventory(), upcomingState);
@@ -1162,7 +1423,7 @@ public final class AutoDigController {
                                 HumanHotbarController.stepTowardSlot(player, prepSlot, false);
                             }
                             if (!HumanLookController.isActive() && player.onGround()
-                                    && remSq <= 0.65 * 0.65
+                                    && remSq <= preAimDist * preAimDist
                                     && Math.abs(walkingToSpot.getY() - player.getY()) <= 0.35) {
                                 BlockPos feetUnder = HumanNavigator.getPlayerFeetPos(player).below();
                                 FaceChoice preFace = findBestVisibleDigFaceResult(
@@ -1204,9 +1465,9 @@ public final class AutoDigController {
                 }
 
                 if (HumanNavigator.didLastWalkFail()) {
-                    if (failedSpotSnap != null) badStandUntilTick.put(failedSpotSnap, localTick + 220L);
-                    if (failedTargetSnap != null) skippedUntilTick.put(failedTargetSnap, localTick + 110L);
-                    if (finishedMacroSec != null) badMacroSectionUntilTick.put(finishedMacroSec, localTick + 200L);
+                    if (failedSpotSnap != null) badStandUntilTick.put(failedSpotSnap, localTick + jitterBackoffTicks(220L));
+                    if (failedTargetSnap != null) skippedUntilTick.put(failedTargetSnap, localTick + jitterBackoffTicks(110L));
+                    if (finishedMacroSec != null) badMacroSectionUntilTick.put(finishedMacroSec, localTick + jitterBackoffTicks(200L));
                     justArrivedForTarget = null;
                     walkingToSpot = null;
                     walkingForTarget = null;
@@ -1231,7 +1492,7 @@ public final class AutoDigController {
                             precisionCenteredCurrentArrival = false;
                         }
                         justArrivedSpot = walkingToSpot;
-                        justArrivedSpotUntilTick = localTick + 45L;
+                        justArrivedSpotUntilTick = localTick + jitterBackoffTicks(45L);
                     }
                     walkingToSpot = null;
                     walkingForTarget = null;
@@ -1298,18 +1559,72 @@ public final class AutoDigController {
             return;
         }
 
+        // Tick smooth authentic hotbar scroll/hotkey reach every tick until tool arrives in hand
+        if (pendingToolSwapSlot >= 0) {
+            if (HumanHotbarController.stepTowardSlot(player, pendingToolSwapSlot, false)) {
+                pendingToolSwapSlot = -1;
+                hotbarSwapDelay = Math.max(hotbarSwapDelay,
+                        HumanRhythmEngine.exGaussianTicks(0.9 + (1.0 - cfg.buildSpeed) * 0.85, 0.35, 0.45, 0, 3));
+            } else {
+                stabilizeWaterAndIceIfNeeded(mc, player, level, activeTarget == null);
+                updateDigMovement(mc, player, level, cfg);
+                return;
+            }
+        }
+
         if (hotbarSwapDelay > 0) {
+            // True parallel hand-eye overlap: when eyes lead the tool swap by 1 tick (-1), begin slewing
+            // smoothly on the final hotbar delay tick while still strictly forbidding clicks until swap finishes.
+            if (pendingEyeLeadSwap && hotbarSwapDelay == 1 && activeTarget != null && !HumanLookController.isActive()) {
+                pendingEyeLeadSwap = false;
+                HumanLookController.aimAtDigSweep(
+                        activeTarget.hitPoint(), pendingAimDesyncRadius, false,
+                        cfg.buildSpeed, activeBreakPace);
+                if (lookMovedAtLocalTick != localTick) {
+                    aimTicks++;
+                    lookMovedAtLocalTick = localTick;
+                    HumanLookController.tick(player);
+                }
+            }
             hotbarSwapDelay--;
             stabilizeWaterAndIceIfNeeded(mc, player, level, activeTarget == null);
             updateDigMovement(mc, player, level, cfg);
             return;
         }
 
+        if (pendingEyeLeadSwap && activeTarget != null && !HumanLookController.isActive()) {
+            pendingEyeLeadSwap = false;
+            HumanLookController.aimAtDigSweep(
+                    activeTarget.hitPoint(), pendingAimDesyncRadius, false,
+                    cfg.buildSpeed, activeBreakPace);
+            if (lookMovedAtLocalTick != localTick) {
+                aimTicks++;
+                lookMovedAtLocalTick = localTick;
+                HumanLookController.tick(player);
+            }
+        }
+
+        // Hand-eye desynchronization: when hotbar swap led the camera sweep by 1-2 ticks, launch sweep cleanly
+        if (pendingAimDesyncTicks > 0) {
+            if (activeTarget == null) {
+                pendingAimDesyncTicks = 0;
+            } else if (--pendingAimDesyncTicks <= 0) {
+                HumanLookController.aimAtDigSweep(
+                        activeTarget.hitPoint(), pendingAimDesyncRadius, pendingAimDesyncCarry,
+                        cfg.buildSpeed, activeBreakPace);
+                if (lookMovedAtLocalTick != localTick) {
+                    aimTicks++;
+                    lookMovedAtLocalTick = localTick;
+                    HumanLookController.tick(player);
+                }
+            }
+        }
+
         // Rare natural ambient glance between mining bouts
         if (activeActionIsLookOnly) {
             HumanPlacer.releaseAttackKey(mc);
             releaseDigMovementKeys(mc);
-            if (++aimTicks > 24) {
+            if (++aimTicks > activeLookOnlyMaxTicks) {
                 activeActionIsLookOnly = false;
                 microHabitsTargetPt = null;
                 cooldownTicks = HumanRhythmEngine.exGaussianTicks(2.2, 0.6, 0.8, 1, 5);
@@ -1383,9 +1698,9 @@ public final class AutoDigController {
             QuarryPlannerMath.SectionCoord arriveSec = new QuarryPlannerMath.SectionCoord(
                     arriveTargetSnap.getX() >> 4, arriveTargetSnap.getY() >> 4, arriveTargetSnap.getZ() >> 4);
             if (justArrivedSpot != null) {
-                badStandUntilTick.put(justArrivedSpot, localTick + 180L);
+                badStandUntilTick.put(justArrivedSpot, localTick + jitterBackoffTicks(180L));
             }
-            skippedUntilTick.put(arriveTargetSnap, localTick + 95L);
+            skippedUntilTick.put(arriveTargetSnap, localTick + jitterBackoffTicks(95L));
             justArrivedForTarget = null;
             justArrivedSpot = null;
             consecutiveNoDigWalks++;
@@ -1396,7 +1711,7 @@ public final class AutoDigController {
                 return;
             }
         } else if (justArrivedSpot != null) {
-            badStandUntilTick.put(justArrivedSpot, localTick + 140L);
+            badStandUntilTick.put(justArrivedSpot, localTick + jitterBackoffTicks(140L));
             justArrivedSpot = null;
             if (QuarryPlannerMath.shouldTriggerWalkLoopRecovery(
                     consecutiveWalkFailures, consecutiveNoDigWalks, localTick - lastProgressTick)) {
@@ -1408,7 +1723,7 @@ public final class AutoDigController {
         // After exhausting all reachable blocks from an elevated tower, check lower layers in reach before stepping off
         if (ScaffoldController.isOnTower()) {
             if (localTick >= layerLockBypassUntilTick) {
-                layerLockBypassUntilTick = localTick + 35L;
+                layerLockBypassUntilTick = localTick + jitterBackoffTicks(35L);
                 DigTarget relaxedTowerTarget = findBestVisibleDigTarget(player, level, cfg);
                 if (relaxedTowerTarget != null && beginAimAtTarget(mc, player, level, cfg, relaxedTowerTarget, true)) {
                     return;
@@ -1517,14 +1832,14 @@ public final class AutoDigController {
             badLavaPlugUntilTick.clear();
             badMacroSectionUntilTick.clear();
             HumanNavigator.softReset(mc);
-            cooldownTicks = 10;
+            cooldownTicks = HumanRhythmEngine.exGaussianTicks(9.5, 2.2, 3.0, 6, 16);
         } else if (localTick - lastProgressTick >= 120L && localTick - lastSoftRestartTick >= 200L) {
             softRestartDigger(mc, "planner/pathfinding stall");
         } else if (localTick >= layerLockBypassUntilTick) {
-            layerLockBypassUntilTick = localTick + 200L;
+            layerLockBypassUntilTick = localTick + jitterBackoffTicks(200L);
             SleekClient.debugLog("[Sleek] Temporarily relaxing top-layer lock to break digger stall");
             statusText = "RECALCULATING...";
-            cooldownTicks = 4;
+            cooldownTicks = HumanRhythmEngine.exGaussianTicks(3.8, 0.9, 1.2, 2, 7);
         } else {
             statusText = "CANT REACH DIG";
             cooldownTicks = HumanRhythmEngine.exGaussianTicks(16.0, 4.0, 5.0, 10, 32);
@@ -1577,7 +1892,8 @@ public final class AutoDigController {
             return true;
         }
 
-        if (!player.getAbilities().invulnerable && (localTick % 5L == 0L)) {
+        if (!player.getAbilities().invulnerable && localTick >= nextHazardEntityCheckTick) {
+            nextHazardEntityCheckTick = localTick + HumanRhythmEngine.exGaussianTicksUnpaced(5.0, 0.9, 1.0, 3, 8);
             var creepers = level.getEntitiesOfClass(
                     Creeper.class,
                     player.getBoundingBox().inflate(7.5),
@@ -1693,9 +2009,11 @@ public final class AutoDigController {
         boolean preserveBp = chainToBuild || BlueprintManager.hasPlacement();
 
         // Survival backpack tool upgrade intelligence (pulls Diamond/Netherite/fast tools from bag!)
-        if (!player.hasInfiniteMaterials()) {
+        // Throttled with an organic recognition beat so inventory swaps don't fire instantaneously on tick 0 of every block.
+        if (!player.hasInfiniteMaterials() && localTick >= nextBagToolCheckTick) {
             Item betterBagTool = SurvivalSupplyManager.findBetterToolInBag(level, next.pos(), inv, targetState);
             if (betterBagTool != null && SurvivalSupplyManager.tryStartBagSwap(mc, betterBagTool)) {
+                nextBagToolCheckTick = localTick + HumanRhythmEngine.exGaussianTicksUnpaced(8.0, 2.0, 2.5, 5, 16);
                 HumanPlacer.releaseAttackKey(mc);
                 releaseDigMovementKeys(mc);
                 sweepCarryAttack = false;
@@ -1706,6 +2024,7 @@ public final class AutoDigController {
                 statusText = SurvivalSupplyManager.getStatusText();
                 return true;
             }
+            nextBagToolCheckTick = localTick + HumanRhythmEngine.exGaussianTicksUnpaced(5.0, 1.3, 1.8, 2, 11);
         }
 
         ItemStack chosenTool = inv.getItem(next.toolSlot());
@@ -1732,7 +2051,7 @@ public final class AutoDigController {
             lmbHoldStartTick = -1L;
             lmbBlocksInHold = 0;
             statusText = "TOOL LOW — NEED XP";
-            cooldownTicks = 20;
+            cooldownTicks = HumanRhythmEngine.exGaussianTicks(18.0, 4.0, 5.0, 12, 30);
             return true;
         }
 
@@ -1752,22 +2071,61 @@ public final class AutoDigController {
             }
         }
 
-        boolean toolSwitched = inv.getSelectedSlot() != next.toolSlot();
+        int curSelectedSlot = inv.getSelectedSlot();
+        int effectiveSlot = next.toolSlot();
+        boolean toolSwitched = curSelectedSlot != effectiveSlot;
+        wrongToolRealizeTicks = 0;
+        wrongToolDesiredSlot = -1;
+
+        // Occasional human wrong-tool realization lag (1-3 ticks) on safe non-drop-requiring soft blocks
+        // (e.g., hitting surprise dirt/gravel with pickaxe briefly before realizing and swapping to shovel).
+        if (cfg.microMistakes && toolSwitched && !targetState.requiresCorrectToolForDrops()
+                && !(targetState.is(Blocks.GRASS_BLOCK) || targetState.is(Blocks.MYCELIUM) || targetState.is(Blocks.PODZOL))) {
+            ItemStack curStack = inv.getItem(curSelectedSlot);
+            boolean curSafe = player.hasInfiniteMaterials() || !XpBottleRepairController.isToolCriticallyLow(curStack);
+            float curProg = targetState.getDestroyProgress(player, level, next.pos());
+            if (curSafe && curProg >= 0.04f && curProg < 0.80f) {
+                int realize = DigPlannerMath.computeWrongToolRealizationTicks(
+                        consecutiveBurst >= 2 || sweepCarryAttack,
+                        HumanRhythmEngine.getFatigueLevel(),
+                        HumanRhythmEngine.getVolatilityScale(),
+                        RNG.nextDouble());
+                if (realize > 0) {
+                    wrongToolRealizeTicks = realize;
+                    wrongToolDesiredSlot = effectiveSlot;
+                    effectiveSlot = curSelectedSlot;
+                    toolSwitched = false;
+                }
+            }
+        }
+
+        int handEyeDesync = 0;
+        pendingEyeLeadSwap = false;
         if (toolSwitched) {
             HumanPlacer.releaseAttackKey(mc);
             sweepCarryAttack = false;
             lmbHoldStartTick = -1L;
             lmbBlocksInHold = 0;
-            HumanHotbarController.stepTowardSlot(player, next.toolSlot(), false);
-            hotbarSwapDelay = HumanRhythmEngine.exGaussianTicks(1.5 + (1.0 - cfg.buildSpeed) * 1.4, 0.45, 0.65, 1, 4);
             consecutiveBurst = 0;
+            int matSwitchCost = HumanRhythmEngine.materialSwitchCostTicks(false);
+            handEyeDesync = DigPlannerMath.computeSignedHandEyeOverlapTicks(RNG, true, HumanRhythmEngine.getFatigueLevel());
+            if (HumanHotbarController.stepTowardSlot(player, effectiveSlot, false)) {
+                pendingToolSwapSlot = -1;
+                int baseSwap = HumanRhythmEngine.exGaussianTicks(0.9 + (1.0 - cfg.buildSpeed) * 0.9, 0.35, 0.45, 0, 3);
+                hotbarSwapDelay = Math.min(5, baseSwap + (matSwitchCost >= 3 ? 1 : 0));
+            } else {
+                pendingToolSwapSlot = effectiveSlot;
+                hotbarSwapDelay = 0;
+            }
+        } else {
+            pendingToolSwapSlot = -1;
         }
 
         activeTarget = next;
-        activeToolSlot = next.toolSlot();
+        activeToolSlot = effectiveSlot;
         activeDestroyProgress = targetState.getDestroyProgress(player, level, next.pos());
         activeBreakPace = DigPlannerMath.classifyBreakPace(activeDestroyProgress);
-        activeTargetRetryCount = 0;
+        refreshPerTargetNoiseAndThresholds(level, player);
         activeWaterAnchor = player.isInWater() ? player.position() : null;
         aimTicks = 0;
         settleTicks = 0;
@@ -1795,19 +2153,49 @@ public final class AutoDigController {
             lmbHoldStartTick = -1L;
             lmbBlocksInHold = 0;
             isBreakingActive = false;
-            // Minimum-jerk sweeps already decelerate cleanly to zero velocity at arrival:
-            // click naturally as crosshair lands (0t on normal turns, 1t max on sharp >75° turns)
-            // instead of staring dead-still at the block before pressing LMB.
-            requiredSettleTicks = DigPlannerMath.isWideTurn(gazeDot) ? 1 : 0;
+            requiredSettleTicks = DigPlannerMath.computeVptDigSettleTicks(
+                    gazeDot, false, toolSwitched, consecutiveBurst,
+                    cfg.buildSpeed, HumanRhythmEngine.getFatigueLevel(), RNG.nextDouble());
         }
 
+        // Cognitive visual-acquisition beat on blind turns (> ~96° behind the player's peripheral FOV)
+        // plus rare physical mouse-pad recenter lift after >175° cumulative same-direction yaw turns.
+        double fatigueForDelay = HumanRhythmEngine.getFatigueLevel();
+        int outOfFovDelay = carryNow
+                ? 0
+                : DigPlannerMath.computeOutOfFovReactionDelayTicks(
+                        gazeDot, fatigueForDelay, cfg.buildSpeed, RNG.nextDouble());
+        int mousePadLiftDelay = carryNow
+                ? 0
+                : DigPlannerMath.computeMousePadLiftPauseTicks(
+                        HumanLookController.getCumulativeSameDirYawDeg(), fatigueForDelay, RNG.nextDouble());
+        if (mousePadLiftDelay > 0) {
+            HumanLookController.resetCumulativeSameDirYaw();
+        }
+        int totalAimDelay = Math.max(Math.max(handEyeDesync, outOfFovDelay), mousePadLiftDelay);
+
         double digRadius = RedstonePlacementRules.estimateAimTargetRadius(level, next.pos(), next.face());
-        HumanLookController.aimAtDigSweep(next.hitPoint(), digRadius, carryNow, cfg.buildSpeed, activeBreakPace);
-        // Never double-tick HumanLookController within the same game tick
-        if (stepFirstTick && lookMovedAtLocalTick != localTick) {
-            aimTicks++;
-            lookMovedAtLocalTick = localTick;
-            HumanLookController.tick(player);
+        if (totalAimDelay > 0 && !carryNow) {
+            pendingAimDesyncTicks = totalAimDelay;
+            pendingAimDesyncRadius = digRadius;
+            pendingAimDesyncCarry = false;
+            pendingEyeLeadSwap = false;
+        } else if (handEyeDesync < 0 && !carryNow && (pendingToolSwapSlot >= 0 || hotbarSwapDelay > 1)) {
+            // Eyes lead the hotbar swap by 1 tick: hold sweep until final tick of hotbarSwapDelay
+            pendingAimDesyncTicks = 0;
+            pendingAimDesyncRadius = digRadius;
+            pendingAimDesyncCarry = false;
+            pendingEyeLeadSwap = true;
+        } else {
+            pendingAimDesyncTicks = 0;
+            pendingEyeLeadSwap = false;
+            HumanLookController.aimAtDigSweep(next.hitPoint(), digRadius, carryNow, cfg.buildSpeed, activeBreakPace);
+            // Never double-tick HumanLookController within the same game tick
+            if (stepFirstTick && lookMovedAtLocalTick != localTick) {
+                aimTicks++;
+                lookMovedAtLocalTick = localTick;
+                HumanLookController.tick(player);
+            }
         }
         if (next.effective3x3()) {
             statusText = "DIGGING (3x3)";
@@ -1824,6 +2212,25 @@ public final class AutoDigController {
     private static boolean handleCompletedDigTarget(Minecraft mc, LocalPlayer player, ClientLevel level, SleekConfig cfg) {
         BlockPos pos = activeTarget.pos();
         boolean was3x3 = activeTarget.effective3x3();
+        float completedProg = activeDestroyProgress;
+        double fatigueNow = HumanRhythmEngine.getFatigueLevel();
+        float refProg = expectedDestroyProgress > 1.0e-4f ? expectedDestroyProgress : lastDugDestroyProgress;
+        boolean unexpectedSoftBreak = DigPlannerMath.isUnexpectedSoftBreak(refProg, completedProg, fatigueNow);
+        lastDugDestroyProgress = completedProg > 0.0f ? completedProg : lastDugDestroyProgress;
+        if (completedProg > 0.0f) {
+            expectedDestroyProgress = DigPlannerMath.updateExpectedDestroyProgress(
+                    expectedDestroyProgress, completedProg, fatigueNow);
+        }
+        digAttemptCounter++;
+        if (postRestWarmupBlocks < 5) {
+            postRestWarmupBlocks++;
+        }
+        wrongToolRealizeTicks = 0;
+        wrongToolDesiredSlot = -1;
+        boolean hadLeadOnCompleted = activeHadAnticipatoryLead;
+        activeHadAnticipatoryLead = false;
+        pendingAimDesyncTicks = 0;
+        pendingEyeLeadSwap = false;
         lastDugFace = activeTarget.face();
         prevDugPos = lastDugPos;
         lastDugPos = pos;
@@ -1855,28 +2262,58 @@ public final class AutoDigController {
         markSectionsDirtyAround(pos, was3x3 ? 2 : 1);
         stepSectionStatsIfNeeded(level);
 
-        // Empirical OpenAI VPT continuous LMB sweep-carry (85.4% overall; angle curve 0-80° + Log-Normal hold fatigue)
+        // Peek next candidate first so micro-break timing can align naturally with cognitive task boundaries
         DigTarget peekNext = findBestVisibleDigTarget(player, level, cfg);
         peekedNextTarget = peekNext;
+        boolean atTaskBoundary = peekNext == null
+                || peekNext.pos().getY() != pos.getY()
+                || peekNext.pos().distManhattan(pos) >= 2
+                || peekNext.toolSlot() != player.getInventory().getSelectedSlot();
+
+        // Always advance focus-epoch drift & rest readiness on EVERY completed block (including LMB sweep-carry!)
+        boolean sessionRestDue = advanceFocusAndCheckRestDue(player, level, cfg, atTaskBoundary);
+
+        // Empirical OpenAI VPT continuous LMB sweep-carry (85.4% overall; angle curve 0-80° + exact
+        // speed-invariant Log-Normal hold survival hazard + rhythm/fatigue & hardness-surprise coupling)
         boolean safeNow = isLiveCrosshairSafeToHoldAttack(mc, player, level, cfg, true);
         boolean sameTool = peekNext != null && peekNext.toolSlot() == player.getInventory().getSelectedSlot();
         int manhattanHop = peekNext != null ? peekNext.pos().distManhattan(pos) : 99;
         boolean sameBenchOrWall = peekNext != null && (Math.abs(peekNext.pos().getY() - pos.getY()) <= 1
                 || (peekNext.pos().getX() == pos.getX() && peekNext.pos().getZ() == pos.getZ()));
         double sweepAngDeg = 180.0;
+        float nextYawDiffDeg = 0.0f;
+        float nextPitchDiffDeg = 0.0f;
+        double hardnessJumpRatio = 1.0;
+        int nextEstTicks = 8;
         if (peekNext != null) {
             Vec3 toNext = peekNext.hitPoint().subtract(player.getEyePosition());
             double len = toNext.length();
             if (len > 1.0e-5) {
                 double dot = Mth.clamp(player.getViewVector(1.0f).dot(toNext.scale(1.0 / len)), -1.0, 1.0);
                 sweepAngDeg = Math.toDegrees(Math.acos(dot));
+                double horiz = Math.hypot(toNext.x, toNext.z);
+                float tgtYaw = (float) (Math.toDegrees(Math.atan2(toNext.z, toNext.x)) - 90.0);
+                float tgtPitch = Mth.clamp((float) (-Math.toDegrees(Math.atan2(toNext.y, horiz))), -90.0f, 90.0f);
+                nextYawDiffDeg = Mth.wrapDegrees(tgtYaw - player.getYRot());
+                nextPitchDiffDeg = tgtPitch - player.getXRot();
+            }
+            if (level.isLoaded(peekNext.pos())) {
+                float nextProg = level.getBlockState(peekNext.pos()).getDestroyProgress(player, level, peekNext.pos());
+                nextEstTicks = DigPlannerMath.estimateBreakTicks(nextProg);
+                if (nextProg > 1.0e-4f && completedProg > 1.0e-4f) {
+                    // Signed break-duration ratio: >1 = next block is harder, <1 = sudden soft surprise
+                    hardnessJumpRatio = Mth.clamp(completedProg / nextProg, 0.05, 20.0);
+                }
             }
         }
         int lmbHoldTicks = lmbHoldStartTick >= 0L ? (int) Math.max(0L, localTick - lmbHoldStartTick) : 0;
         double carryProb = DigPlannerMath.computeVptSweepCarryProbability(
                 sweepAngDeg, manhattanHop, lmbHoldTicks, lmbBlocksInHold,
-                sameTool, sameBenchOrWall, activeBreakPace, cfg.buildSpeed);
-        boolean canSweepNext = safeNow && peekNext != null && RNG.nextDouble() < carryProb;
+                sameTool, sameBenchOrWall, activeBreakPace, cfg.buildSpeed,
+                HumanRhythmEngine.getPaceMultiplier(), HumanRhythmEngine.getFatigueLevel(),
+                hardnessJumpRatio, nextEstTicks);
+        boolean canSweepNext = !sessionRestDue && !pendingBenchDropBreath
+                && safeNow && peekNext != null && RNG.nextDouble() < carryProb;
 
         if (canSweepNext) {
             sweepCarryAttack = true;
@@ -1884,6 +2321,15 @@ public final class AutoDigController {
             consecutiveBurst++;
             HumanRhythmEngine.recordAction(true);
             cooldownTicks = 0;
+            int reactDelay = DigPlannerMath.sampleBreakReactionDelayTicks(
+                    RNG, activeBreakPace, sweepAngDeg, hadLeadOnCompleted,
+                    unexpectedSoftBreak, HumanRhythmEngine.getFatigueLevel());
+            if (reactDelay > 0) {
+                HumanLookController.clearForDigRelease();
+                pendingSweepReactTicks = reactDelay;
+                pendingSweepReactTarget = peekNext;
+                return true;
+            }
             // stepFirstTick=false because caller immediately executes HumanLookController.tick(player) on this Tick 0!
             beginAimAtTarget(mc, player, level, cfg, peekNext, false);
             return true;
@@ -1894,24 +2340,32 @@ public final class AutoDigController {
         sweepCarryAttack = false;
         lmbHoldStartTick = -1L;
         lmbBlocksInHold = 0;
-        int releaseLag = (!safeNow || RNG.nextFloat() < 0.82f) ? 0 : 1;
+        int releaseLag = DigPlannerMath.samplePostBreakReleaseLagTicks(
+                RNG, safeNow, activeBreakPace, HumanRhythmEngine.getFatigueLevel(), unexpectedSoftBreak);
         if (releaseLag <= 0) {
             HumanPlacer.releaseAttackKey(mc);
-            HumanLookController.clear();
-            HumanLookController.applyClickMicroRecoil(player);
+            HumanLookController.clearForDigRelease();
+            HumanLookController.applyReleaseMicroLift(player);
         } else {
             postBreakReleaseLag = releaseLag;
-            HumanLookController.clear();
+            HumanLookController.clearForDigRelease();
         }
 
-        // Rare natural ambient glance between mining bouts (never punching empty air or changeMind glitches)
-        if (cfg.microMistakes && peekNext != null && !player.isInWater() && player.onGround()) {
-            if (localTick >= nextAllowedLookOnlyTick && RNG.nextFloat() < 0.014f) {
+        // Cognitive-boundary & fatigue-coupled natural ambient glance between mining bouts
+        if (!sessionRestDue && cfg.microMistakes && peekNext != null && !player.isInWater() && player.onGround()) {
+            boolean completedBoundary = peekNext.pos().getY() != pos.getY()
+                    || peekNext.pos().distManhattan(pos) >= 2;
+            boolean wasToughBlock = activeBreakPace == DigPlannerMath.BreakPace.SLOW;
+            double glanceProb = DigPlannerMath.computeAmbientGlanceProbability(
+                    HumanRhythmEngine.getFatigueLevel(), HumanRhythmEngine.getPauseScale(),
+                    completedBoundary, wasToughBlock, consecutiveBurst >= 3);
+            if (localTick >= nextAllowedLookOnlyTick && RNG.nextDouble() < glanceProb) {
                 Vec3 glancePt = pickNaturalGlancePoint(mc, player, level, pos);
                 if (glancePt != null) {
                     HumanPlacer.releaseAttackKey(mc);
                     releaseDigMovementKeys(mc);
                     activeActionIsLookOnly = true;
+                    activeLookOnlyMaxTicks = HumanRhythmEngine.exGaussianTicksUnpaced(23.5, 2.5, 3.0, 18, 32);
                     lookOnlyHoldTicks = HumanRhythmEngine.exGaussianTicks(5.0, 1.4, 2.0, 3, 11);
                     aimTicks = 0;
                     microHabitsTargetPt = glancePt;
@@ -1923,7 +2377,14 @@ public final class AutoDigController {
         }
 
         boolean toolSwitched = peekNext != null && peekNext.toolSlot() != player.getInventory().getSelectedSlot();
-        scheduleDigCooldown(mc, player, cfg, true, toolSwitched);
+        double estNextSweepTicks = (peekNext != null)
+                ? DigPlannerMath.computeVptPursuitParams(
+                        nextYawDiffDeg, nextPitchDiffDeg, false, activeBreakPace, cfg.buildSpeed, 0.5, 0.0,
+                        HumanRhythmEngine.getHandednessMultiplier(nextYawDiffDeg),
+                        HumanRhythmEngine.getPaceMultiplier(), cfg.aimSmoothness,
+                        HumanRhythmEngine.getFatigueLevel()).plannedTicks()
+                : 5.0;
+        scheduleDigCooldown(mc, player, cfg, true, toolSwitched, estNextSweepTicks);
         // Leave activeTarget = null during the brief pre-sweep hand-lift pause so we lift finger -> turn -> click
         // smoothly instead of snapping onto the block and staring dead-still while cooldownTicks counts down.
         return false;
@@ -1944,7 +2405,7 @@ public final class AutoDigController {
             HumanPlacer.releaseAttackKey(mc);
             releaseDigMovementKeys(mc);
             markSectionsDirtyAround(pos, 1);
-            skippedUntilTick.put(pos, localTick + 80L);
+            skippedUntilTick.put(pos, localTick + jitterBackoffTicks(80L));
             activeTarget = null;
             isBreakingActive = false;
             sweepCarryAttack = false;
@@ -1977,8 +2438,13 @@ public final class AutoDigController {
                 sweepCarryAttack = false;
                 lmbHoldStartTick = -1L;
                 lmbBlocksInHold = 0;
-                HumanHotbarController.stepTowardSlot(player, activeToolSlot, false);
-                hotbarSwapDelay = HumanRhythmEngine.exGaussianTicks(1.5 + (1.0 - cfg.buildSpeed) * 1.4, 0.45, 0.65, 1, 4);
+                if (HumanHotbarController.stepTowardSlot(player, activeToolSlot, false)) {
+                    pendingToolSwapSlot = -1;
+                    hotbarSwapDelay = HumanRhythmEngine.exGaussianTicks(0.9 + (1.0 - cfg.buildSpeed) * 0.9, 0.35, 0.45, 0, 3);
+                } else {
+                    pendingToolSwapSlot = activeToolSlot;
+                    hotbarSwapDelay = 0;
+                }
                 return;
             }
         }
@@ -1987,13 +2453,12 @@ public final class AutoDigController {
         aimTicks++;
         updateDigMovement(mc, player, level, cfg);
 
-        int maxAimTicks = HumanNavigator.isStandingOnSlipperyFloor(level, player) ? 76 : 52;
-        if (aimTicks > maxAimTicks && !isBreakingActive) {
+        if (aimTicks > activeMaxAimTicks && !isBreakingActive) {
             if (tryInPlaceReAimDigTarget(mc, player, level, cfg, false)) {
                 return;
             }
             HumanPlacer.releaseAttackKey(mc);
-            skippedUntilTick.put(pos, localTick + 65L);
+            skippedUntilTick.put(pos, localTick + jitterBackoffTicks(65L));
             activeTarget = null;
             activeTargetRetryCount = 0;
             sweepCarryAttack = false;
@@ -2016,7 +2481,7 @@ public final class AutoDigController {
             if (activeTarget.effective3x3()
                     && !is3x3PlaneSafe(level, player, pos, bhr.getDirection(), cfg.dig3x3AllowBoundarySpill)) {
                 HumanPlacer.releaseAttackKey(mc);
-                skippedUntilTick.put(pos, localTick + 80L);
+                skippedUntilTick.put(pos, localTick + jitterBackoffTicks(80L));
                 activeTarget = null;
                 activeTargetRetryCount = 0;
                 isBreakingActive = false;
@@ -2037,16 +2502,27 @@ public final class AutoDigController {
                 HumanNavigator.releaseIceBrakeKeys(mc);
 
                 boolean itemFree = !player.isUsingItem();
-                boolean aimReady = HumanLookController.isDigCrosshairReady(sweepCarryAttack ? 4.2f : 3.5f, sweepCarryAttack)
+                double curAimRadius = RedstonePlacementRules.estimateAimTargetRadius(level, pos, bhr.getDirection());
+                double eyeToTargetDist = player.getEyePosition().distanceTo(activeTarget.hitPoint());
+                float dynTolDeg = DigPlannerMath.computeDynamicAimReadyTolDeg(
+                        eyeToTargetDist, curAimRadius, sweepCarryAttack);
+                boolean aimReady = HumanLookController.isDigCrosshairReady(dynTolDeg, sweepCarryAttack)
                         || (!HumanLookController.isSwingInProgress()
                         && !HumanLookController.hasPendingCounts()
                         && aimTicks > Math.max(8, HumanLookController.getPlannedSwingTicks() + 2));
                 if (itemFree && aimReady && ++settleTicks >= requiredSettleTicks) {
+                    boolean freshClick = !sweepCarryAttack;
                     if (HumanPlacer.performLegitAttackBlock(mc, player, pos, bhr.getDirection(),
-                            !sweepCarryAttack, ClickArbiter.Source.AUTO_DIG)) {
+                            freshClick, ClickArbiter.Source.AUTO_DIG)) {
                         lastInteractionClickTick = localTick;
+                        lastDugBlock = curState.getBlock();
+                        activeDestroyProgress = curState.getDestroyProgress(player, level, pos);
+                        activeBreakPace = DigPlannerMath.classifyBreakPace(activeDestroyProgress);
                         isBreakingActive = true;
                         miningTicks = 0;
+                        if (freshClick) {
+                            HumanLookController.applyClickMicroRecoil(player);
+                        }
                         if (lmbHoldStartTick < 0L) {
                             lmbHoldStartTick = localTick;
                             lmbBlocksInHold = 1;
@@ -2055,18 +2531,47 @@ public final class AutoDigController {
                 }
             } else {
                 miningTicks++;
+                lastDugBlock = curState.getBlock();
                 if (lmbHoldStartTick < 0L) {
                     lmbHoldStartTick = localTick;
                     lmbBlocksInHold = Math.max(1, lmbBlocksInHold);
                 }
+                // Human wrong-tool realization: after 1-3 ticks on a surprise soft block with the wrong tool,
+                // register the slower break speed, lift LMB, and swap cleanly to the optimal tool.
+                if (wrongToolRealizeTicks > 0 && wrongToolDesiredSlot >= 0 && miningTicks >= wrongToolRealizeTicks) {
+                    int desiredSlot = wrongToolDesiredSlot;
+                    wrongToolRealizeTicks = 0;
+                    wrongToolDesiredSlot = -1;
+                    activeToolSlot = desiredSlot;
+                    HumanPlacer.releaseAttackKey(mc);
+                    HumanLookController.applyReleaseMicroLift(player);
+                    isBreakingActive = false;
+                    sweepCarryAttack = false;
+                    lmbHoldStartTick = -1L;
+                    lmbBlocksInHold = 0;
+                    consecutiveBurst = 0;
+                    settleTicks = 0;
+                    requiredSettleTicks = HumanRhythmEngine.exGaussianTicks(0.9, 0.35, 0.4, 0, 2);
+                    if (HumanHotbarController.stepTowardSlot(player, desiredSlot, false)) {
+                        pendingToolSwapSlot = -1;
+                        hotbarSwapDelay = HumanRhythmEngine.exGaussianTicks(0.9 + (1.0 - cfg.buildSpeed) * 0.85, 0.35, 0.45, 0, 3);
+                    } else {
+                        pendingToolSwapSlot = desiredSlot;
+                        hotbarSwapDelay = 0;
+                    }
+                    return;
+                }
+                double perceivedBreakFrac = DigPlannerMath.computePerceivedBreakFraction(
+                        miningTicks, activeDestroyProgress, expectedDestroyProgress, activeBreakEstBias);
                 double breakFrac = activeDestroyProgress > 0.0f
                         ? Mth.clamp((miningTicks + 1) * (double) activeDestroyProgress, 0.0, 1.0)
                         : 0.0;
+                Vec3 eyeNow = player.getEyePosition();
                 Vec3 nextLeadPt = null;
                 for (BlockPos leadPos : thoughtPathTargets) {
                     if (!leadPos.equals(pos) && level.isLoaded(leadPos)
                             && needsExcavation(level, leadPos, level.getBlockState(leadPos))) {
-                        nextLeadPt = Vec3.atCenterOf(leadPos);
+                        nextLeadPt = computeNaturalBlockPoint(leadPos, eyeNow);
                         break;
                     }
                 }
@@ -2075,14 +2580,51 @@ public final class AutoDigController {
                         && needsExcavation(level, peekedNextTarget.pos(), level.getBlockState(peekedNextTarget.pos()))) {
                     nextLeadPt = peekedNextTarget.hitPoint();
                 }
-                if (nextLeadPt == null && breakFrac >= 0.55) {
+                if (nextLeadPt == null && perceivedBreakFrac >= 0.55) {
                     BlockPos quickLead = findImmediateAnticipatoryLeadPos(level, player, pos);
                     if (quickLead != null) {
-                        nextLeadPt = Vec3.atCenterOf(quickLead);
+                        nextLeadPt = computeNaturalBlockPoint(quickLead, eyeNow);
                     }
                 }
+                if (nextLeadPt != null && perceivedBreakFrac > activeLeadStartFrac) {
+                    activeHadAnticipatoryLead = true;
+                }
+                double curRadius = RedstonePlacementRules.estimateAimTargetRadius(level, pos, bhr.getDirection());
                 HumanLookController.applyMiningHoldSteadinessAndLead(
-                        player, activeTarget.hitPoint(), nextLeadPt, breakFrac, activeBreakPace);
+                        player, activeTarget.hitPoint(), nextLeadPt, perceivedBreakFrac,
+                        activeBreakPace, sweepCarryAttack, curRadius, activeLeadStartFrac, miningTicks);
+                // Rare natural finger re-grip on very slow blocks (e.g. obsidian/deepslate) early in the break
+                if (cfg.microMistakes && activeBreakPace == DigPlannerMath.BreakPace.SLOW
+                        && miningTicks >= 12 && breakFrac < 0.35
+                        && slowBlockRegripTargetHash != pos.hashCode()
+                        && RNG.nextFloat() < (0.0025f * (1.0f + HumanRhythmEngine.getFatigueLevel()))) {
+                    slowBlockRegripTargetHash = pos.hashCode();
+                    HumanPlacer.releaseAttackKey(mc);
+                    HumanLookController.applyReleaseMicroLift(player);
+                    isBreakingActive = false;
+                    sweepCarryAttack = false;
+                    lmbHoldStartTick = -1L;
+                    lmbBlocksInHold = 0;
+                    cooldownTicks = HumanRhythmEngine.exGaussianTicks(2.2, 0.6, 0.8, 1, 5);
+                    return;
+                }
+                // Rare human premature LMB lift near completion of slow blocks when Weber-Fechner estimate
+                // anticipates the pop 1-2 ticks early, followed by an immediate re-click to finish breaking.
+                if (cfg.microMistakes && prematureLiftTargetHash != pos.hashCode()
+                        && DigPlannerMath.shouldPrematurelyLiftSlowBlock(
+                                activeBreakPace, perceivedBreakFrac, breakFrac,
+                                HumanRhythmEngine.getFatigueLevel(), RNG.nextDouble())) {
+                    prematureLiftTargetHash = pos.hashCode();
+                    HumanPlacer.releaseAttackKey(mc);
+                    HumanLookController.applyReleaseMicroLift(player);
+                    isBreakingActive = false;
+                    sweepCarryAttack = false;
+                    lmbHoldStartTick = -1L;
+                    lmbBlocksInHold = 0;
+                    requiredSettleTicks = 0;
+                    cooldownTicks = HumanRhythmEngine.exGaussianTicks(1.8, 0.45, 0.55, 1, 3);
+                    return;
+                }
                 if (!HumanPlacer.performLegitAttackBlock(mc, player, pos, bhr.getDirection(),
                         false, ClickArbiter.Source.AUTO_DIG)) {
                     isBreakingActive = false;
@@ -2097,7 +2639,8 @@ public final class AutoDigController {
             int maxMine = prog > 0f ? Math.clamp((int) Math.ceil(2.4f / prog) + 35, 65, 900) : 160;
             if (miningTicks > maxMine) {
                 HumanPlacer.releaseAttackKey(mc);
-                skippedUntilTick.put(pos, localTick + 100L);
+                HumanRhythmEngine.recordMicroError();
+                skippedUntilTick.put(pos, localTick + jitterBackoffTicks(100L));
                 activeTarget = null;
                 activeTargetRetryCount = 0;
                 isBreakingActive = false;
@@ -2133,11 +2676,12 @@ public final class AutoDigController {
                         } else {
                             strayCrosshairPos = hitPos.immutable();
                             strayCrosshairTicks = 1;
+                            strayCrosshairReqTicks = DigPlannerMath.computeStrayAdoptionMinTicks(
+                                    hitManh, HumanRhythmEngine.getFatigueLevel(), RNG.nextDouble());
                         }
                         BlockState hitState = level.getBlockState(hitPos);
                         int hitTool = HumanPlacer.findBestToolHotbarSlot(level, hitPos, inv, hitState);
-                        int reqTicks = (hitManh <= 1) ? 1 : 2;
-                        if (strayCrosshairTicks >= reqTicks && hitTool == inv.getSelectedSlot()) {
+                        if (strayCrosshairTicks >= strayCrosshairReqTicks && hitTool == inv.getSelectedSlot()) {
                             BlockPos feetUnder = HumanNavigator.getPlayerFeetPos(player).below();
                             boolean singleOk = !hitPos.equals(feetUnder) || !isUnsafeFloorDrop(level, hitPos);
                             boolean strict3x3 = cfg.dig3x3Mode && is3x3PlaneSafe(level, feetUnder, hitPos, otherBhr.getDirection(), false);
@@ -2154,7 +2698,11 @@ public final class AutoDigController {
                                 activeToolSlot = hitTool;
                                 activeDestroyProgress = hitState.getDestroyProgress(player, level, hitPos);
                                 activeBreakPace = DigPlannerMath.classifyBreakPace(activeDestroyProgress);
-                                activeTargetRetryCount = 0;
+                                refreshPerTargetNoiseAndThresholds(level, player);
+                                wrongToolRealizeTicks = 0;
+                                wrongToolDesiredSlot = -1;
+                                requiredSettleTicks = 0;
+                                settleTicks = 0;
                                 miningTicks = 0;
                                 aimTicks = 0;
                                 offTargetGraceTicks = 0;
@@ -2169,7 +2717,7 @@ public final class AutoDigController {
                         }
                     }
                 }
-                if (aimTicks > 18) {
+                if (aimTicks > activeSweepAbortThresh) {
                     HumanPlacer.releaseAttackKey(mc);
                     isBreakingActive = false;
                     sweepCarryAttack = false;
@@ -2179,10 +2727,10 @@ public final class AutoDigController {
                     strayCrosshairTicks = 0;
                 }
             } else if (miningTicks > 0) {
-                // Already actively breaking `pos`: allow a smooth 4-tick re-aim grace window instead of
+                // Already actively breaking `pos`: allow an organically varied re-aim grace window instead of
                 // resetting break progress on a nearly-broken block from a brief footing shift.
                 offTargetGraceTicks++;
-                if (offTargetGraceTicks >= 4) {
+                if (offTargetGraceTicks >= activeOffTargetReleaseThresh) {
                     HumanPlacer.releaseAttackKey(mc);
                     isBreakingActive = false;
                     sweepCarryAttack = false;
@@ -2195,12 +2743,12 @@ public final class AutoDigController {
                 FaceChoice liveChoice = findBestVisibleDigFaceResult(
                         level, player, eye, feetUnder, pos, curState, maxReach,
                         activeTarget.effective3x3(), cfg.dig3x3AllowBoundarySpill);
-                if (liveChoice == null || offTargetGraceTicks >= 9) {
+                if (liveChoice == null || offTargetGraceTicks >= activeOffTargetAbandonThresh) {
                     if (tryInPlaceReAimDigTarget(mc, player, level, cfg, true)) {
                         return;
                     }
                     HumanPlacer.releaseAttackKey(mc);
-                    skippedUntilTick.put(pos, localTick + 35L);
+                    skippedUntilTick.put(pos, localTick + jitterBackoffTicks(35L));
                     activeTarget = null;
                     activeTargetRetryCount = 0;
                     isBreakingActive = false;
@@ -2232,7 +2780,7 @@ public final class AutoDigController {
                 if (!obsPos.equals(pos)
                         && RedstonePlacementRules.isReplaceableObstacle(level, obsPos, obsState)
                         && ReachCheck.isLiveHitWithinReach(player, level, obsBhr, true)
-                        && ++blockedAimTicks >= 4
+                        && ++blockedAimTicks >= activeBlockedAimThresh
                         && (player.isInWater() || StationaryGate.isPlacementReady(player, false, true))) {
                     if (HumanPlacer.performLegitAttackBlock(mc, player, obsPos, obsBhr.getDirection(),
                             true, ClickArbiter.Source.AUTO_DIG)) {
@@ -2267,13 +2815,24 @@ public final class AutoDigController {
             }
         }
 
+        boolean nearLedge = isNearQuarryLedge(level, player);
         if (digMoveHoldTicks > 0) {
             digMoveHoldTicks--;
-            double horizToTarget = Math.hypot(
-                    (activeTarget.pos().getX() + 0.5) - player.getX(),
-                    (activeTarget.pos().getZ() + 0.5) - player.getZ());
-            if (digMoveW && horizToTarget <= 1.15) {
-                releaseDigMovementKeys(mc);
+            double dxTgt = (activeTarget.pos().getX() + 0.5) - player.getX();
+            double dzTgt = (activeTarget.pos().getZ() + 0.5) - player.getZ();
+            double horizToTarget = Math.hypot(dxTgt, dzTgt);
+            double yawRad = Math.toRadians(player.getYRot());
+            double rightX = -Math.cos(yawRad);
+            double rightZ = -Math.sin(yawRad);
+            double targetRightOffset = dxTgt * rightX + dzTgt * rightZ;
+            double comfortBackDist = Math.max(digMoveStopMargin + 0.55, Math.min(2.10, preferredDigDist * 0.62));
+            if (DigPlannerMath.shouldStopDigMoveEarly(
+                    digMoveW, digMoveS, digMoveA, digMoveD,
+                    horizToTarget, targetRightOffset,
+                    digMoveStopMargin, comfortBackDist)) {
+                digMovePlantedCooldownTicks = DigPlannerMath.samplePostStepPlantedCooldownTicks(
+                        RNG, activeBreakPace, HumanRhythmEngine.getPaceMultiplier(), HumanRhythmEngine.getFatigueLevel());
+                softReleaseDigMovementKeys(mc);
                 return;
             }
             // Re-validate current direction safety every tick so we never grind walls or step off ledges mid-break
@@ -2288,11 +2847,43 @@ public final class AutoDigController {
             }
             double len = Math.hypot(dirX, dirZ);
             if (len > 1.0e-4 && !isSafeDigMoveDirection(level, player, dirX / len, dirZ / len)) {
+                digMovePlantedCooldownTicks = DigPlannerMath.samplePostStepPlantedCooldownTicks(
+                        RNG, activeBreakPace, HumanRhythmEngine.getPaceMultiplier(), HumanRhythmEngine.getFatigueLevel());
                 releaseDigMovementKeys(mc);
                 return;
             }
+            boolean wantSneak = DigPlannerMath.shouldSneakNearLedge(nearLedge, digMoveW || digMoveA || digMoveD, activeBreakPace);
+            ledgeSneakHoldTicks = DigPlannerMath.stepLedgeSneakHysteresis(
+                    wantSneak, ledgeSneakHoldTicks, HumanRhythmEngine.exGaussianTicksUnpaced(3.4, 0.9, 1.0, 2, 6));
+            digMoveSneak = ledgeSneakHoldTicks > 0;
+            digMoveSprint = false;
             applyDigMovementKeys(mc);
+            if (digMoveHoldTicks == 0) {
+                digMovePlantedCooldownTicks = DigPlannerMath.samplePostStepPlantedCooldownTicks(
+                        RNG, activeBreakPace, HumanRhythmEngine.getPaceMultiplier(), HumanRhythmEngine.getFatigueLevel());
+            }
             return;
+        }
+
+        double maxReach = ReachCheck.getBreakReach(4.2);
+        double curHorizDist = Math.hypot(
+                (activeTarget.pos().getX() + 0.5) - player.getX(),
+                (activeTarget.pos().getZ() + 0.5) - player.getZ());
+        // Preserve authentic OpenAI VPT 86% planted-still stance between purposeful micro-steps
+        if (digMovePlantedCooldownTicks > 0) {
+            digMovePlantedCooldownTicks--;
+            boolean urgentReach = curHorizDist > maxReach - 0.35 || curHorizDist < 0.72;
+            if (!urgentReach) {
+                softReleaseDigMovementKeys(mc);
+                boolean wantSneakStill = DigPlannerMath.shouldSneakNearLedge(nearLedge, false, activeBreakPace);
+                ledgeSneakHoldTicks = DigPlannerMath.stepLedgeSneakHysteresis(
+                        wantSneakStill, ledgeSneakHoldTicks, HumanRhythmEngine.exGaussianTicksUnpaced(3.4, 0.9, 1.0, 2, 6));
+                digMoveSneak = ledgeSneakHoldTicks > 0;
+                if (!ScaffoldController.isBusy() && !WaterClutchController.isBusy()) {
+                    mc.options.keyShift.setDown(digMoveSneak);
+                }
+                return;
+            }
         }
 
         // Pull upcoming cut direction straight from thought-path preview ONLY if it is a nearby horizontal
@@ -2304,7 +2895,8 @@ public final class AutoDigController {
             peekedNextTarget = null;
             lookaheadPos = null;
         }
-        if (lookaheadPos == null && (localTick % 4L == 0L)) {
+        if (lookaheadPos == null && localTick >= nextLookaheadCheckTick) {
+            nextLookaheadCheckTick = localTick + HumanRhythmEngine.exGaussianTicksUnpaced(4.2, 0.85, 1.0, 2, 8);
             DigTarget candidate = findBestVisibleDigTarget(player, level, cfg);
             if (candidate != null && !candidate.pos().equals(activeTarget.pos())) {
                 peekedNextTarget = candidate;
@@ -2312,7 +2904,6 @@ public final class AutoDigController {
             }
         }
 
-        double maxReach = ReachCheck.getBreakReach(4.2);
         boolean hasNext = false;
         double nextX = 0.0;
         double nextZ = 0.0;
@@ -2339,7 +2930,15 @@ public final class AutoDigController {
                 digMoveW, digMoveS, digMoveA, digMoveD);
 
         if (!intent.anyKey() || !isSafeDigMoveDirection(level, player, intent.probeWorldDx(), intent.probeWorldDz())) {
-            releaseDigMovementKeys(mc);
+            softReleaseDigMovementKeys(mc);
+            // Even while planted still, cautiously hold Shift with natural release hysteresis near a drop edge
+            boolean wantSneakStill = DigPlannerMath.shouldSneakNearLedge(nearLedge, false, activeBreakPace);
+            ledgeSneakHoldTicks = DigPlannerMath.stepLedgeSneakHysteresis(
+                    wantSneakStill, ledgeSneakHoldTicks, HumanRhythmEngine.exGaussianTicksUnpaced(3.4, 0.9, 1.0, 2, 6));
+            digMoveSneak = ledgeSneakHoldTicks > 0;
+            if (!ScaffoldController.isBusy() && !WaterClutchController.isBusy()) {
+                mc.options.keyShift.setDown(digMoveSneak);
+            }
             return;
         }
 
@@ -2347,8 +2946,16 @@ public final class AutoDigController {
         digMoveS = intent.backward();
         digMoveA = intent.left();
         digMoveD = intent.right();
+        digMoveSprint = false;
+        boolean wantSneakMove = DigPlannerMath.shouldSneakNearLedge(nearLedge, true, activeBreakPace);
+        ledgeSneakHoldTicks = DigPlannerMath.stepLedgeSneakHysteresis(
+                wantSneakMove, ledgeSneakHoldTicks, HumanRhythmEngine.exGaussianTicksUnpaced(3.4, 0.9, 1.0, 2, 6));
+        digMoveSneak = ledgeSneakHoldTicks > 0;
+        digMoveStopMargin = HumanRhythmEngine.softBound(
+                Math.min(1.50, preferredDigDist * 0.42) + RNG.nextGaussian() * 0.12, 1.02, 1.54);
         digMoveHoldTicks = DigPlannerMath.sampleVptStepHoldTicks(
-                RNG, intent.forward(), intent.left() || intent.right(), activeBreakPace);
+                RNG, intent.forward(), intent.left() || intent.right(), activeBreakPace,
+                HumanRhythmEngine.getPaceMultiplier());
         applyDigMovementKeys(mc);
     }
 
@@ -2361,12 +2968,14 @@ public final class AutoDigController {
         if (b == null || level == null || player == null || curPos == null) return null;
         int feetY = HumanNavigator.getPlayerFeetPos(player).getY();
         int minY = Math.max(b[1], Math.max(activeBenchFloorY, feetY));
-        int[][] offsets = {
-                {0, -1, 0},
-                {0, 1, 0},
-                {hasRunStep ? runDx : 1, 0, hasRunStep ? runDz : 0},
-                {1, 0, 0}, {-1, 0, 0}, {0, 0, 1}, {0, 0, -1}
-        };
+        boolean hasRunStep = lastDugPos != null && prevDugPos != null
+                && lastDugPos.distManhattan(prevDugPos) <= (SleekConfig.get().dig3x3Mode ? 3 : 1);
+        int runDx = hasRunStep ? Integer.signum(lastDugPos.getX() - prevDugPos.getX()) : (stripAlongX ? 1 : 0);
+        int runDz = hasRunStep ? Integer.signum(lastDugPos.getZ() - prevDugPos.getZ()) : (stripAlongX ? 0 : 1);
+        Vec3 lookVec = player.getLookAngle();
+        int[][] offsets = DigPlannerMath.computeAnticipatoryOffsetOrder(
+                runDx, runDz, lookVec.x, lookVec.z,
+                curPos.getX(), curPos.getY(), curPos.getZ(), digSessionSalt);
         for (int[] off : offsets) {
             if (off[0] == 0 && off[1] == 0 && off[2] == 0) continue;
             BlockPos cand = curPos.offset(off[0], off[1], off[2]);
@@ -2403,29 +3012,35 @@ public final class AutoDigController {
 
         double reach = ReachCheck.getBreakReach(4.2);
         double maxApproachHoriz = reach + 3.4;
-        double stopDist = Math.max(1.25, reach - 0.60);
         boolean newlyPickedGoal = false;
+
+        boolean lastInBench = lastDugPos != null && (activeBenchFloorY == Integer.MIN_VALUE
+                || (lastDugLayerY >= activeBenchFloorY && lastDugLayerY <= activeBenchTopY));
+        double stripAnchorX = lastInBench ? (lastDugPos.getX() + 0.5) : player.getX();
+        double stripAnchorZ = lastInBench ? (lastDugPos.getZ() + 0.5) : player.getZ();
 
         if (approachGoalPos != null) {
             double hDist = Math.hypot(
                     (approachGoalPos.getX() + 0.5) - player.getX(),
                     (approachGoalPos.getZ() + 0.5) - player.getZ());
             Long skipUntil = skippedUntilTick.get(approachGoalPos);
-            boolean stillValid = ++approachTicks <= 34
+            boolean stillValid = ++approachTicks <= activeApproachMaxTicks
                     && isInsideBounds(b, approachGoalPos)
                     && level.isLoaded(approachGoalPos)
                     && (skipUntil == null || localTick >= skipUntil)
                     && needsExcavation(level, approachGoalPos, level.getBlockState(approachGoalPos))
                     && !touchesLava(level, approachGoalPos)
-                    && hDist > stopDist
+                    && hDist > approachStopDist
                     && hDist <= maxApproachHoriz + 0.6;
             if (!stillValid) {
                 approachGoalPos = null;
                 approachTicks = 0;
+                approachMinHoldTicks = 0;
             }
         }
 
         if (approachGoalPos == null) {
+            double candStopDist = DigPlannerMath.computeBenchApproachStopDist(reach, preferredDigDist, RNG.nextGaussian());
             int r = (int) Math.ceil(maxApproachHoriz);
             int minX = Math.max(b[0], feet.getX() - r);
             int maxX = Math.min(b[3], feet.getX() + r);
@@ -2437,14 +3052,14 @@ public final class AutoDigController {
                 minY = Math.max(b[1], feet.getY() - 1);
             }
 
-            BlockPos bestGoal = null;
-            double bestScore = Double.MAX_VALUE;
+            record ApproachGoal(BlockPos pos, double score) {}
+            List<ApproachGoal> approachCands = new ArrayList<>(16);
             BlockPos.MutableBlockPos mpos = new BlockPos.MutableBlockPos();
             for (int y = maxY; y >= minY; y--) {
                 for (int x = minX; x <= maxX; x++) {
                     for (int z = minZ; z <= maxZ; z++) {
                         double hDist = Math.hypot((x + 0.5) - player.getX(), (z + 0.5) - player.getZ());
-                        if (hDist <= stopDist + 0.15 || hDist > maxApproachHoriz) continue;
+                        if (hDist <= candStopDist + 0.15 || hDist > maxApproachHoriz) continue;
                         mpos.set(x, y, z);
                         if (!level.isLoaded(mpos)) continue;
                         Long skipUntil = skippedUntilTick.get(mpos);
@@ -2454,7 +3069,7 @@ public final class AutoDigController {
 
                         DigPlannerMath.MoveIntent probeIntent = DigPlannerMath.computeBenchApproachMoveIntent(
                                 player.getX(), player.getZ(), player.getYRot(),
-                                x + 0.5, z + 0.5, stopDist,
+                                x + 0.5, z + 0.5, candStopDist,
                                 digMoveW, digMoveS, digMoveA, digMoveD);
                         if (!probeIntent.anyKey()
                                 || !isSafeDigMoveDirection(level, player, probeIntent.probeWorldDx(), probeIntent.probeWorldDz())) {
@@ -2464,38 +3079,54 @@ public final class AutoDigController {
                                 x, z, b[0], b[3], b[2], b[5],
                                 stripAnchorX, stripAnchorZ,
                                 stripAlongX, cfg.dig3x3Mode, -1.0);
-                        double score = hDist * 1.15 + stripOff * 0.85 + Math.abs(y - (feet.getY() + 1)) * 0.35;
-                        if (score < bestScore) {
-                            bestScore = score;
-                            bestGoal = mpos.immutable();
-                        }
+                        double goalJitter = DigPlannerMath.computeDeterministicBlockJitter(
+                                x, y, z, digSessionSalt ^ 0xA9E3779B97F4A7C1L, 0.30 * HumanRhythmEngine.getJitterScale());
+                        double score = hDist * 1.15 + stripOff * 0.85 + Math.abs(y - (feet.getY() + 1)) * 0.35 + goalJitter;
+                        approachCands.add(new ApproachGoal(mpos.immutable(), score));
                     }
                 }
             }
-            if (bestGoal == null) {
+            if (approachCands.isEmpty()) {
                 return false;
             }
-            approachGoalPos = bestGoal;
+            approachCands.sort(Comparator.comparingDouble(ApproachGoal::score));
+            int topApproachK = Math.min(4, approachCands.size());
+            double[] topApproachScores = new double[topApproachK];
+            for (int i = 0; i < topApproachK; i++) {
+                topApproachScores[i] = approachCands.get(i).score();
+            }
+            int chosenApproachIdx = DigPlannerMath.sampleSoftmaxCandidateIndex(
+                    topApproachScores, topApproachK, 0.38 * HumanRhythmEngine.getVolatilityScale(), RNG.nextDouble());
+            approachGoalPos = approachCands.get(chosenApproachIdx).pos();
+            approachStopDist = candStopDist;
             approachTicks = 1;
+            approachMinHoldTicks = 0;
+            activeApproachMaxTicks = HumanRhythmEngine.exGaussianTicksUnpaced(33.5, 3.2, 3.8, 27, 44);
+            activeApproachHeadTurnDeg = HumanRhythmEngine.softBound(13.5 + RNG.nextGaussian() * 2.4, 9.5, 19.5);
             newlyPickedGoal = true;
         }
 
         double goalX = approachGoalPos.getX() + 0.5;
         double goalZ = approachGoalPos.getZ() + 0.5;
+        double goalHorizDist = Math.hypot(goalX - player.getX(), goalZ - player.getZ());
         DigPlannerMath.MoveIntent intent = DigPlannerMath.computeBenchApproachMoveIntent(
                 player.getX(), player.getZ(), player.getYRot(),
-                goalX, goalZ, stopDist,
+                goalX, goalZ, approachStopDist,
                 digMoveW, digMoveS, digMoveA, digMoveD);
         if (!intent.anyKey()
                 || !isSafeDigMoveDirection(level, player, intent.probeWorldDx(), intent.probeWorldDz())) {
             approachGoalPos = null;
             approachTicks = 0;
+            approachMinHoldTicks = 0;
             return false;
         }
 
-        // Smoothly orient head once toward the upcoming bench wall (no per-tick camera twitching or A* head-whip)
-        Vec3 goalPt = Vec3.atCenterOf(approachGoalPos);
+        // Smoothly orient head toward the upcoming bench wall using natural distance/personality aim geometry
         Vec3 eye = player.getEyePosition();
+        Vec3 rawGoalPt = computeNaturalBlockPoint(approachGoalPos, eye);
+        double wallEyeY = Mth.clamp(Mth.lerp(0.28, rawGoalPt.y, eye.y - 0.15),
+                approachGoalPos.getY() + 0.14, approachGoalPos.getY() + 0.86);
+        Vec3 goalPt = new Vec3(rawGoalPt.x, wallEyeY, rawGoalPt.z);
         Vec3 toGoal = goalPt.subtract(eye);
         double toGoalLen = toGoal.length();
         double angleDeg = 0.0;
@@ -2503,18 +3134,53 @@ public final class AutoDigController {
             double dot = Mth.clamp(player.getLookAngle().dot(toGoal.scale(1.0 / toGoalLen)), -1.0, 1.0);
             angleDeg = Math.toDegrees(Math.acos(dot));
         }
-        if ((newlyPickedGoal && angleDeg > 12.0) || (!HumanLookController.isActive() && angleDeg > 18.0)) {
+        if ((newlyPickedGoal && angleDeg > activeApproachHeadTurnDeg)
+                || (!HumanLookController.isActive() && angleDeg > (activeApproachHeadTurnDeg + 4.5))) {
             HumanLookController.aimAtDigSweep(goalPt, 0.44, false, cfg.buildSpeed, activeBreakPace);
         }
 
-        digMoveW = intent.forward();
-        digMoveS = intent.backward();
-        digMoveA = intent.left();
-        digMoveD = intent.right();
+        // Organic micro-hold hysteresis so approach keys never chatter 1-tick on threshold angles
+        if (approachMinHoldTicks <= 0 || (!digMoveW && !digMoveS && !digMoveA && !digMoveD)) {
+            digMoveW = intent.forward();
+            digMoveS = intent.backward();
+            digMoveA = intent.left();
+            digMoveD = intent.right();
+            approachMinHoldTicks = HumanRhythmEngine.exGaussianTicksUnpaced(2.8, 0.7, 0.8, 2, 5);
+            boolean flatClear = !isNearQuarryLedge(level, player);
+            digMoveSprint = intent.forward() && !intent.backward()
+                    && DigPlannerMath.shouldSprintBenchApproach(
+                            goalHorizDist, angleDeg, flatClear,
+                            HumanRhythmEngine.getFatigueLevel(), RNG.nextDouble());
+        } else {
+            approachMinHoldTicks--;
+            if (goalHorizDist < approachStopDist + 1.0 || isNearQuarryLedge(level, player)) {
+                digMoveSprint = false;
+            }
+        }
+        digMoveSneak = false;
         digMoveHoldTicks = 0;
         applyDigMovementKeys(mc);
         statusText = "APPROACHING DIG";
         return true;
+    }
+
+    private static boolean isNearQuarryLedge(ClientLevel level, LocalPlayer player) {
+        if (level == null || player == null || !player.onGround() || player.isInWater()) return false;
+        BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dz == 0) continue;
+                BlockPos adj = feet.offset(dx, 0, dz);
+                if (!level.isLoaded(adj)) continue;
+                BlockState b1 = level.getBlockState(adj.below());
+                BlockState b2 = level.getBlockState(adj.below(2));
+                if (b1.getCollisionShape(level, adj.below()).isEmpty()
+                        && b2.getCollisionShape(level, adj.below(2)).isEmpty()) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean isSafeDigMoveDirection(ClientLevel level, LocalPlayer player, double dirX, double dirZ) {
@@ -2552,12 +3218,116 @@ public final class AutoDigController {
 
     private static void applyDigMovementKeys(Minecraft mc) {
         if (mc == null || mc.options == null) return;
-        mc.options.keySprint.setDown(false);
+        staggerReleaseTicks = 0;
+        staggerW = staggerS = staggerA = staggerD = false;
+        // Preserve an in-flight 1-tick diagonal onset stagger if re-invoked before the delayed key presses
+        boolean preservePendingOnset = (pendingOnsetKey == 1 && digMoveW)
+                || (pendingOnsetKey == 2 && digMoveS)
+                || (pendingOnsetKey == 3 && digMoveA)
+                || (pendingOnsetKey == 4 && digMoveD);
+        if (!preservePendingOnset) {
+            pendingOnsetKey = 0;
+        }
+        DigPlannerMath.KeyTransition kt = DigPlannerMath.resolveOppositeKeyCrossover(
+                prevKeyW, prevKeyS, prevKeyA, prevKeyD,
+                digMoveW, digMoveS, digMoveA, digMoveD);
+        DigPlannerMath.DiagonalOnset onset;
+        if (preservePendingOnset) {
+            onset = new DigPlannerMath.DiagonalOnset(
+                    pendingOnsetKey == 1 ? false : kt.forward(),
+                    pendingOnsetKey == 2 ? false : kt.backward(),
+                    pendingOnsetKey == 3 ? false : kt.left(),
+                    pendingOnsetKey == 4 ? false : kt.right(),
+                    pendingOnsetKey);
+        } else {
+            double onsetStaggerProb = DigPlannerMath.computeDiagonalStaggerProb(
+                    0.38, HumanRhythmEngine.getFatigueLevel(), HumanRhythmEngine.getVolatilityScale());
+            double longFirstProb = HumanRhythmEngine.softBound(0.62 - HumanRhythmEngine.getFatigueLevel() * 0.08, 0.48, 0.68);
+            onset = DigPlannerMath.planDiagonalKeyOnset(
+                    prevKeyW, prevKeyS, prevKeyA, prevKeyD,
+                    kt.forward(), kt.backward(), kt.left(), kt.right(),
+                    RNG.nextDouble() < longFirstProb, onsetStaggerProb, RNG.nextDouble());
+            pendingOnsetKey = onset.delayedKey();
+        }
+        boolean allowSprint = digMoveSprint && onset.w() && !onset.s() && !digMoveSneak;
+        mc.options.keySprint.setDown(allowSprint);
         mc.options.keyJump.setDown(false);
-        mc.options.keyUp.setDown(digMoveW);
-        mc.options.keyDown.setDown(digMoveS);
-        mc.options.keyLeft.setDown(digMoveA);
-        mc.options.keyRight.setDown(digMoveD);
+        mc.options.keyUp.setDown(onset.w());
+        mc.options.keyDown.setDown(onset.s());
+        mc.options.keyLeft.setDown(onset.a());
+        mc.options.keyRight.setDown(onset.d());
+        prevKeyW = onset.w();
+        prevKeyS = onset.s();
+        prevKeyA = onset.a();
+        prevKeyD = onset.d();
+        if (!ScaffoldController.isBusy() && !WaterClutchController.isBusy()) {
+            mc.options.keyShift.setDown(digMoveSneak);
+        }
+    }
+
+    private static void tickStaggeredDigKeyOnset(Minecraft mc) {
+        if (pendingOnsetKey == 0) return;
+        int delayed = pendingOnsetKey;
+        pendingOnsetKey = 0;
+        if (mc == null || mc.options == null || HumanNavigator.isMoving()) return;
+        if (delayed == 1 && digMoveW && !prevKeyS) {
+            mc.options.keyUp.setDown(true);
+            prevKeyW = true;
+        } else if (delayed == 2 && digMoveS && !prevKeyW) {
+            mc.options.keyDown.setDown(true);
+            prevKeyS = true;
+        } else if (delayed == 3 && digMoveA && !prevKeyD) {
+            mc.options.keyLeft.setDown(true);
+            prevKeyA = true;
+        } else if (delayed == 4 && digMoveD && !prevKeyA) {
+            mc.options.keyRight.setDown(true);
+            prevKeyD = true;
+        }
+    }
+
+    private static void softReleaseDigMovementKeys(Minecraft mc) {
+        pendingOnsetKey = 0;
+        double fatigue = HumanRhythmEngine.getFatigueLevel();
+        double releaseStaggerProb = DigPlannerMath.computeDiagonalStaggerProb(
+                0.48, fatigue, HumanRhythmEngine.getVolatilityScale());
+        DigPlannerMath.DiagonalRelease rel = DigPlannerMath.planDiagonalKeyRelease(
+                digMoveW, digMoveS, digMoveA, digMoveD,
+                releaseStaggerProb, fatigue,
+                RNG.nextDouble(), RNG.nextDouble(), RNG.nextDouble());
+        if (rel.holdTicks() > 0 && mc != null && mc.options != null && !HumanNavigator.isMoving()) {
+            // Natural asymmetric 1-2 tick diagonal finger-lift stagger
+            staggerW = rel.keepW();
+            staggerS = rel.keepS();
+            staggerA = rel.keepA();
+            staggerD = rel.keepD();
+            staggerReleaseTicks = rel.holdTicks();
+            digMoveW = digMoveS = digMoveA = digMoveD = false;
+            digMoveSprint = false;
+            digMoveHoldTicks = 0;
+            mc.options.keySprint.setDown(false);
+            mc.options.keyUp.setDown(staggerW);
+            mc.options.keyDown.setDown(staggerS);
+            mc.options.keyLeft.setDown(staggerA);
+            mc.options.keyRight.setDown(staggerD);
+            prevKeyW = staggerW;
+            prevKeyS = staggerS;
+            prevKeyA = staggerA;
+            prevKeyD = staggerD;
+            return;
+        }
+        releaseDigMovementKeys(mc);
+    }
+
+    private static void tickStaggeredDigKeyRelease(Minecraft mc) {
+        if (staggerReleaseTicks <= 0) return;
+        if (--staggerReleaseTicks <= 0) {
+            staggerW = staggerS = staggerA = staggerD = false;
+            prevKeyW = prevKeyS = prevKeyA = prevKeyD = false;
+            if (mc != null && mc.options != null && !HumanNavigator.isMoving()
+                    && !digMoveW && !digMoveS && !digMoveA && !digMoveD) {
+                HumanNavigator.releaseStrafeKeys(mc);
+            }
+        }
     }
 
     private static void releaseDigMovementKeys(Minecraft mc) {
@@ -2565,12 +3335,20 @@ public final class AutoDigController {
         digMoveS = false;
         digMoveA = false;
         digMoveD = false;
+        digMoveSneak = false;
+        digMoveSprint = false;
         digMoveHoldTicks = 0;
+        prevKeyW = prevKeyS = prevKeyA = prevKeyD = false;
+        ledgeSneakHoldTicks = 0;
+        staggerReleaseTicks = 0;
+        staggerW = staggerS = staggerA = staggerD = false;
+        pendingOnsetKey = 0;
         if (mc == null || mc.options == null || HumanNavigator.isMoving()) return;
         HumanNavigator.releaseStrafeKeys(mc);
         mc.options.keySprint.setDown(false);
         if (!ScaffoldController.isBusy() && !WaterClutchController.isBusy()) {
             mc.options.keyJump.setDown(false);
+            mc.options.keyShift.setDown(false);
         }
         HumanNavigator.releaseIceBrakeKeys(mc);
     }
@@ -2617,24 +3395,79 @@ public final class AutoDigController {
         return true;
     }
 
+    /**
+     * Advances focus-epoch drift and micro-break block countdown on every completed block (including
+     * continuous LMB sweep-carry streaks), returning {@code true} when a natural pause/rest tier is due
+     * so continuous carry naturally lifts LMB for authentic human breaths instead of bypassing rest timers.
+     */
+    private static boolean advanceFocusAndCheckRestDue(LocalPlayer player, ClientLevel level,
+                                                       SleekConfig cfg, boolean atTaskBoundary) {
+        double reachNow = ReachCheck.getBreakReach(4.2);
+        if (--blocksUntilFocusShift <= 0) {
+            blocksUntilFocusShift = HumanLookController.exponentialTicks(55.0, 22, 120);
+            targetPreferredDigDist = DigPlannerMath.samplePreferredDigDist(reachNow, HumanRhythmEngine.nextBeta(2.2, 2.4));
+            targetFocusPaceMult = HumanRhythmEngine.softBoundFloat((float) Math.exp(RNG.nextGaussian() * 0.12), 0.78f, 1.32f);
+        }
+        // Smooth OU mean-reverting drift every block (eliminates step-function epoch jumps)
+        preferredDigDist = DigPlannerMath.stepFocusEpochDrift(
+                preferredDigDist, targetPreferredDigDist, 0.14, 0.035, RNG.nextGaussian(),
+                Math.max(1.85, reachNow - 1.95), Math.max(2.35, reachNow - 0.42));
+        focusPaceMult = (float) DigPlannerMath.stepFocusEpochDrift(
+                focusPaceMult, targetFocusPaceMult, 0.14, 0.015, RNG.nextGaussian(), 0.78, 1.32);
+        float pauseChance = Math.max(0.0f, Math.min(1.0f, cfg.pauseChance));
+        if (pauseChance <= 0.02f) {
+            return false;
+        }
+        if (blocksUntilMicroBreak > 0 && blocksUntilMicroBreak < Integer.MAX_VALUE) {
+            blocksUntilMicroBreak--;
+        }
+        boolean safeForLongBreak = player != null
+                && level != null
+                && !player.isInWater()
+                && player.onGround()
+                && !HumanNavigator.isAdjacentToLava(level, HumanNavigator.getPlayerFeetPos(player));
+        if (safeForLongBreak && (localTick >= nextLongAfkTick || localTick >= nextMedPauseTick)) {
+            return true;
+        }
+        if (localTick >= nextShortPauseTick) {
+            return true;
+        }
+        if (blocksUntilMicroBreak <= 0) {
+            if (DigPlannerMath.shouldDeferMicroBreakForBoundary(deferredMicroBreakBlocks, atTaskBoundary, RNG.nextDouble())) {
+                deferredMicroBreakBlocks++;
+                return false;
+            }
+            deferredMicroBreakBlocks = 0;
+            return true;
+        }
+        return false;
+    }
+
     private static void scheduleDigCooldown(Minecraft mc, LocalPlayer player, SleekConfig cfg,
                                             boolean inFlow, boolean toolSwitched) {
+        scheduleDigCooldown(mc, player, cfg, inFlow, toolSwitched, 5.0);
+    }
+
+    private static void scheduleDigCooldown(Minecraft mc, LocalPlayer player, SleekConfig cfg,
+                                            boolean inFlow, boolean toolSwitched, double estNextSweepTicks) {
         if (inFlow) consecutiveBurst++;
         else consecutiveBurst = 0;
         HumanRhythmEngine.recordAction(inFlow);
 
-        // Focus-epoch drift: subtly shifts standing reach comfort and digging cadence every ~55 blocks
-        if (--blocksUntilFocusShift <= 0) {
-            blocksUntilFocusShift = HumanLookController.exponentialTicks(55.0, 22, 120);
-            double reachNow = ReachCheck.getBreakReach(4.2);
-            preferredDigDist = reachNow * (0.74 + RNG.nextDouble() * 0.14);
-            focusPaceMult = HumanRhythmEngine.softBoundFloat((float) Math.exp(RNG.nextGaussian() * 0.12), 0.78f, 1.32f);
-        }
+        // Apply post-AFK wake-up warm-up ramp over the first 4-5 blocks after medium/long rests
+        double warmupMult = DigPlannerMath.computePostRestWarmupMultiplier(postRestWarmupBlocks, lastRestDurationTicks);
+        float effFocusPace = (float) Math.min(1.55, focusPaceMult * warmupMult);
 
-        // Split brief pre-sweep hand-lift pause from total VPT Weibull release gap so
-        // pre-sweep pause + smooth minimum-jerk turn matches VPT without frozen staring
+        // Split brief pre-sweep hand-lift pause from total VPT Weibull release gap using the actual
+        // estimated sweep duration so (pre-sweep pause + sweep) matches VPT Weibull cleanly.
         int delay = DigPlannerMath.sampleVptPreSweepPauseTicks(
-                RNG, cfg.buildSpeed, focusPaceMult, toolSwitched, activeBreakPace);
+                RNG, cfg.buildSpeed, effFocusPace, toolSwitched, activeBreakPace,
+                HumanRhythmEngine.getPaceMultiplier(), HumanRhythmEngine.getVolatilityScale(),
+                estNextSweepTicks);
+        if (pendingBenchDropBreath) {
+            pendingBenchDropBreath = false;
+            delay += Math.min(18, HumanRhythmEngine.layerTransitionBreathTicks());
+        }
 
         // Multi-tier memoryless exponential session breaks scaled by pauseChance
         // Never take medium/long AFK pauses underwater or perched near lava/mid-air
@@ -2661,9 +3494,12 @@ public final class AutoDigController {
                 if (multiMinAfk) HumanRhythmEngine.resetSessionFatigue();
                 else HumanRhythmEngine.recordRestTicks(afkTicks);
                 delay += afkTicks;
+                lastRestDurationTicks = afkTicks;
+                postRestWarmupBlocks = 0;
                 deepAfkPauseActive = true;
                 deepAfkInitialTicks = delay;
                 intentionalBreak = true;
+                HumanLookController.resetCumulativeSameDirYaw();
                 statusText = multiMinAfk ? "AFK BREAK" : "INSPECTING DIG";
                 if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
             } else if (safeForLongBreak && localTick >= nextMedPauseTick) {
@@ -2673,7 +3509,10 @@ public final class AutoDigController {
                 int medPause = HumanLookController.logNormalTicks(195.0 * pauseScale * (0.65 + 0.45 * pauseChance), 0.40, 85, 420);
                 HumanRhythmEngine.recordRestTicks(medPause);
                 delay += medPause;
+                lastRestDurationTicks = medPause;
+                postRestWarmupBlocks = 0;
                 intentionalBreak = true;
+                HumanLookController.resetCumulativeSameDirYaw();
                 statusText = "INSPECTING DIG";
                 if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
                 if (!HumanLookController.isActive() && player != null && mc != null && mc.level != null) {
@@ -2691,9 +3530,10 @@ public final class AutoDigController {
                 intentionalBreak = true;
                 statusText = "INSPECTING DIG";
                 if (cfg.glanceAtPlayers) tryGlanceAtNearbyFriend(mc);
-            } else if (--blocksUntilMicroBreak <= 0) {
+            } else if (blocksUntilMicroBreak <= 0) {
                 blocksUntilMicroBreak = HumanLookController.exponentialTicks(
                         (22.0 / rateMult) / pauseScale, 12, 55);
+                deferredMicroBreakBlocks = 0;
                 int micro = HumanRhythmEngine.exGaussianTicks(5.2 * pauseScale, 1.5, 2.2, 3, 14);
                 HumanRhythmEngine.recordRestTicks(micro);
                 delay += micro;
@@ -2940,8 +3780,28 @@ public final class AutoDigController {
             activeBenchFloorY = Math.max(b[1], topY - benchHeight + 1);
             if (benchDropped) {
                 layerLockBypassUntilTick = -100L;
+                pendingBenchDropBreath = true;
+                // On roughly square quarries, humans naturally rotate their strip axis occasionally on new bench tiers
+                int spanX = Math.max(1, b[3] - b[0] + 1);
+                int spanZ = Math.max(1, b[5] - b[2] + 1);
+                if (Math.min(spanX, spanZ) >= 0.65 * Math.max(spanX, spanZ) && RNG.nextFloat() < 0.25f) {
+                    stripAlongX = !stripAlongX;
+                }
             }
         }
+    }
+
+    private static boolean isOreOrSoftPocketBlock(BlockState state) {
+        if (state == null) return false;
+        String path = BuiltInRegistries.BLOCK.getKey(state.getBlock()).getPath();
+        return path.endsWith("_ore")
+                || path.equals("ancient_debris")
+                || path.contains("dirt")
+                || path.contains("gravel")
+                || path.contains("sand")
+                || path.equals("clay")
+                || path.equals("mud")
+                || path.equals("soul_soil");
     }
 
     private static DigTarget findBestVisibleDigTarget(LocalPlayer player, ClientLevel level, SleekConfig cfg) {
@@ -3031,13 +3891,45 @@ public final class AutoDigController {
                     boolean edgeFallback1x1 = use3x3 && choice.mode() == QuarryPlannerMath.BreakMode.BREAK_1X1_FALLBACK;
 
                     int toolSlot = HumanPlacer.findBestToolHotbarSlot(level, pos, inv, state);
+                    // Natural lazy-tool continuity on isolated 1-block soft pockets (dirt/netherrack/sand)
+                    // when no specific tool is required for drops and current tool still breaks quickly.
+                    int curSlot = inv.getSelectedSlot();
+                    if (cfg.microMistakes && toolSlot != curSlot && !state.requiresCorrectToolForDrops()
+                            && !(state.is(Blocks.GRASS_BLOCK) || state.is(Blocks.MYCELIUM) || state.is(Blocks.PODZOL))) {
+                        float curProg = state.getDestroyProgress(player, level, pos);
+                        if (curProg >= 0.20f) {
+                            ItemStack curStack = inv.getItem(curSlot);
+                            ItemStack bestStack = inv.getItem(toolSlot);
+                            float curSpd = curStack.isEmpty() ? 1.0f : curStack.getItem().getDestroySpeed(curStack, state);
+                            float bestSpd = bestStack.isEmpty() ? 1.0f : bestStack.getItem().getDestroySpeed(bestStack, state);
+                            float estBestProg = curProg * (bestSpd / Math.max(0.5f, curSpd));
+                            boolean sameSoftNeighbor = false;
+                            for (Direction d : Direction.values()) {
+                                BlockPos adj = pos.relative(d);
+                                if (isInsideBounds(b, adj) && level.isLoaded(adj)
+                                        && level.getBlockState(adj).getBlock() == state.getBlock()) {
+                                    sameSoftNeighbor = true;
+                                    break;
+                                }
+                            }
+                            double softRoll = (DigPlannerMath.computeDeterministicBlockJitter(
+                                    x, y, z, digSessionSalt ^ 0x50F7B10CL, 1.0) + 1.0) * 0.5;
+                            if (DigPlannerMath.shouldKeepCurrentToolForSoftBlock(
+                                    curProg, estBestProg, false, sameSoftNeighbor,
+                                    HumanRhythmEngine.getFatigueLevel(),
+                                    isBreakingActive || sweepCarryAttack, lmbBlocksInHold,
+                                    softRoll)) {
+                                toolSlot = curSlot;
+                            }
+                        }
+                    }
                     int yield = choice.yield();
 
                     boolean aligned3x3 = false;
                     if (eff3x3) {
-                        boolean alignedX = Math.floorMod(x - b[0], 3) == 1;
+                        boolean alignedX = Math.floorMod(x - b[0], 3) == session3x3PhaseX;
                         boolean alignedY = Math.floorMod(y - b[1], 3) == 1;
-                        boolean alignedZ = Math.floorMod(z - b[2], 3) == 1;
+                        boolean alignedZ = Math.floorMod(z - b[2], 3) == session3x3PhaseZ;
                         aligned3x3 = ((alignedX ? 1 : 0) + (alignedY ? 1 : 0) + (alignedZ ? 1 : 0) >= 2);
                     }
 
@@ -3060,8 +3952,18 @@ public final class AutoDigController {
                             x, z, b[0], b[3], b[2], b[5],
                             stripAnchorX, stripAnchorZ,
                             stripAlongX, use3x3, distFromLast);
+                    boolean sameBlockType = lastDugBlock != null && state.getBlock() == lastDugBlock;
+                    double fovPenalty = DigPlannerMath.computeVisualConePenalty(dot);
+                    double pocketBonus = DigPlannerMath.computeMaterialPocketBonus(
+                            sameBlockType, isOreOrSoftPocketBlock(state), manhattanFromLast,
+                            toolSlot == inv.getSelectedSlot());
+                    double axisStyle = DigPlannerMath.computeSessionAxisStyleOffset(
+                            sameColumnXZ, y < feetPos.getY(), manhattanFromLast, sessionVerticalBias);
                     double macroAffinity = QuarryPlannerMath.macroColumnAffinityOffset(x, z, activeMacroSx, activeMacroSz)
                             + stripOffset
+                            + fovPenalty
+                            + pocketBonus
+                            + axisStyle
                             + (edgeFallback1x1 ? 4.2 : 0.0);
 
                     double score = DigPlannerMath.scoreDigCandidate(
@@ -3100,6 +4002,17 @@ public final class AutoDigController {
         thoughtPathTargets.clear();
         if (best != null && thoughtCandidatesScratch.size() > 1) {
             thoughtCandidatesScratch.sort(Comparator.comparingDouble(DigTarget::score));
+            // Boltzmann near-tie choice variability on fresh target selection breaks 100% deterministic argmin
+            if (activeTarget == null) {
+                int topK = Math.min(4, thoughtCandidatesScratch.size());
+                double[] topScores = new double[topK];
+                for (int i = 0; i < topK; i++) {
+                    topScores[i] = thoughtCandidatesScratch.get(i).score();
+                }
+                double temp = 0.34 * HumanRhythmEngine.getVolatilityScale();
+                int chosenIdx = DigPlannerMath.sampleSoftmaxCandidateIndex(topScores, topK, temp, RNG.nextDouble());
+                best = thoughtCandidatesScratch.get(chosenIdx);
+            }
             for (int i = 0; i < thoughtCandidatesScratch.size() && thoughtPathTargets.size() < 3; i++) {
                 BlockPos candPos = thoughtCandidatesScratch.get(i).pos();
                 if (!candPos.equals(best.pos()) && !thoughtPathTargets.contains(candPos)) {
@@ -3150,6 +4063,8 @@ public final class AutoDigController {
 
         Vec3 eye = player.getEyePosition();
         double maxReach = ReachCheck.getBreakReach(4.2);
+        digAttemptCounter++;
+        HumanRhythmEngine.recordMicroError();
         Direction excludedFace = excludeCurrentFaceFirst ? activeTarget.face() : null;
         BlockHitResult retryHit = findVisibleDigFace(
                 level, player, eye, pos, state, maxReach,
@@ -3169,7 +4084,14 @@ public final class AutoDigController {
         settleTicks = 0;
         blockedAimTicks = 0;
         offTargetGraceTicks = 0;
-        requiredSettleTicks = 1;
+        Vec3 toRetry = retryHit.getLocation().subtract(eye);
+        double retryLen = toRetry.length();
+        double retryGazeDot = retryLen > 1.0e-5
+                ? Mth.clamp(player.getViewVector(1.0f).dot(toRetry.scale(1.0 / retryLen)), -1.0, 1.0)
+                : 1.0;
+        requiredSettleTicks = Math.max(1, DigPlannerMath.computeVptDigSettleTicks(
+                retryGazeDot, false, false, 0,
+                cfg.buildSpeed, HumanRhythmEngine.getFatigueLevel(), RNG.nextDouble()));
         isBreakingActive = false;
         sweepCarryAttack = false;
         lmbHoldStartTick = -1L;
@@ -3193,10 +4115,32 @@ public final class AutoDigController {
         VoxelShape shape = state.getShape(level, pos);
         AABB box = shape.isEmpty() ? new AABB(0, 0, 0, 1, 1, 1) : shape.bounds();
 
-        // Compute incoming approach direction from last dug block for Fitts' Law approach-side offset bias
-        double appX = (!ignoreApproachBias && lastDugPos != null) ? (lastDugPos.getX() - pos.getX()) : 0.0;
-        double appY = (!ignoreApproachBias && lastDugPos != null) ? (lastDugPos.getY() - pos.getY()) : 0.0;
-        double appZ = (!ignoreApproachBias && lastDugPos != null) ? (lastDugPos.getZ() - pos.getZ()) : 0.0;
+        // Compute incoming approach direction from last dug block blended with ergonomic eye-height
+        // vertical conservation (and live crosshair entry direction when starting a fresh bench/patch).
+        double boxCenterX = pos.getX() + (box.minX + box.maxX) * 0.5;
+        double boxCenterY = pos.getY() + (box.minY + box.maxY) * 0.5;
+        double boxCenterZ = pos.getZ() + (box.minZ + box.maxZ) * 0.5;
+        double eyeHorizDist = Math.hypot(boxCenterX - eye.x, boxCenterZ - eye.z);
+        double eyeElevBiasY = !ignoreApproachBias
+                ? DigPlannerMath.computeEyeElevationFaceBias(eye.y, boxCenterY, eyeHorizDist)
+                : 0.0;
+        double appX = 0.0;
+        double appY = eyeElevBiasY;
+        double appZ = 0.0;
+        Vec3 lookVec = player.getViewVector(1.0f);
+        if (!ignoreApproachBias) {
+            if (lastDugPos != null && lastDugPos.distManhattan(pos) <= 4) {
+                appX = lastDugPos.getX() - pos.getX();
+                appY = (lastDugPos.getY() - pos.getY()) * 0.72 + eyeElevBiasY * 0.45;
+                appZ = lastDugPos.getZ() - pos.getZ();
+            } else {
+                // Blend live crosshair entry direction so fresh targets are entered from the near gaze side
+                Vec3 projectedGaze = eye.add(lookVec.scale(Math.max(1.0, Math.min(4.2, eye.distanceTo(new Vec3(boxCenterX, boxCenterY, boxCenterZ))))));
+                appX = Mth.clamp((projectedGaze.x - boxCenterX) * 0.45, -0.75, 0.75);
+                appY = Mth.clamp((projectedGaze.y - boxCenterY) * 0.30 + eyeElevBiasY * 0.80, -0.75, 0.75);
+                appZ = Mth.clamp((projectedGaze.z - boxCenterZ) * 0.45, -0.75, 0.75);
+            }
+        }
         boolean belowWaist = pos.getY() <= (HumanNavigator.getPlayerFeetPos(player).getY());
 
         BlockHitResult bestHit = null;
@@ -3225,39 +4169,56 @@ public final class AutoDigController {
             double spanY = Math.max(0.0, (box.maxY - box.minY) * 0.5 - 0.12);
             double spanZ = Math.max(0.0, (box.maxZ - box.minZ) * 0.5 - 0.12);
 
+            double aimJitterCfg = SleekConfig.get().aimJitter;
             double hashX = DigPlannerMath.computeDeterministicBlockJitter(
                     pos.getX(), pos.getY(), pos.getZ(), digSessionSalt ^ 0x517CC1B727220A95L, 1.0);
             double hashY = DigPlannerMath.computeDeterministicBlockJitter(
                     pos.getX(), pos.getY(), pos.getZ(), digSessionSalt ^ 0x2545F4914F6CDD1DL, 1.0);
             double hashZ = DigPlannerMath.computeDeterministicBlockJitter(
                     pos.getX(), pos.getY(), pos.getZ(), digSessionSalt ^ 0x94D049BB133111EBL, 1.0);
+            // Attempt-salted deterministic scatter: pure/reproducible across candidate scans within a tick
+            // (zero RNG mutation in scan loops) while shifting freshly on every block completion or re-aim.
+            long attemptSalt = digSessionSalt ^ (digAttemptCounter * 0x9E3779B97F4A7C15L);
+            double attemptX = DigPlannerMath.computeDeterministicBlockJitter(
+                    pos.getX(), pos.getY(), pos.getZ(), attemptSalt ^ 0x6A09E667F3BCC908L, 0.52);
+            double attemptY = DigPlannerMath.computeDeterministicBlockJitter(
+                    pos.getX(), pos.getY(), pos.getZ(), attemptSalt ^ 0xBB67AE8584CAA73BL, 0.52);
+            double attemptZ = DigPlannerMath.computeDeterministicBlockJitter(
+                    pos.getX(), pos.getY(), pos.getZ(), attemptSalt ^ 0x3C6EF372FE94F82BL, 0.52);
 
+            double effJitter = ignoreApproachBias ? (aimJitterCfg * 0.65) : aimJitterCfg;
             double biasOx = (face == Direction.EAST) ? box.maxX
                     : (face == Direction.WEST) ? box.minX
-                    : (ignoreApproachBias ? cx : DigPlannerMath.computeVptFaceHitCoord(box.minX, box.maxX, appX, hashX));
+                    : DigPlannerMath.computeVptFaceHitCoord(box.minX, box.maxX, appX, hashX, effJitter, attemptX);
             double biasOy = (face == Direction.UP) ? box.maxY
                     : (face == Direction.DOWN) ? box.minY
-                    : (ignoreApproachBias ? cy : DigPlannerMath.computeVptFaceHitCoord(box.minY, box.maxY, appY, hashY));
+                    : DigPlannerMath.computeVptFaceHitCoord(box.minY, box.maxY, appY, hashY, effJitter, attemptY);
             double biasOz = (face == Direction.SOUTH) ? box.maxZ
                     : (face == Direction.NORTH) ? box.minZ
-                    : (ignoreApproachBias ? cz : DigPlannerMath.computeVptFaceHitCoord(box.minZ, box.maxZ, appZ, hashZ));
+                    : DigPlannerMath.computeVptFaceHitCoord(box.minZ, box.maxZ, appZ, hashZ, effJitter, attemptZ);
 
-            // Probe natural approach-biased point first, then center & 4 inset corners if partially occluded
-            double[][] probes = {
-                    {0.0, 0.0},
-                    {0.0, 0.0},
-                    {-0.7, -0.7}, {0.7, -0.7}, {-0.7, 0.7}, {0.7, 0.7}
+            // Probe natural approach-biased point first, then center & session-salted unbiased quadrants if occluded
+            double[][] quadOffsets = {
+                    {-0.64, -0.64}, {0.64, -0.64}, {-0.64, 0.64}, {0.64, 0.64}
             };
+            int[] quadOrder = DigPlannerMath.computeFallbackProbeOrder(
+                    pos.getX(), pos.getY(), pos.getZ(), digSessionSalt);
             BlockHitResult faceHit = null;
-            for (int pIdx = 0; pIdx < probes.length; pIdx++) {
+            for (int pIdx = 0; pIdx < 6; pIdx++) {
                 double ox, oy, oz;
                 if (pIdx == 0) {
                     ox = biasOx;
                     oy = biasOy;
                     oz = biasOz;
                 } else {
-                    double u = probes[pIdx][0];
-                    double v = probes[pIdx][1];
+                    double baseU = (pIdx == 1) ? 0.0 : quadOffsets[quadOrder[pIdx - 2]][0];
+                    double baseV = (pIdx == 1) ? 0.0 : quadOffsets[quadOrder[pIdx - 2]][1];
+                    double u = (pIdx == 1)
+                            ? DigPlannerMath.computeNaturalFallbackProbeCoord(0.0, hashX, aimJitterCfg * 0.5)
+                            : DigPlannerMath.computeNaturalFallbackProbeCoord(baseU, hashX, aimJitterCfg);
+                    double v = (pIdx == 1)
+                            ? DigPlannerMath.computeNaturalFallbackProbeCoord(0.0, hashZ, aimJitterCfg * 0.5)
+                            : DigPlannerMath.computeNaturalFallbackProbeCoord(baseV, hashY, aimJitterCfg);
                     if (face.getAxis() == Direction.Axis.X) {
                         ox = (face == Direction.EAST) ? box.maxX : box.minX;
                         oy = cy + u * spanY;
@@ -3284,9 +4245,16 @@ public final class AutoDigController {
             }
             if (faceHit != null) {
                 int yield = use3x3 ? count3x3BlastYield(level, pos, face) : 1;
+                Vec3 toFacePt = faceHit.getLocation().subtract(eye);
+                double toFaceLen = toFacePt.length();
+                double faceGazeDot = toFaceLen > 1.0e-5
+                        ? Mth.clamp(lookVec.dot(toFacePt.scale(1.0 / toFaceLen)), -1.0, 1.0)
+                        : 1.0;
+                double faceTieJitter = DigPlannerMath.computeFaceTieBreakJitter(
+                        pos.getX(), pos.getY(), pos.getZ(), face.ordinal(), digSessionSalt);
                 double faceScore = DigPlannerMath.scoreDigFaceSelection(
                         facingDot, face == lastDugFace, face.getAxis() == Direction.Axis.Y,
-                        belowWaist, use3x3, yield);
+                        belowWaist, use3x3, yield, faceGazeDot, faceTieJitter);
                 if (faceScore > bestFaceScore) {
                     bestFaceScore = faceScore;
                     bestHit = faceHit;
@@ -3305,6 +4273,8 @@ public final class AutoDigController {
         pendingLavaHitPt = null;
         pendingLavaPlugItem = null;
         lavaPlugAimTicks = 0;
+        lavaPlugSettleTicks = 0;
+        lavaPlugRequiredSettleTicks = 1;
     }
 
     private static boolean tryPlugNearbyExposedLava(Minecraft mc, LocalPlayer player, ClientLevel level, SleekConfig cfg) {
@@ -3333,8 +4303,8 @@ public final class AutoDigController {
                 return false;
             }
             lavaPlugAimTicks++;
-            if (lavaPlugAimTicks > 26) {
-                badLavaPlugUntilTick.put(pendingLavaPlugPos, localTick + 160L);
+            if (lavaPlugAimTicks > activeLavaPlugMaxTicks) {
+                badLavaPlugUntilTick.put(pendingLavaPlugPos, localTick + jitterBackoffTicks(160L));
                 clearPendingLavaPlug();
                 return false;
             }
@@ -3353,10 +4323,13 @@ public final class AutoDigController {
 
             HumanPlacer.releaseAttackKey(mc);
             releaseDigMovementKeys(mc);
+            double plugRadius = RedstonePlacementRules.estimateAimTargetRadius(
+                    level, pendingLavaSupportPos, pendingLavaSupportFace);
             if (!HumanLookController.isActive()
                     || HumanLookController.getTargetPoint() == null
                     || HumanLookController.getTargetPoint().distanceToSqr(pendingLavaHitPt) > 0.12 * 0.12) {
-                HumanLookController.aimAtDigSweep(pendingLavaHitPt, 0.34, false, cfg.buildSpeed);
+                HumanLookController.aimAtDigSweep(pendingLavaHitPt, plugRadius, false,
+                        cfg.buildSpeed, DigPlannerMath.BreakPace.FAST);
             }
             statusText = "PLUGGING LAVA";
 
@@ -3365,22 +4338,27 @@ public final class AutoDigController {
                 return true;
             }
             HumanNavigator.releaseIceBrakeKeys(mc);
+            double plugEyeDist = player.getEyePosition().distanceTo(pendingLavaHitPt);
+            float lavaTolDeg = DigPlannerMath.computeDynamicAimReadyTolDeg(plugEyeDist, plugRadius, false);
             if (mc.hitResult instanceof BlockHitResult bhr
                     && bhr.getType() == HitResult.Type.BLOCK
                     && bhr.getBlockPos().equals(pendingLavaSupportPos)
                     && bhr.getDirection() == pendingLavaSupportFace
                     && ReachCheck.isLiveHitWithinReach(player, level, bhr, false)
-                    && HumanLookController.isDigCrosshairReady(3.5f)) {
-                InteractionResult res = HumanPlacer.performLegitUseItemOn(
-                        mc, player, bhr, false, true, ClickArbiter.Source.AUTO_DIG);
-                if (res != InteractionResult.PASS) {
-                    lastInteractionClickTick = localTick;
-                    lastProgressTick = localTick;
-                    consecutiveWalkFailures = 0;
-                    consecutiveNoDigWalks = 0;
-                    markSectionsDirtyAround(pendingLavaPlugPos, 1);
-                    clearPendingLavaPlug();
-                    cooldownTicks = HumanRhythmEngine.exGaussianTicks(2.4, 0.6, 0.8, 1, 5);
+                    && HumanLookController.isDigCrosshairReady(lavaTolDeg)) {
+                if (++lavaPlugSettleTicks >= lavaPlugRequiredSettleTicks) {
+                    InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                            mc, player, bhr, false, true, ClickArbiter.Source.AUTO_DIG);
+                    if (res != InteractionResult.PASS) {
+                        HumanLookController.applyClickMicroRecoil(player);
+                        lastInteractionClickTick = localTick;
+                        lastProgressTick = localTick;
+                        consecutiveWalkFailures = 0;
+                        consecutiveNoDigWalks = 0;
+                        markSectionsDirtyAround(pendingLavaPlugPos, 1);
+                        clearPendingLavaPlug();
+                        cooldownTicks = HumanRhythmEngine.exGaussianTicks(2.4, 0.6, 0.8, 1, 5);
+                    }
                 }
             }
             return true;
@@ -3418,7 +4396,8 @@ public final class AutoDigController {
         BlockPos bestSupport = null;
         Direction bestFace = null;
         Vec3 bestHitPt = null;
-        double bestDistSq = Double.MAX_VALUE;
+        double bestLavaScore = Double.MAX_VALUE;
+        Vec3 gazeVec = player.getViewVector(1.0f);
 
         for (int y = maxY; y >= minY; y--) {
             for (int x = minX; x <= maxX; x++) {
@@ -3450,10 +4429,21 @@ public final class AutoDigController {
                         if (st.getCollisionShape(level, support).isEmpty()) continue;
 
                         Direction placeFace = supportDir.getOpposite();
-                        Vec3 hitPt = Vec3.atCenterOf(support).add(
-                                placeFace.getStepX() * 0.49,
-                                placeFace.getStepY() * 0.49,
-                                placeFace.getStepZ() * 0.49);
+                        double lx = DigPlannerMath.computeDeterministicBlockJitter(support.getX(), support.getY(), support.getZ(), digSessionSalt ^ 0xA5A5L, 1.0);
+                        double ly = DigPlannerMath.computeDeterministicBlockJitter(support.getX(), support.getY(), support.getZ(), digSessionSalt ^ 0x5A5AL, 1.0);
+                        double lz = DigPlannerMath.computeDeterministicBlockJitter(support.getX(), support.getY(), support.getZ(), digSessionSalt ^ 0x3C3CL, 1.0);
+                        double supportHorizDist = Math.hypot((support.getX() + 0.5) - eye.x, (support.getZ() + 0.5) - eye.z);
+                        double eyeBiasY = DigPlannerMath.computeEyeElevationFaceBias(eye.y, support.getY() + 0.5, supportHorizDist);
+                        double ox = (placeFace == Direction.EAST) ? 0.99
+                                : (placeFace == Direction.WEST) ? 0.01
+                                : DigPlannerMath.computeVptFaceHitCoord(0.0, 1.0, 0.0, lx, cfg.aimJitter, 0.0);
+                        double oy = (placeFace == Direction.UP) ? 0.99
+                                : (placeFace == Direction.DOWN) ? 0.01
+                                : DigPlannerMath.computeVptFaceHitCoord(0.0, 1.0, eyeBiasY, ly, cfg.aimJitter, 0.0);
+                        double oz = (placeFace == Direction.SOUTH) ? 0.99
+                                : (placeFace == Direction.NORTH) ? 0.01
+                                : DigPlannerMath.computeVptFaceHitCoord(0.0, 1.0, 0.0, lz, cfg.aimJitter, 0.0);
+                        Vec3 hitPt = new Vec3(support.getX() + ox, support.getY() + oy, support.getZ() + oz);
                         if (!ReachCheck.isPointWithinFaceReach(eye, hitPt, support, st, level, placeFace, placeReach)) {
                             continue;
                         }
@@ -3463,9 +4453,14 @@ public final class AutoDigController {
                         if (clip.getType() == HitResult.Type.BLOCK
                                 && clip.getBlockPos().equals(support)
                                 && clip.getDirection() == placeFace) {
-                            double dSq = eye.distanceToSqr(hitPt);
-                            if (dSq < bestDistSq) {
-                                bestDistSq = dSq;
+                            Vec3 toHit = clip.getLocation().subtract(eye);
+                            double dist = Math.max(0.25, toHit.length());
+                            double gazeDot = Mth.clamp(gazeVec.dot(toHit.scale(1.0 / dist)), -1.0, 1.0);
+                            double lavaJitter = DigPlannerMath.computeDeterministicBlockJitter(
+                                    lavaPos.getX(), lavaPos.getY(), lavaPos.getZ(), digSessionSalt ^ 0x6D2B79F5L, 0.35);
+                            double candScore = dist + (1.0 - gazeDot) * 0.85 + lavaJitter;
+                            if (candScore < bestLavaScore) {
+                                bestLavaScore = candScore;
                                 bestLava = lavaPos.immutable();
                                 bestSupport = support.immutable();
                                 bestFace = placeFace;
@@ -3486,7 +4481,19 @@ public final class AutoDigController {
             pendingLavaHitPt = bestHitPt;
             pendingLavaPlugItem = plugItem;
             lavaPlugAimTicks = 0;
-            HumanLookController.aimAtDigSweep(bestHitPt, 0.34, false, cfg.buildSpeed);
+            lavaPlugSettleTicks = 0;
+            Vec3 toPlug = bestHitPt.subtract(eye);
+            double plugLen = toPlug.length();
+            double plugGazeDot = plugLen > 1.0e-5
+                    ? Mth.clamp(gazeVec.dot(toPlug.scale(1.0 / plugLen)), -1.0, 1.0)
+                    : 1.0;
+            int plugFovDelay = DigPlannerMath.computeOutOfFovReactionDelayTicks(
+                    plugGazeDot, HumanRhythmEngine.getFatigueLevel(), cfg.buildSpeed, RNG.nextDouble());
+            lavaPlugRequiredSettleTicks = HumanRhythmEngine.exGaussianTicksUnpaced(1.3, 0.4, 0.5, 1, 3)
+                    + Math.min(2, plugFovDelay);
+            activeLavaPlugMaxTicks = HumanRhythmEngine.exGaussianTicksUnpaced(25.5, 2.5, 3.0, 21, 34);
+            double plugRadius = RedstonePlacementRules.estimateAimTargetRadius(level, bestSupport, bestFace);
+            HumanLookController.aimAtDigSweep(bestHitPt, plugRadius, false, cfg.buildSpeed, DigPlannerMath.BreakPace.FAST);
             statusText = "PLUGGING LAVA";
             return true;
         }
@@ -3540,7 +4547,7 @@ public final class AutoDigController {
         QuarryPlannerMath.SectionSummary macroTarget = QuarryPlannerMath.selectBenchStripMacroSectionExcluding(
                 qb, startFeet.getX(), startFeet.getY(), startFeet.getZ(),
                 stripAnchorX, stripAnchorZ, stripAlongX, use3x3, benchHeight,
-                pendingAll, badMacroSectionUntilTick.keySet());
+                pendingAll, badMacroSectionUntilTick.keySet(), digSessionSalt);
         if (macroTarget != null) {
             activeMacroSx = macroTarget.sx();
             activeMacroSy = macroTarget.sy();
@@ -3575,7 +4582,7 @@ public final class AutoDigController {
         // Phase 2b: Before building towers/pillars for elevated top blocks (hills, cliffs, canopy),
         // carve walkable benches cleanly on foot first.
         if (enforceWorkingBench) {
-            layerLockBypassUntilTick = localTick + 45L;
+            layerLockBypassUntilTick = localTick + jitterBackoffTicks(45L);
             if (tryWalkBenchStripPass(player, level, b, qb, startFeet, reach, safeStandReach, reachCeil,
                     use3x3, allowSpill, benchFloorY, targetTopY, false, stripAnchorX, stripAnchorZ,
                     localSpots, reachable, floodComplete, pendingAll, macroTarget,
@@ -3682,6 +4689,9 @@ public final class AutoDigController {
                 if (lastDugPos != null) {
                     score += Math.sqrt(bestBlock.distSqr(lastDugPos)) * 0.35;
                 }
+                score += DigPlannerMath.computeDeterministicBlockJitter(
+                        spot.getX(), spot.getY(), spot.getZ(), digSessionSalt ^ 0x91E10DA5L,
+                        0.42 * HumanRhythmEngine.getJitterScale());
                 reachableCands.add(new StandCandidate(spot.immutable(), bestBlock.immutable(), bestBlockEyeDist, score));
                 if (!belowFloorOnly) aboveFloorSpotsFound++;
                 if (reachableCands.size() >= 140 || (reachableCands.size() >= 48 && aboveFloorSpotsFound >= 6)) {
@@ -3797,7 +4807,10 @@ public final class AutoDigController {
                                                 stripAlongX, use3x3, -1.0);
                                         int belowBenchDrop = Math.max(0, benchFloorY - y);
                                         double score = belowBenchDrop * 20.0 + Math.max(0, targetTopY - y) * 0.8
-                                                + stripOffset * 1.45 + walkDist * 1.10 + sIdx * 12.0;
+                                                + stripOffset * 1.45 + walkDist * 1.10 + sIdx * 12.0
+                                                + DigPlannerMath.computeDeterministicBlockJitter(
+                                                        spot.getX(), spot.getY(), spot.getZ(), digSessionSalt ^ 0x91E10DA5L,
+                                                        0.42 * HumanRhythmEngine.getJitterScale());
                                         fallbackCands.add(new StandCandidate(spot.immutable(), pos.immutable(), blockEyeDist, score));
                                         if (fallbackCands.size() >= 24) break;
                                     }
@@ -3813,7 +4826,20 @@ public final class AutoDigController {
 
         List<StandCandidate> cands = !reachableCands.isEmpty() ? reachableCands : fallbackCands;
         cands.sort(Comparator.comparingDouble(StandCandidate::score));
-        double preciseDistThreshold = safeStandReach - 0.55;
+        // Softmax near-tie vantage selection breaks 100% deterministic argmin spot choice on equivalent benches
+        if (cands.size() > 1) {
+            int topVantageK = Math.min(4, cands.size());
+            double[] topVantageScores = new double[topVantageK];
+            for (int i = 0; i < topVantageK; i++) {
+                topVantageScores[i] = cands.get(i).score();
+            }
+            int chosenVantageIdx = DigPlannerMath.sampleSoftmaxCandidateIndex(
+                    topVantageScores, topVantageK, 0.42 * HumanRhythmEngine.getVolatilityScale(), RNG.nextDouble());
+            if (chosenVantageIdx > 0) {
+                StandCandidate chosen = cands.remove(chosenVantageIdx);
+                cands.add(0, chosen);
+            }
+        }
         int attempts = Math.min(10, cands.size());
         for (int i = 0; i < attempts; i++) {
             StandCandidate cand = cands.get(i);
@@ -3827,7 +4853,8 @@ public final class AutoDigController {
                     return true;
                 }
             } else {
-                boolean preciseWalk = cand.targetEyeDist() > safeStandReach - 0.30;
+                double preciseMargin = 0.22 + RNG.nextDouble() * 0.20;
+                boolean preciseWalk = cand.targetEyeDist() > safeStandReach - preciseMargin;
                 boolean started = preciseWalk
                         ? HumanNavigator.navigateToPrecise(level, player, cand.standSpot())
                         : HumanNavigator.navigateTo(level, player, cand.standSpot());
@@ -3835,6 +4862,8 @@ public final class AutoDigController {
                     walkingToSpot = cand.standSpot();
                     walkingForTarget = cand.targetPos();
                     walkingForMacroSection = candSec;
+                    activeWalkHandoff = DigPlannerMath.sampleWalkHandoffThresholds(
+                            RNG, HumanRhythmEngine.getFatigueLevel());
                     recoveringWalk = false;
                     trackedWalkGoal = walkingToSpot;
                     trackedBestWalkDistSq = player.position().distanceToSqr(
@@ -3844,7 +4873,7 @@ public final class AutoDigController {
                     return true;
                 }
             }
-            badStandUntilTick.put(cand.standSpot(), localTick + 140L);
+            badStandUntilTick.put(cand.standSpot(), localTick + jitterBackoffTicks(140L));
         }
 
         if (reachableCands.isEmpty() && fallbackCands.isEmpty() && distantWaypointSec != null) {
@@ -3856,7 +4885,7 @@ public final class AutoDigController {
             if (tryWalkBoundedWaypointToward(player, level, secCx, secCy, secCz, null, secCoord)) {
                 return true;
             }
-            badMacroSectionUntilTick.put(secCoord, localTick + 160L);
+            badMacroSectionUntilTick.put(secCoord, localTick + jitterBackoffTicks(160L));
         }
         return false;
     }
@@ -3905,7 +4934,7 @@ public final class AutoDigController {
             BlockPos cand = wpCands.get(i).spot();
             boolean longRange = startFeet.distSqr(cand) > HumanNavigator.MAX_ASTAR_RANGE * HumanNavigator.MAX_ASTAR_RANGE;
             if (longRange && !HumanNavigator.canAttemptLongRangeWalk(level, startFeet, cand)) {
-                badStandUntilTick.put(cand, localTick + 140L);
+                badStandUntilTick.put(cand, localTick + jitterBackoffTicks(140L));
                 continue;
             }
             if (HumanNavigator.navigateTo(level, player, cand)) {
@@ -3920,7 +4949,7 @@ public final class AutoDigController {
                 trackedWalkSessionStartTick = localTick;
                 return true;
             }
-            badStandUntilTick.put(cand, localTick + 140L);
+            badStandUntilTick.put(cand, localTick + jitterBackoffTicks(140L));
         }
         return false;
     }
@@ -3935,7 +4964,7 @@ public final class AutoDigController {
         QuarryPlannerMath.SectionSummary nextUnloaded = QuarryPlannerMath.selectBenchStripMacroSectionExcluding(
                 qb, feet.getX(), feet.getY(), feet.getZ(),
                 player.getX(), player.getZ(), stripAlongX, use3x3, benchHeight,
-                pending, badMacroSectionUntilTick.keySet());
+                pending, badMacroSectionUntilTick.keySet(), digSessionSalt);
         if (nextUnloaded == null) return false;
 
         double tx = Mth.clamp(nextUnloaded.sx() * 16.0 + 8.0, qb.minX(), qb.maxX());
@@ -3946,7 +4975,7 @@ public final class AutoDigController {
         if (tryWalkBoundedWaypointToward(player, level, tx, ty, tz, null, sc)) {
             return true;
         }
-        badMacroSectionUntilTick.put(sc, localTick + 160L);
+        badMacroSectionUntilTick.put(sc, localTick + jitterBackoffTicks(160L));
         return false;
     }
 
@@ -4368,7 +5397,7 @@ public final class AutoDigController {
                 if (!level.isLoaded(cand)) continue;
                 BlockState st = level.getBlockState(cand);
                 if (!st.isAir() && !st.canBeReplaced()) {
-                    return Vec3.atCenterOf(cand);
+                    return computeNaturalBlockPoint(cand, player.getEyePosition());
                 }
             }
         }
@@ -4386,11 +5415,14 @@ public final class AutoDigController {
         if (player.isInWater() && !onScaffold) {
             if (activeWaterAnchor == null) {
                 activeWaterAnchor = player.position();
+                waterStationDeadzone = 0.14 + RNG.nextDouble() * 0.10;
             }
-            HumanNavigator.holdStationInWater(mc, player, activeWaterAnchor.x, activeWaterAnchor.z, 0.16);
+            HumanNavigator.holdStationInWater(mc, player, activeWaterAnchor.x, activeWaterAnchor.z, waterStationDeadzone);
             treadWaterIfFloating(mc, player, level);
         } else {
             activeWaterAnchor = null;
+            waterTreadJumpDown = false;
+            waterTreadHoldTicks = 0;
             if (!HumanNavigator.isMoving() && !ScaffoldController.isBusy() && !WaterClutchController.isBusy()
                     && mc != null && mc.options != null) {
                 mc.options.keyJump.setDown(false);
@@ -4408,17 +5440,24 @@ public final class AutoDigController {
         if (mc == null || mc.options == null || player == null || level == null) return;
         BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
         if (!player.isInWater() || player.onGround() || level.getBlockState(feet).is(Blocks.SCAFFOLDING)) {
+            waterTreadJumpDown = false;
+            waterTreadHoldTicks = 0;
             if (!HumanNavigator.isMoving() && !ScaffoldController.isBusy() && !WaterClutchController.isBusy()) {
                 mc.options.keyJump.setDown(false);
             }
             return;
         }
         if (--waterBobTicks <= 0) {
-            waterBobTicks = HumanRhythmEngine.exGaussianTicksUnpaced(10.5, 2.4, 2.8, 7, 18);
-            waterBobTarget = 0.08 + RNG.nextDouble() * 0.30;
+            waterBobTicks = HumanRhythmEngine.exGaussianTicksUnpaced(11.5, 2.5, 3.0, 7, 20);
+            waterBobTarget = 0.10 + RNG.nextDouble() * 0.28;
         }
-        boolean shouldFloat = player.isUnderWater() || player.getY() < feet.getY() + waterBobTarget;
-        mc.options.keyJump.setDown(shouldFloat);
+        int sampledHold = HumanRhythmEngine.exGaussianTicksUnpaced(3.1, 0.7, 0.9, 2, 5);
+        DigPlannerMath.WaterTreadDecision decision = DigPlannerMath.stepWaterTreadHysteresis(
+                player.isUnderWater(), player.getY() - feet.getY(), waterBobTarget,
+                waterTreadJumpDown, waterTreadHoldTicks, sampledHold);
+        waterTreadJumpDown = decision.jumpDown();
+        waterTreadHoldTicks = decision.nextHoldTicks();
+        mc.options.keyJump.setDown(waterTreadJumpDown);
     }
 
     private static boolean isIntentionalHumanRestActive(LocalPlayer player) {
@@ -4539,11 +5578,11 @@ public final class AutoDigController {
             autoRecoverDigger(mc, "repeated walk loop in " + statusText);
             return true;
         }
-        if (stationaryStuckTicks >= 160L && !makingLongWalkProgress) {
+        if (stationaryStuckTicks >= stationaryStuckThreshTicks && !makingLongWalkProgress) {
             autoRecoverDigger(mc, "stationary stall in " + statusText);
             return true;
         }
-        if (noProgressTicks >= 480L) {
+        if (noProgressTicks >= noProgressStuckThreshTicks) {
             autoRecoverDigger(mc, "no-progress loop in " + statusText);
             return true;
         }
@@ -4593,14 +5632,21 @@ public final class AutoDigController {
         justArrivedForTarget = null;
         approachGoalPos = null;
         approachTicks = 0;
+        approachMinHoldTicks = 0;
         precisionCenteredCurrentArrival = false;
         consecutiveWalkFailures = 0;
         consecutiveNoDigWalks = 0;
+        pendingToolSwapSlot = -1;
         isBreakingActive = false;
         sweepCarryAttack = false;
         lmbHoldStartTick = -1L;
         lmbBlocksInHold = 0;
         postBreakReleaseLag = 0;
+        pendingBenchDropBreath = false;
+        clearTransientDigSubstates();
+        stationaryStuckThreshTicks = HumanRhythmEngine.exGaussianTicksUnpaced(158.0, 14.0, 16.0, 138, 198);
+        noProgressStuckThreshTicks = HumanRhythmEngine.exGaussianTicksUnpaced(470.0, 28.0, 32.0, 425, 550);
+        activeLavaPlugMaxTicks = HumanRhythmEngine.exGaussianTicksUnpaced(25.5, 2.5, 3.0, 21, 34);
         activeWaterAnchor = null;
         activeActionIsLookOnly = false;
         microHabitsTargetPt = null;
@@ -4643,7 +5689,7 @@ public final class AutoDigController {
         EnderPearlEscapeController.clearBlacklists();
         XpBottleRepairController.reset(mc);
         statusText = "RECOVERING...";
-        cooldownTicks = 4;
+        cooldownTicks = HumanRhythmEngine.exGaussianTicks(4.0, 1.0, 1.2, 2, 8);
 
         BlockPos avoidPos = stuckPosSnapshot != null
                 ? stuckPosSnapshot
@@ -4731,14 +5777,18 @@ public final class AutoDigController {
         justArrivedSpotUntilTick = -100L;
         approachGoalPos = null;
         approachTicks = 0;
+        approachMinHoldTicks = 0;
         precisionCenteredCurrentArrival = false;
         consecutiveWalkFailures = 0;
         consecutiveNoDigWalks = 0;
+        pendingToolSwapSlot = -1;
         isBreakingActive = false;
         sweepCarryAttack = false;
         lmbHoldStartTick = -1L;
         lmbBlocksInHold = 0;
         postBreakReleaseLag = 0;
+        pendingBenchDropBreath = false;
+        clearTransientDigSubstates();
         activeWaterAnchor = null;
         activeMacroSx = Integer.MIN_VALUE;
         activeMacroSy = Integer.MIN_VALUE;
@@ -4765,7 +5815,7 @@ public final class AutoDigController {
             stepSectionStatsIfNeeded(mc.level);
         }
         statusText = "RECALCULATING...";
-        cooldownTicks = 6;
+        cooldownTicks = HumanRhythmEngine.exGaussianTicks(5.8, 1.3, 1.8, 3, 11);
     }
 
     private static boolean tryMicroRepositionOutOfStall(LocalPlayer player, ClientLevel level, BlockPos avoidPos) {
