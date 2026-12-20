@@ -213,7 +213,7 @@ public final class DigPlannerMath {
                 playerX, playerZ, playerYawDeg,
                 targetX, targetZ,
                 hasNextTarget, nextX, nextZ,
-                maxReach, 1.95,
+                maxReach, 2.25,
                 prevW, prevS, prevA, prevD);
     }
 
