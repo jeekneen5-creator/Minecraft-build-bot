@@ -4,11 +4,14 @@ import com.sleek.SleekClient;
 import com.sleek.blueprint.Blueprint;
 import com.sleek.blueprint.BlueprintManager;
 import com.sleek.config.SleekConfig;
+import com.sleek.config.SleekSessionStore;
 import com.sleek.conformance.ClickArbiter;
 import com.sleek.conformance.ReachCheck;
 import com.sleek.conformance.RotationFreeze;
 import com.sleek.conformance.StaffSafetyGuard;
+import com.sleek.conformance.StationaryGate;
 import com.sleek.human.core.DigPlannerMath;
+import com.sleek.human.core.QuarryPlannerMath;
 import com.sleek.survival.SurvivalSupplyManager;
 import com.sleek.ui.SleekDashboardScreen;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
@@ -19,10 +22,16 @@ import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.gizmos.GizmoStyle;
+import net.minecraft.gizmos.Gizmos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.tags.DamageTypeTags;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.NeutralMob;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Monster;
@@ -30,6 +39,8 @@ import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Rotation;
 import net.minecraft.world.level.block.state.BlockState;
@@ -39,6 +50,7 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -49,21 +61,27 @@ import java.util.Random;
 import java.util.Set;
 
 /**
- * Human-like underground schematic site excavator mirroring HumanPlacer's full cognitive,
+ * Human-like schematic & large-scale quarry excavator mirroring HumanPlacer's full cognitive,
  * kinematic, safety, and recovery architecture across two pickaxe modes:
- * - Normal Pickaxe (1x1): column/row/8x8-sector excavation with 3-block lookahead chains & best-tool upgrades.
- * - 3x3 Pickaxe: models 3x3 area-break planes perpendicular to the clicked face while strictly protecting
- *   bounds, containers, bedrock, lava pockets, and the player's footing.
+ * - Normal Pickaxe (1x1): column/bench/section excavation with 3-block lookahead chains & best-tool upgrades.
+ * - 3x3 Pickaxe: models 3x3 area-break planes perpendicular to the clicked face with explicit boundary-spill
+ *   control and automatic 1x1 edge-trim fallback when planes hit bedrock, containers, lava, or borders.
  *
- * Uses continuous sweep-carry mining + simultaneous safe WASD movement, brisk Fitts' Law sweep aiming,
- * focus-epoch vantage drift, exponential multi-tier rest pauses, subtle non-destructive human micro-habits,
- * full Creeper/hostile/fire/water-clutch/drowning guards, and 3-tier adaptive unstuck recovery.
+ * Uses sectioned dirty-cached 16x16x16 chunk scanning, unloaded-chunk safety, chest bulk-dump &
+ * spare-tool/XP logistics, top-down serpentine macro quarry scheduling, safe lava-pocket plugging,
+ * continuous sweep-carry mining, Fitts' Law aiming, and 3-tier adaptive unstuck recovery.
  */
 public final class AutoDigController {
     private static final Random RNG = HumanRhythmEngine.getRng();
     private static final long WALK_PLANNER_BUDGET_NANOS = 6_000_000L;
+    private static final long STATS_SCAN_BUDGET_NANOS = 750_000L;
     private static final int AUTO_RESET_COOLDOWN_BLOCKS = 3;
     private static final long MAX_LONG_WALK_SUPPRESS_TICKS = 300L;
+
+    private static final GizmoStyle STYLE_QUARRY_BOUNDS = GizmoStyle.stroke(0xCCF59E0B, 2.0f);
+    private static final GizmoStyle STYLE_QUARRY_CORNER = GizmoStyle.strokeAndFill(0xFFF59E0B, 2.0f, 0x33F59E0B);
+    private static final GizmoStyle STYLE_MACRO_SECTION = GizmoStyle.stroke(0x9938BDF8, 1.5f);
+    private static final GizmoStyle STYLE_QUARRY_TARGET = GizmoStyle.strokeAndFill(0xFF34D399, 2.4f, 0x4234D399);
 
     private record DigTarget(
             BlockPos pos,
@@ -71,12 +89,27 @@ public final class AutoDigController {
             Vec3 hitPoint,
             int toolSlot,
             int blastYield,
+            boolean effective3x3,
             double score
     ) {}
 
+    private record FaceChoice(
+            BlockHitResult hit,
+            QuarryPlannerMath.BreakMode mode,
+            int yield
+    ) {}
+
+    private record SectionStat(int remainingBlocks, boolean unloaded) {}
+
     private static boolean running = false;
     private static boolean chainToBuild = false;
+    private static boolean diggingStandaloneQuarry = false;
     private static String statusText = "IDLE";
+
+    // Standalone cuboid quarry bounds (persisted per-world via SleekSessionStore)
+    private static BlockPos quarryPos1 = null;
+    private static BlockPos quarryPos2 = null;
+    private static ResourceKey<Level> quarryDimension = null;
 
     private static DigTarget activeTarget = null;
     private static BlockPos prevDugPos = null;
@@ -156,6 +189,23 @@ public final class AutoDigController {
     private static int cachedTotalDigBlocks = 0;
     private static int cachedRemainingDigBlocks = 0;
     private static long statsComputedAtTick = -100L;
+    private static QuarryPlannerMath.QuarryBounds cachedStatsBounds = null;
+    private static final Map<QuarryPlannerMath.SectionCoord, SectionStat> sectionStats = new HashMap<>();
+    private static final ArrayDeque<QuarryPlannerMath.SectionCoord> dirtySectionsQueue = new ArrayDeque<>();
+    private static final Set<QuarryPlannerMath.SectionCoord> dirtySectionsSet = new HashSet<>();
+    private static int cachedUnloadedSectionsCount = 0;
+    private static int activeMacroSx = Integer.MIN_VALUE;
+    private static int activeMacroSy = Integer.MIN_VALUE;
+    private static int activeMacroSz = Integer.MIN_VALUE;
+
+    // Safe lava-pocket plugging state
+    private static BlockPos pendingLavaPlugPos = null;
+    private static BlockPos pendingLavaSupportPos = null;
+    private static Direction pendingLavaSupportFace = null;
+    private static Vec3 pendingLavaHitPt = null;
+    private static Item pendingLavaPlugItem = null;
+    private static int lavaPlugAimTicks = 0;
+    private static final Map<BlockPos, Long> badLavaPlugUntilTick = new HashMap<>();
 
     private static final Map<BlockPos, Long> skippedUntilTick = new HashMap<>();
     private static final Map<BlockPos, Long> badStandUntilTick = new HashMap<>();
@@ -180,6 +230,100 @@ public final class AutoDigController {
         return running;
     }
 
+    public static boolean isStandaloneQuarryActive() {
+        return running && diggingStandaloneQuarry;
+    }
+
+    public static boolean hasQuarryBounds() {
+        return quarryPos1 != null && quarryPos2 != null;
+    }
+
+    public static boolean hasQuarryInCurrentDimension(ClientLevel level) {
+        if (!hasQuarryBounds() || level == null) return false;
+        return quarryDimension == null || quarryDimension.equals(level.dimension());
+    }
+
+    public static BlockPos getQuarryPos1() {
+        return quarryPos1;
+    }
+
+    public static BlockPos getQuarryPos2() {
+        return quarryPos2;
+    }
+
+    public static ResourceKey<Level> getQuarryDimension() {
+        return quarryDimension;
+    }
+
+    public static QuarryPlannerMath.QuarryBounds getQuarryBoundsObj() {
+        if (!hasQuarryBounds()) return null;
+        return QuarryPlannerMath.QuarryBounds.of(
+                quarryPos1.getX(), quarryPos1.getY(), quarryPos1.getZ(),
+                quarryPos2.getX(), quarryPos2.getY(), quarryPos2.getZ());
+    }
+
+    public static void restoreSavedQuarryBounds(BlockPos p1, BlockPos p2, ResourceKey<Level> dim) {
+        if (p1 == null || p2 == null) {
+            quarryPos1 = null;
+            quarryPos2 = null;
+            quarryDimension = null;
+        } else {
+            quarryPos1 = p1.immutable();
+            quarryPos2 = p2.immutable();
+            quarryDimension = dim;
+        }
+        invalidateSectionCache();
+    }
+
+    public static void setQuarryPos1(BlockPos pos, ResourceKey<Level> dim) {
+        if (pos == null) return;
+        if (quarryDimension != null && dim != null && !quarryDimension.equals(dim)) {
+            quarryPos2 = null;
+        }
+        quarryPos1 = pos.immutable();
+        quarryDimension = dim;
+        invalidateSectionCache();
+        SleekSessionStore.saveCurrentWorld();
+    }
+
+    public static void setQuarryPos2(BlockPos pos, ResourceKey<Level> dim) {
+        if (pos == null) return;
+        if (quarryDimension != null && dim != null && !quarryDimension.equals(dim)) {
+            quarryPos1 = null;
+        }
+        quarryPos2 = pos.immutable();
+        quarryDimension = dim;
+        invalidateSectionCache();
+        SleekSessionStore.saveCurrentWorld();
+    }
+
+    public static void setQuarryPresetAroundPlayer(LocalPlayer player, ClientLevel level, int widthXZ, int depthDown) {
+        if (player == null || level == null) return;
+        QuarryPlannerMath.QuarryBounds qb = QuarryPlannerMath.QuarryBounds.aroundPlayer(
+                player.getBlockX(), player.getBlockY(), player.getBlockZ(),
+                widthXZ, depthDown, level.getMinY(), level.getMaxY() - 1);
+        quarryPos1 = new BlockPos(qb.minX(), qb.minY(), qb.minZ());
+        quarryPos2 = new BlockPos(qb.maxX(), qb.maxY(), qb.maxZ());
+        quarryDimension = level.dimension();
+        invalidateSectionCache();
+        SleekSessionStore.saveCurrentWorld();
+    }
+
+    public static void clearQuarryBounds() {
+        quarryPos1 = null;
+        quarryPos2 = null;
+        quarryDimension = null;
+        if (running && diggingStandaloneQuarry) {
+            stop();
+        }
+        invalidateSectionCache();
+        SleekSessionStore.saveCurrentWorld();
+    }
+
+    public static boolean hasDigRegion(ClientLevel level) {
+        return BlueprintManager.hasPlacement() || hasQuarryInCurrentDimension(level);
+    }
+
     public static String getStatusText() {
         if (SleekClient.isPaused()) return "PAUSED";
         if (WaterClutchController.isBusy()) return WaterClutchController.getStatusText();
@@ -191,6 +335,7 @@ public final class AutoDigController {
     }
 
     public static BlockPos getCurrentTargetPos() {
+        if (pendingLavaPlugPos != null) return pendingLavaPlugPos;
         return activeTarget != null ? activeTarget.pos() : null;
     }
 
@@ -212,13 +357,30 @@ public final class AutoDigController {
         return Mth.clamp((float) done / cachedTotalDigBlocks, 0f, 1f);
     }
 
+    public static void startQuarry() {
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level == null || !hasQuarryInCurrentDimension(mc.level)) return;
+        startInternal(true, false);
+    }
+
     public static void start(boolean buildAfterwards) {
-        if (!BlueprintManager.hasPlacement()) return;
+        Minecraft mc = Minecraft.getInstance();
+        if (!BlueprintManager.hasPlacement()) {
+            if (!buildAfterwards && mc.level != null && hasQuarryInCurrentDimension(mc.level)) {
+                startQuarry();
+            }
+            return;
+        }
+        startInternal(false, buildAfterwards);
+    }
+
+    private static void startInternal(boolean standaloneQuarry, boolean buildAfterwards) {
         HumanPlacer.stop();
         HumanPlacer.clearLastPauseReason();
         SleekClient.setPaused(false);
         running = true;
-        chainToBuild = buildAfterwards;
+        diggingStandaloneQuarry = standaloneQuarry;
+        chainToBuild = !standaloneQuarry && buildAfterwards;
         activeTarget = null;
         prevDugPos = null;
         lastDugPos = null;
@@ -280,6 +442,8 @@ public final class AutoDigController {
 
         skippedUntilTick.clear();
         badStandUntilTick.clear();
+        badLavaPlugUntilTick.clear();
+        clearPendingLavaPlug();
         walkingToSpot = null;
         walkingForTarget = null;
         peekedNextTarget = null;
@@ -289,6 +453,7 @@ public final class AutoDigController {
         cachedTotalDigBlocks = 0;
         cachedRemainingDigBlocks = 0;
         statsComputedAtTick = -100L;
+        invalidateSectionCache();
         wasPausedLastTick = false;
         lastObservedPlayerPos = null;
         lastObservedPlayerId = -1;
@@ -322,6 +487,7 @@ public final class AutoDigController {
 
     public static void stop() {
         running = false;
+        diggingStandaloneQuarry = false;
         chainToBuild = false;
         activeTarget = null;
         prevDugPos = null;
@@ -335,6 +501,7 @@ public final class AutoDigController {
         isBreakingActive = false;
         sweepCarryAttack = false;
         postBreakReleaseLag = 0;
+        clearPendingLavaPlug();
         deepAfkPauseActive = false;
         deepAfkInitialTicks = 0;
         intentionalRestUntilTick = -100L;
@@ -386,6 +553,7 @@ public final class AutoDigController {
         EnderPearlEscapeController.stop(mc);
         XpBottleRepairController.reset(mc);
         activeTarget = null;
+        clearPendingLavaPlug();
         thoughtPathTargets.clear();
         peekedNextTarget = null;
         strayCrosshairPos = null;
@@ -414,7 +582,9 @@ public final class AutoDigController {
     public static void tick(Minecraft mc) {
         if (!running) return;
 
-        if (mc == null || mc.player == null || mc.level == null || !BlueprintManager.hasPlacement()) {
+        boolean regionValid = mc != null && mc.player != null && mc.level != null
+                && (diggingStandaloneQuarry ? hasQuarryInCurrentDimension(mc.level) : BlueprintManager.hasPlacement());
+        if (!regionValid) {
             stop();
             return;
         }
@@ -772,9 +942,43 @@ public final class AutoDigController {
             }
         }
 
-        // Periodically refresh excavation progress stats
-        if (localTick - statsComputedAtTick >= 20L) {
-            recomputeDigStats(level, false);
+        // Drain dirty section scanner smoothly within strict ~0.75ms/tick budget
+        stepSectionStatsIfNeeded(level);
+
+        // Chest logistics: dump mined bulk items when bag is nearly full, or fetch tools/XP/food
+        if (!isBreakingActive && !player.hasInfiniteMaterials() && SurvivalSupplyManager.getTaggedCount() > 0) {
+            Inventory digInv = player.getInventory();
+            int freeSlots = SurvivalSupplyManager.getFreeBagSlots(digInv);
+            boolean preserveBp = chainToBuild || BlueprintManager.hasPlacement();
+            boolean needDump = cfg.autoDumpDigInventory && freeSlots <= 2
+                    && SurvivalSupplyManager.hasDumpableDigItems(player, preserveBp);
+            boolean needFood = cfg.autoEat && SurvivalSupplyManager.needsFoodFromChest(mc);
+            if (needDump || needFood) {
+                if (SurvivalSupplyManager.tryStartDigLogistics(mc, needDump, true, needFood, preserveBp)) {
+                    HumanPlacer.releaseAttackKey(mc);
+                    releaseDigMovementKeys(mc);
+                    activeTarget = null;
+                    clearPendingLavaPlug();
+                    sweepCarryAttack = false;
+                    statusText = SurvivalSupplyManager.getStatusText();
+                    return;
+                }
+            }
+        }
+
+        // Release active elevated tower back into quarry navigation when safe
+        if (!isBreakingActive && ScaffoldController.isOnTower()) {
+            if (tryWalkToNextDigSpot(player, level, cfg)) {
+                ScaffoldController.releaseActiveTower();
+                return;
+            }
+            if ((cfg.cleanupTempSolidBlocks || cfg.cleanupScaffolding)) {
+                ScaffoldController.beginCleanup(mc);
+            } else {
+                ScaffoldController.beginDescendAndLeave(mc);
+            }
+            statusText = ScaffoldController.getStatusText();
+            return;
         }
 
         // 3-tier adaptive unstuck recovery monitor (matches HumanPlacer)
@@ -953,8 +1157,14 @@ public final class AutoDigController {
 
         // Continue mining current active target
         if (activeTarget != null) {
+            clearPendingLavaPlug();
             treadWaterIfFloating(mc, player, level);
             tickActiveDigTarget(mc, player, level, cfg);
+            return;
+        }
+
+        // Safe lava-pocket plugging so large quarries don't leave giant unmined lava/stone pillars
+        if (cfg.autoPlugDigLava && tryPlugNearbyExposedLava(mc, player, level, cfg)) {
             return;
         }
 
@@ -977,24 +1187,60 @@ public final class AutoDigController {
         releaseDigMovementKeys(mc);
         peekedNextTarget = null;
 
-        // Walk to next reachable excavation vantage spot
+        // Walk to next reachable excavation vantage spot (includes section scheduler, waypoint march & high remnants)
         if (tryWalkToNextDigSpot(player, level, cfg)) {
-            statusText = "WALKING TO DIG";
+            if (!ScaffoldController.isBusy() && !WaterClutchController.isBusy()) {
+                statusText = "WALKING TO DIG";
+            }
             return;
         }
 
-        // Check if excavation is completely finished!
+        // Check if excavation is completely finished — NEVER complete while sections remain dirty or unloaded!
         recomputeDigStats(level, false);
-        if (cachedRemainingDigBlocks <= 0) {
-            boolean shouldBuild = chainToBuild;
+        if (QuarryPlannerMath.isCompletionAllowed(
+                cachedRemainingDigBlocks, cachedUnloadedSectionsCount, dirtySectionsSet.size())) {
+            // Reclaim temporary quarry towers/pillars before finishing
+            BlockPos feetNow = HumanNavigator.getPlayerFeetPos(player);
+            Set<BlockPos> pocketCheck = HumanNavigator.floodWalkableArea(level, feetNow, 260);
+            boolean pocketDone = !HumanNavigator.didLastFloodTimeOut() && pocketCheck.size() < 260;
+            if (cfg.cleanupTempSolidBlocks && ScaffoldController.hasPendingTempSolidCleanup(level)) {
+                if (ScaffoldController.tryStartTempSolidCleanup(mc, pocketCheck, pocketDone)) {
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+            }
+            if (cfg.cleanupScaffolding && ScaffoldController.hasPendingCleanupTowers(level)) {
+                if (ScaffoldController.tryStartFinalCleanup(mc)) {
+                    statusText = ScaffoldController.getStatusText();
+                    return;
+                }
+            }
+
+            boolean shouldBuild = !diggingStandaloneQuarry && chainToBuild;
+            boolean wasQuarry = diggingStandaloneQuarry;
             stop();
             if (shouldBuild) {
                 mc.gui.hud.setOverlayMessage(Component.literal("§a[Sleek] Area cleared — starting build!"), false);
                 HumanPlacer.start();
+            } else if (wasQuarry) {
+                mc.gui.hud.setOverlayMessage(Component.literal("§a[Sleek] Quarry excavation complete!"), false);
             } else {
                 mc.gui.hud.setOverlayMessage(Component.literal("§a[Sleek] Underground area cleared!"), false);
             }
             return;
+        }
+
+        if (cachedRemainingDigBlocks <= 0 && !dirtySectionsSet.isEmpty()) {
+            statusText = "SCANNING AREA";
+            cooldownTicks = 2;
+            return;
+        }
+
+        if (cachedRemainingDigBlocks <= 0 && cachedUnloadedSectionsCount > 0) {
+            if (tryWalkTowardPendingUnloadedSection(player, level)) {
+                statusText = "APPROACHING CHUNKS";
+                return;
+            }
         }
 
         // Multi-tier pit escape when stranded with remaining excavation work (water drop -> scaffold climb -> pearl)
@@ -1009,7 +1255,7 @@ public final class AutoDigController {
             statusText = ScaffoldController.getStatusText();
             return;
         }
-        if (EnderPearlEscapeController.tryPlanEscape(mc, player, level, pocket, pocketComplete, BlueprintManager.getOrigin())) {
+        if (EnderPearlEscapeController.tryPlanEscape(mc, player, level, pocket, pocketComplete, getActiveRegionAnchor())) {
             statusText = EnderPearlEscapeController.isBusy()
                     ? EnderPearlEscapeController.getStatusText()
                     : SurvivalSupplyManager.getStatusText();
@@ -1019,6 +1265,7 @@ public final class AutoDigController {
         // Otherwise clear temporary skip memories gently and retry
         skippedUntilTick.clear();
         badStandUntilTick.clear();
+        badLavaPlugUntilTick.clear();
         statusText = "CANT REACH DIG";
         cooldownTicks = HumanRhythmEngine.exGaussianTicks(16.0, 4.0, 5.0, 10, 32);
     }
@@ -1091,14 +1338,15 @@ public final class AutoDigController {
                 return true;
             }
             var hostiles = level.getEntitiesOfClass(
-                    Monster.class,
+                    Mob.class,
                     player.getBoundingBox().inflate(4.0),
                     m -> m.isAlive()
-                            && !(m instanceof NeutralMob)
+                            && ((m instanceof Monster && !(m instanceof NeutralMob))
+                                || (m instanceof NeutralMob && (m.isAggressive() || player.getLastHurtByMob() == m)))
                             && m.distanceToSqr(player) <= 3.8 * 3.8
                             && player.hasLineOfSight(m));
             if (!hostiles.isEmpty()) {
-                Monster hostile = hostiles.getFirst();
+                Mob hostile = hostiles.getFirst();
                 if (cfg.glanceAtPlayers) {
                     HumanLookController.aimAt(hostile.getEyePosition());
                     pendingHazardPauseMessage = "§c[Sleek] Digger paused — Hostile Mob Nearby!";
@@ -1181,6 +1429,7 @@ public final class AutoDigController {
                                              SleekConfig cfg, DigTarget next, boolean stepFirstTick) {
         Inventory inv = player.getInventory();
         BlockState targetState = level.getBlockState(next.pos());
+        boolean preserveBp = chainToBuild || BlueprintManager.hasPlacement();
 
         // Survival backpack tool upgrade intelligence (pulls Diamond/Netherite/fast tools from bag!)
         if (!player.hasInfiniteMaterials()) {
@@ -1202,11 +1451,34 @@ public final class AutoDigController {
                 statusText = XpBottleRepairController.isActive() ? "REPAIRING TOOL" : "FETCHING XP";
                 return true;
             }
+            if (SurvivalSupplyManager.tryStartDigLogistics(mc, false, true, false, preserveBp)) {
+                HumanPlacer.releaseAttackKey(mc);
+                releaseDigMovementKeys(mc);
+                sweepCarryAttack = false;
+                isBreakingActive = false;
+                activeTarget = null;
+                statusText = SurvivalSupplyManager.getStatusText();
+                return true;
+            }
             HumanPlacer.releaseAttackKey(mc);
             releaseDigMovementKeys(mc);
             statusText = "TOOL LOW — NEED XP";
             cooldownTicks = 20;
             return true;
+        }
+
+        if (!player.hasInfiniteMaterials() && targetState.requiresCorrectToolForDrops()
+                && !chosenTool.isCorrectToolForDrops(targetState)
+                && SurvivalSupplyManager.getTaggedCount() > 0) {
+            if (SurvivalSupplyManager.tryStartDigLogistics(mc, false, true, false, preserveBp)) {
+                HumanPlacer.releaseAttackKey(mc);
+                releaseDigMovementKeys(mc);
+                sweepCarryAttack = false;
+                isBreakingActive = false;
+                activeTarget = null;
+                statusText = SurvivalSupplyManager.getStatusText();
+                return true;
+            }
         }
 
         boolean toolSwitched = inv.getSelectedSlot() != next.toolSlot();
@@ -1247,7 +1519,11 @@ public final class AutoDigController {
             aimTicks++;
             HumanLookController.tick(player);
         }
-        statusText = cfg.dig3x3Mode ? "DIGGING (3x3)" : "DIGGING (1x1)";
+        if (next.effective3x3()) {
+            statusText = "DIGGING (3x3)";
+        } else {
+            statusText = cfg.dig3x3Mode ? "EDGE TRIM (1x1)" : "DIGGING (1x1)";
+        }
         return true;
     }
 
@@ -1260,6 +1536,7 @@ public final class AutoDigController {
             int prevLayer = lastDugLayerY;
             long prevSector = lastDugSectorKey;
             long curSector = sectorKey(pos);
+            boolean was3x3 = activeTarget.effective3x3();
             prevDugPos = lastDugPos;
             lastDugPos = pos;
             lastDugLayerY = pos.getY();
@@ -1272,8 +1549,12 @@ public final class AutoDigController {
             strayCrosshairPos = null;
             strayCrosshairTicks = 0;
             BlueprintManager.recordBreakEcho(pos, null);
-            BlueprintManager.markStatsDirty();
-            recomputeDigStats(level, false);
+            if (!diggingStandaloneQuarry && BlueprintManager.hasPlacement()) {
+                BlueprintManager.markStatsDirty();
+            }
+            SurvivalSupplyManager.notifyDigProgressForLogistics();
+            markSectionsDirtyAround(pos, was3x3 ? 2 : 1);
+            stepSectionStatsIfNeeded(level);
 
             // Evaluate continuous sweep-carry (single authoritative probability roll) and immediately
             // begin sweeping/aiming toward the next block with zero dead-air staring ticks!
@@ -1366,6 +1647,18 @@ public final class AutoDigController {
             return;
         }
 
+        // Always re-verify adjacent lava safety on every tick in both 1x1 and 3x3 modes
+        if (touchesLava(level, pos)) {
+            HumanPlacer.releaseAttackKey(mc);
+            releaseDigMovementKeys(mc);
+            markSectionsDirtyAround(pos, 1);
+            skippedUntilTick.put(pos, localTick + 80L);
+            activeTarget = null;
+            isBreakingActive = false;
+            sweepCarryAttack = false;
+            return;
+        }
+
         // Verify tool isn't critically low mid-dig
         Inventory inv = player.getInventory();
         if (activeToolSlot >= 0 && activeToolSlot < 9) {
@@ -1376,7 +1669,10 @@ public final class AutoDigController {
                 activeTarget = null;
                 isBreakingActive = false;
                 sweepCarryAttack = false;
-                XpBottleRepairController.tryStartRepairIfNeeded(mc, player, activeToolSlot);
+                if (!XpBottleRepairController.tryStartRepairIfNeeded(mc, player, activeToolSlot)) {
+                    SurvivalSupplyManager.tryStartDigLogistics(
+                            mc, false, true, false, chainToBuild || BlueprintManager.hasPlacement());
+                }
                 return;
             }
             if (inv.getSelectedSlot() != activeToolSlot) {
@@ -1409,8 +1705,9 @@ public final class AutoDigController {
             strayCrosshairPos = null;
             strayCrosshairTicks = 0;
 
-            // In 3x3 mode, re-verify the actual hit face won't hit bedrock, chests, blueprint blocks, lava, or unsafe floor
-            if (cfg.dig3x3Mode && !is3x3PlaneSafe(level, player, pos, bhr.getDirection(), true)) {
+            // In 3x3 mode, enforce configured boundary-spill policy & full plane safety on the actual hit face
+            if (activeTarget.effective3x3()
+                    && !is3x3PlaneSafe(level, player, pos, bhr.getDirection(), cfg.dig3x3AllowBoundarySpill)) {
                 HumanPlacer.releaseAttackKey(mc);
                 skippedUntilTick.put(pos, localTick + 80L);
                 activeTarget = null;
@@ -1474,14 +1771,32 @@ public final class AutoDigController {
                 BlockState hitState = level.getBlockState(hitPos);
                 int hitTool = HumanPlacer.findBestToolHotbarSlot(level, hitPos, inv, hitState);
                 if (strayCrosshairTicks >= 2 && hitTool == inv.getSelectedSlot()) {
-                    int yield = cfg.dig3x3Mode ? count3x3BlastYield(level, hitPos, otherBhr.getDirection()) : 1;
+                    BlockPos feetUnder = HumanNavigator.getPlayerFeetPos(player).below();
+                    boolean singleOk = !hitPos.equals(feetUnder) || !isUnsafeFloorDrop(level, hitPos);
+                    boolean strict3x3 = cfg.dig3x3Mode && is3x3PlaneSafe(level, feetUnder, hitPos, otherBhr.getDirection(), false);
+                    boolean spill3x3 = cfg.dig3x3Mode && cfg.dig3x3AllowBoundarySpill
+                            && is3x3PlaneSafe(level, feetUnder, hitPos, otherBhr.getDirection(), true);
+                    QuarryPlannerMath.BreakMode strayMode = QuarryPlannerMath.decideBreakMode(
+                            cfg.dig3x3Mode, strict3x3, cfg.dig3x3AllowBoundarySpill, spill3x3, singleOk);
+                    if (strayMode == QuarryPlannerMath.BreakMode.NONE) {
+                        HumanPlacer.releaseAttackKey(mc);
+                        isBreakingActive = false;
+                        sweepCarryAttack = false;
+                        strayCrosshairPos = null;
+                        strayCrosshairTicks = 0;
+                        return;
+                    }
+                    boolean eff3x3 = strayMode == QuarryPlannerMath.BreakMode.BREAK_3X3_IN_BOUNDS
+                            || strayMode == QuarryPlannerMath.BreakMode.BREAK_3X3_SPILL;
+                    int yield = eff3x3 ? count3x3BlastYield(level, hitPos, otherBhr.getDirection()) : 1;
                     activeTarget = new DigTarget(hitPos.immutable(), otherBhr.getDirection(),
-                            otherBhr.getLocation(), hitTool, yield, 0.0);
+                            otherBhr.getLocation(), hitTool, yield, eff3x3, 0.0);
                     activeToolSlot = hitTool;
                     miningTicks = 0;
                     aimTicks = 0;
                     strayCrosshairPos = null;
                     strayCrosshairTicks = 0;
+                    statusText = eff3x3 ? "DIGGING (3x3)" : (cfg.dig3x3Mode ? "EDGE TRIM (1x1)" : "DIGGING (1x1)");
                     double rad = RedstonePlacementRules.estimateAimTargetRadius(level, hitPos, otherBhr.getDirection());
                     HumanLookController.aimAtDigSweep(otherBhr.getLocation(), rad, true, cfg.buildSpeed);
                     return;
@@ -1654,7 +1969,8 @@ public final class AutoDigController {
         if (hitPos.equals(feetUnder) && isUnsafeFloorDrop(level, hitPos)) {
             return false;
         }
-        if (cfg.dig3x3Mode && !is3x3PlaneSafe(level, player, hitPos, bhr.getDirection(), true)) {
+        boolean check3x3 = activeTarget != null ? activeTarget.effective3x3() : cfg.dig3x3Mode;
+        if (check3x3 && !is3x3PlaneSafe(level, player, hitPos, bhr.getDirection(), cfg.dig3x3AllowBoundarySpill)) {
             return false;
         }
         return true;
@@ -1750,20 +2066,68 @@ public final class AutoDigController {
         }
     }
 
-    // ---------------- Bounding Box, 3x3 Blast Geometry & Targeting ----------------
+    // ---------------- Bounding Box, Quarry Gizmos, 3x3 Geometry & Targeting ----------------
 
     private static int[] getDigBounds() {
-        Blueprint bp = BlueprintManager.getActiveBlueprint();
-        BlockPos origin = BlueprintManager.getOrigin();
-        Rotation rot = BlueprintManager.getRotation();
-        if (bp == null || origin == null) return null;
-        int rw = bp.rotatedWidth(rot);
-        int rh = bp.height();
-        int rl = bp.rotatedLength(rot);
-        return new int[]{
-                origin.getX(), origin.getY(), origin.getZ(),
-                origin.getX() + rw - 1, origin.getY() + rh - 1, origin.getZ() + rl - 1
-        };
+        if (!diggingStandaloneQuarry && BlueprintManager.hasPlacement()) {
+            Blueprint bp = BlueprintManager.getActiveBlueprint();
+            BlockPos origin = BlueprintManager.getOrigin();
+            Rotation rot = BlueprintManager.getRotation();
+            if (bp == null || origin == null) return null;
+            int rw = bp.rotatedWidth(rot);
+            int rh = bp.height();
+            int rl = bp.rotatedLength(rot);
+            return new int[]{
+                    origin.getX(), origin.getY(), origin.getZ(),
+                    origin.getX() + rw - 1, origin.getY() + rh - 1, origin.getZ() + rl - 1
+            };
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc.level != null && hasQuarryInCurrentDimension(mc.level)) {
+            QuarryPlannerMath.QuarryBounds qb = getQuarryBoundsObj();
+            if (qb != null) {
+                return new int[]{qb.minX(), qb.minY(), qb.minZ(), qb.maxX(), qb.maxY(), qb.maxZ()};
+            }
+        }
+        return null;
+    }
+
+    private static QuarryPlannerMath.QuarryBounds getActiveDigBoundsObj(ClientLevel level) {
+        int[] b = getDigBounds();
+        if (b == null) return null;
+        return new QuarryPlannerMath.QuarryBounds(b[0], b[1], b[2], b[3], b[4], b[5]);
+    }
+
+    private static BlockPos getActiveRegionAnchor() {
+        int[] b = getDigBounds();
+        if (b != null) {
+            return new BlockPos((b[0] + b[3]) / 2, b[4], (b[2] + b[5]) / 2);
+        }
+        return BlueprintManager.getOrigin();
+    }
+
+    public static void emitQuarryGizmos(ClientLevel level) {
+        if (level == null || !hasQuarryInCurrentDimension(level)) return;
+        QuarryPlannerMath.QuarryBounds qb = getQuarryBoundsObj();
+        if (qb == null) return;
+
+        AABB box = new AABB(qb.minX(), qb.minY(), qb.minZ(), qb.maxX() + 1, qb.maxY() + 1, qb.maxZ() + 1);
+        Gizmos.cuboid(box, STYLE_QUARRY_BOUNDS);
+        if (quarryPos1 != null) Gizmos.cuboid(quarryPos1, 0.03f, STYLE_QUARRY_CORNER);
+        if (quarryPos2 != null) Gizmos.cuboid(quarryPos2, 0.03f, STYLE_QUARRY_CORNER);
+
+        if (isStandaloneQuarryActive()) {
+            if (activeMacroSx != Integer.MIN_VALUE && activeMacroSy != Integer.MIN_VALUE && activeMacroSz != Integer.MIN_VALUE) {
+                AABB secBox = new AABB(
+                        qb.sectionMinX(activeMacroSx), qb.sectionMinY(activeMacroSy), qb.sectionMinZ(activeMacroSz),
+                        qb.sectionMaxX(activeMacroSx) + 1, qb.sectionMaxY(activeMacroSy) + 1, qb.sectionMaxZ(activeMacroSz) + 1);
+                Gizmos.cuboid(secBox, STYLE_MACRO_SECTION);
+            }
+            BlockPos tgt = getCurrentTargetPos();
+            if (tgt != null) {
+                Gizmos.cuboid(tgt, 0.022f, STYLE_QUARRY_TARGET);
+            }
+        }
     }
 
     private static boolean isInsideBounds(int[] b, BlockPos p) {
@@ -1776,12 +2140,15 @@ public final class AutoDigController {
         if (state.isAir() || state.canBeReplaced()) return false;
         if (state.getDestroySpeed(level, pos) < 0.0f) return false; // Bedrock, barriers, end portal frames
         if (state.is(Blocks.SPAWNER) || state.is(Blocks.SCAFFOLDING)) return false;
+        if (ScaffoldController.isBlockingPlacedTempSolid(pos)) return false;
         if (SurvivalSupplyManager.isTaggedChestBlock(level, pos) || SurvivalSupplyManager.isSupplyContainer(state)) {
             return false;
         }
-        BlockState expected = BlueprintManager.getExpectedState(pos);
-        if (expected != null && RedstonePlacementRules.isBlockCorrect(level, pos, state, expected)) {
-            return false; // Already matches the blueprint block!
+        if (!diggingStandaloneQuarry && BlueprintManager.hasPlacement()) {
+            BlockState expected = BlueprintManager.getExpectedState(pos);
+            if (expected != null && RedstonePlacementRules.isBlockCorrect(level, pos, state, expected)) {
+                return false; // Already matches the blueprint block!
+            }
         }
         return true;
     }
@@ -1799,8 +2166,8 @@ public final class AutoDigController {
     /**
      * Evaluates the 9 blocks in a server 3x3 pickaxe's blast plane perpendicular to {@code face}
      * centered at {@code center}. Returns false if ANY solid block in the 3x3 blast would:
-     * - cross outside the schematic dig bounding box (when {@code allowBoundarySpill} is false),
-     * - hit an unbreakable block, container, spawner, or already-correct blueprint block,
+     * - cross outside the dig bounding box (when {@code allowBoundarySpill} is false),
+     * - hit an unbreakable block, container, spawner, temp scaffold, or already-correct blueprint block,
      * - break into lava, or
      * - remove the floor directly under the player's feet above an unsafe drop.
      */
@@ -1893,6 +2260,7 @@ public final class AutoDigController {
         BlockPos feetUnder = feetPos.below();
         Inventory inv = player.getInventory();
         boolean use3x3 = cfg.dig3x3Mode;
+        boolean allowSpill = cfg.dig3x3AllowBoundarySpill;
 
         boolean hasRunStep = lastDugPos != null && prevDugPos != null
                 && lastDugPos.distManhattan(prevDugPos) <= (use3x3 ? 3 : 1);
@@ -1914,25 +2282,32 @@ public final class AutoDigController {
                     if (touchesLava(level, pos)) continue;
                     if (pos.equals(feetUnder) && isUnsafeFloorDrop(level, pos)) continue;
 
+                    // Prevent falling sand/gravel from collapsing onto the player's own head column
+                    BlockState above = level.getBlockState(pos.above());
+                    boolean fallingAbove = above.is(Blocks.SAND) || above.is(Blocks.RED_SAND) || above.is(Blocks.GRAVEL);
+                    if (fallingAbove && x == feetPos.getX() && z == feetPos.getZ() && y >= feetPos.getY()) {
+                        continue;
+                    }
+
                     // Quick center-distance cull
                     double distSq = eye.distanceToSqr(x + 0.5, y + 0.5, z + 0.5);
                     if (distSq > (maxReach + 0.9) * (maxReach + 0.9)) continue;
 
-                    // Find the best visible face (in 3x3 mode, strictly prefers in-bounds 3x3 faces first,
-                    // falling back to safe natural-terrain edge trim only when needed)
-                    BlockHitResult bestFaceHit = findVisibleDigFace(level, player, eye, pos, state, maxReach, use3x3, false);
-                    boolean spilledBoundary = false;
-                    if (bestFaceHit == null && use3x3) {
-                        bestFaceHit = findVisibleDigFace(level, player, eye, pos, state, maxReach, true, true);
-                        spilledBoundary = (bestFaceHit != null);
-                    }
-                    if (bestFaceHit == null) continue;
+                    // Evaluate face using unified 3x3 boundary-spill rule + 1x1 edge-trim fallback
+                    FaceChoice choice = findBestVisibleDigFaceResult(
+                            level, player, eye, feetUnder, pos, state, maxReach, use3x3, allowSpill);
+                    if (choice == null) continue;
+
+                    boolean eff3x3 = choice.mode() == QuarryPlannerMath.BreakMode.BREAK_3X3_IN_BOUNDS
+                            || choice.mode() == QuarryPlannerMath.BreakMode.BREAK_3X3_SPILL;
+                    boolean spilledBoundary = choice.mode() == QuarryPlannerMath.BreakMode.BREAK_3X3_SPILL;
+                    boolean edgeFallback1x1 = use3x3 && choice.mode() == QuarryPlannerMath.BreakMode.BREAK_1X1_FALLBACK;
 
                     int toolSlot = HumanPlacer.findBestToolHotbarSlot(level, pos, inv, state);
-                    int yield = use3x3 ? count3x3BlastYield(level, pos, bestFaceHit.getDirection()) : 1;
+                    int yield = choice.yield();
 
                     boolean aligned3x3 = false;
-                    if (use3x3) {
+                    if (eff3x3) {
                         boolean alignedX = Math.floorMod(x - b[0], 3) == 1;
                         boolean alignedY = Math.floorMod(y - b[1], 3) == 1;
                         boolean alignedZ = Math.floorMod(z - b[2], 3) == 1;
@@ -1949,13 +2324,12 @@ public final class AutoDigController {
                     boolean sameSector8x8 = lastDugSectorKey != Long.MIN_VALUE && sectorKey(pos) == lastDugSectorKey;
                     int lookaheadChain = countDigLookaheadChain(level, b, pos, toolSlot, inv);
 
-                    BlockState above = level.getBlockState(pos.above());
-                    boolean fallingAbove = above.is(Blocks.SAND) || above.is(Blocks.RED_SAND) || above.is(Blocks.GRAVEL);
-
-                    Vec3 toPt = bestFaceHit.getLocation().subtract(eye);
+                    Vec3 toPt = choice.hit().getLocation().subtract(eye);
                     double len = toPt.length();
                     double dot = (len > 1.0e-5) ? Mth.clamp(gazeDir.dot(toPt.scale(1.0 / len)), -1.0, 1.0) : 1.0;
                     double jitter = (RNG.nextFloat() - 0.5f) * 0.85f * HumanRhythmEngine.getJitterScale();
+                    double macroAffinity = QuarryPlannerMath.macroColumnAffinityOffset(x, z, activeMacroSx, activeMacroSz)
+                            + (edgeFallback1x1 ? 4.2 : 0.0);
 
                     double score = DigPlannerMath.scoreDigCandidate(
                             x, y, z,
@@ -1970,15 +2344,18 @@ public final class AutoDigController {
                             pos.equals(feetUnder),
                             toolSlot == inv.getSelectedSlot(),
                             fallingAbove,
-                            use3x3,
+                            eff3x3,
                             yield,
                             spilledBoundary,
                             aligned3x3,
                             sameSector8x8,
                             lookaheadChain,
+                            macroAffinity,
                             jitter);
 
-                    DigTarget cand = new DigTarget(pos.immutable(), bestFaceHit.getDirection(), bestFaceHit.getLocation(), toolSlot, yield, score);
+                    DigTarget cand = new DigTarget(
+                            pos.immutable(), choice.hit().getDirection(), choice.hit().getLocation(),
+                            toolSlot, yield, eff3x3, score);
                     thoughtCandidatesScratch.add(cand);
                     if (best == null || score < best.score()) {
                         best = cand;
@@ -1998,6 +2375,34 @@ public final class AutoDigController {
             }
         }
         return best;
+    }
+
+    private static FaceChoice findBestVisibleDigFaceResult(ClientLevel level, LocalPlayer player, Vec3 eye,
+                                                           BlockPos feetUnder, BlockPos pos, BlockState state,
+                                                           double maxReach, boolean use3x3, boolean allowBoundarySpill) {
+        if (!use3x3) {
+            BlockHitResult hit = findVisibleDigFace(level, player, eye, pos, state, maxReach, false, false);
+            return hit != null ? new FaceChoice(hit, QuarryPlannerMath.BreakMode.BREAK_1X1_FALLBACK, 1) : null;
+        }
+        BlockHitResult strictHit = findVisibleDigFace(level, player, eye, pos, state, maxReach, true, false);
+        if (strictHit != null) {
+            return new FaceChoice(strictHit, QuarryPlannerMath.BreakMode.BREAK_3X3_IN_BOUNDS,
+                    count3x3BlastYield(level, pos, strictHit.getDirection()));
+        }
+        if (allowBoundarySpill) {
+            BlockHitResult spillHit = findVisibleDigFace(level, player, eye, pos, state, maxReach, true, true);
+            if (spillHit != null) {
+                return new FaceChoice(spillHit, QuarryPlannerMath.BreakMode.BREAK_3X3_SPILL,
+                        count3x3BlastYield(level, pos, spillHit.getDirection()));
+            }
+        }
+        if (!pos.equals(feetUnder) || !isUnsafeFloorDrop(level, pos)) {
+            BlockHitResult singleHit = findVisibleDigFace(level, player, eye, pos, state, maxReach, false, false);
+            if (singleHit != null) {
+                return new FaceChoice(singleHit, QuarryPlannerMath.BreakMode.BREAK_1X1_FALLBACK, 1);
+            }
+        }
+        return null;
     }
 
     private static BlockHitResult findVisibleDigFace(ClientLevel level, LocalPlayer player, Vec3 eye,
@@ -2095,61 +2500,207 @@ public final class AutoDigController {
         return bestHit;
     }
 
-    // ---------------- Navigation to Next Excavation Spot ----------------
+    // ---------------- Safe Lava-Pocket Plugging ----------------
 
-    private static boolean hasVisibleDigFaceFrom(ClientLevel level, LocalPlayer player, Vec3 eye,
-                                                 BlockPos feetUnder, BlockPos pos, BlockState state,
-                                                 double maxReach, boolean use3x3) {
-        VoxelShape shape = state.getShape(level, pos);
-        AABB box = shape.isEmpty() ? new AABB(0, 0, 0, 1, 1, 1) : shape.bounds();
-        double cx = (box.minX + box.maxX) * 0.5;
-        double cy = (box.minY + box.maxY) * 0.5;
-        double cz = (box.minZ + box.maxZ) * 0.5;
-        double spanX = Math.max(0.0, (box.maxX - box.minX) * 0.5 - 0.14);
-        double spanY = Math.max(0.0, (box.maxY - box.minY) * 0.5 - 0.14);
-        double spanZ = Math.max(0.0, (box.maxZ - box.minZ) * 0.5 - 0.14);
-        double[][] probes = {{0.0, 0.0}, {-0.65, -0.65}, {0.65, 0.65}};
+    private static void clearPendingLavaPlug() {
+        pendingLavaPlugPos = null;
+        pendingLavaSupportPos = null;
+        pendingLavaSupportFace = null;
+        pendingLavaHitPt = null;
+        pendingLavaPlugItem = null;
+        lavaPlugAimTicks = 0;
+    }
 
-        for (Direction face : Direction.values()) {
-            Vec3 faceNormal = new Vec3(face.getStepX(), face.getStepY(), face.getStepZ());
-            Vec3 faceCenter = new Vec3(
-                    pos.getX() + cx + face.getStepX() * (box.maxX - box.minX) * 0.5,
-                    pos.getY() + cy + face.getStepY() * (box.maxY - box.minY) * 0.5,
-                    pos.getZ() + cz + face.getStepZ() * (box.maxZ - box.minZ) * 0.5
-            );
-            if (eye.subtract(faceCenter).dot(faceNormal) <= 0.02) continue;
-            if (use3x3 && !is3x3PlaneSafe(level, feetUnder, pos, face, true)) continue;
+    private static boolean tryPlugNearbyExposedLava(Minecraft mc, LocalPlayer player, ClientLevel level, SleekConfig cfg) {
+        if (!cfg.autoPlugDigLava) {
+            clearPendingLavaPlug();
+            return false;
+        }
+        int[] b = getDigBounds();
+        if (b == null || player.isInWater() || player.isInLava() || !player.onGround()) {
+            clearPendingLavaPlug();
+            return false;
+        }
+        if (HumanNavigator.isAdjacentToLava(level, HumanNavigator.getPlayerFeetPos(player))) {
+            clearPendingLavaPlug();
+            return false;
+        }
 
-            for (double[] uv : probes) {
-                double ox, oy, oz;
-                if (face.getAxis() == Direction.Axis.X) {
-                    ox = (face == Direction.EAST) ? box.maxX : box.minX;
-                    oy = cy + uv[0] * spanY;
-                    oz = cz + uv[1] * spanZ;
-                } else if (face.getAxis() == Direction.Axis.Y) {
-                    ox = cx + uv[0] * spanX;
-                    oy = (face == Direction.UP) ? box.maxY : box.minY;
-                    oz = cz + uv[1] * spanZ;
-                } else {
-                    ox = cx + uv[0] * spanX;
-                    oy = cy + uv[1] * spanY;
-                    oz = (face == Direction.SOUTH) ? box.maxZ : box.minZ;
-                }
-                Vec3 pt = new Vec3(pos.getX() + ox, pos.getY() + oy, pos.getZ() + oz);
-                if (!ReachCheck.isPointWithinFaceReach(eye, pt, pos, state, level, face, maxReach)) continue;
-                Vec3 end = pt.add(pt.subtract(eye).normalize().scale(0.18));
-                BlockHitResult clip = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
-                if (clip.getType() == HitResult.Type.BLOCK && clip.getBlockPos().equals(pos) && clip.getDirection() == face) {
-                    return true;
+        // Complete an in-flight plug placement if still valid
+        if (pendingLavaPlugPos != null && pendingLavaSupportPos != null
+                && pendingLavaSupportFace != null && pendingLavaHitPt != null && pendingLavaPlugItem != null) {
+            if (!level.isLoaded(pendingLavaPlugPos)
+                    || !HumanNavigator.isUnsafeFluid(level, pendingLavaPlugPos)
+                    || !level.getBlockState(pendingLavaSupportPos).isSolid()) {
+                markSectionsDirtyAround(pendingLavaPlugPos, 1);
+                clearPendingLavaPlug();
+                return false;
+            }
+            lavaPlugAimTicks++;
+            if (lavaPlugAimTicks > 26) {
+                badLavaPlugUntilTick.put(pendingLavaPlugPos, localTick + 160L);
+                clearPendingLavaPlug();
+                return false;
+            }
+            Inventory inv = player.getInventory();
+            int plugSlot = SurvivalSupplyManager.findHotbarItem(inv, pendingLavaPlugItem);
+            if (plugSlot < 0) {
+                clearPendingLavaPlug();
+                return false;
+            }
+            if (inv.getSelectedSlot() != plugSlot) {
+                HumanPlacer.releaseAttackKey(mc);
+                HumanHotbarController.stepTowardSlot(player, plugSlot, false);
+                statusText = "PLUGGING LAVA";
+                return true;
+            }
+
+            HumanPlacer.releaseAttackKey(mc);
+            releaseDigMovementKeys(mc);
+            HumanLookController.aimAtDigSweep(pendingLavaHitPt, 0.34, false, cfg.buildSpeed);
+            statusText = "PLUGGING LAVA";
+
+            if (!StationaryGate.isPlacementReady(player, false, false)) {
+                return true;
+            }
+            if (mc.hitResult instanceof BlockHitResult bhr
+                    && bhr.getType() == HitResult.Type.BLOCK
+                    && bhr.getBlockPos().equals(pendingLavaSupportPos)
+                    && bhr.getDirection() == pendingLavaSupportFace
+                    && ReachCheck.isLiveHitWithinReach(player, level, bhr, false)
+                    && HumanLookController.isDigCrosshairReady(3.5f)) {
+                InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                        mc, player, bhr, false, true, ClickArbiter.Source.AUTO_DIG);
+                if (res != InteractionResult.PASS) {
+                    lastInteractionClickTick = localTick;
+                    lastProgressTick = localTick;
+                    markSectionsDirtyAround(pendingLavaPlugPos, 1);
+                    clearPendingLavaPlug();
+                    cooldownTicks = HumanRhythmEngine.exGaussianTicks(2.4, 0.6, 0.8, 1, 5);
                 }
             }
+            return true;
+        }
+
+        Item plugItem = SurvivalSupplyManager.findUsablePlugSolidItem(player, true);
+        if (plugItem == null) {
+            return false;
+        }
+        int hotbarPlug = SurvivalSupplyManager.findHotbarItem(player.getInventory(), plugItem);
+        if (hotbarPlug < 0) {
+            if (SurvivalSupplyManager.tryStartBagSwap(mc, plugItem)) {
+                HumanPlacer.releaseAttackKey(mc);
+                releaseDigMovementKeys(mc);
+                statusText = SurvivalSupplyManager.getStatusText();
+                return true;
+            }
+            return false;
+        }
+
+        Vec3 eye = player.getEyePosition();
+        double placeReach = ReachCheck.getPlaceReach(4.2);
+        int reachCeil = (int) Math.ceil(placeReach) + 1;
+        BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
+        BlockPos feetAbove = feet.above();
+
+        int minX = Math.max(b[0] - 1, Mth.floor(eye.x) - reachCeil);
+        int maxX = Math.min(b[3] + 1, Mth.floor(eye.x) + reachCeil);
+        int minY = Math.max(b[1] - 1, Mth.floor(eye.y) - reachCeil);
+        int maxY = Math.min(b[4] + 1, Mth.floor(eye.y) + reachCeil);
+        int minZ = Math.max(b[2] - 1, Mth.floor(eye.z) - reachCeil);
+        int maxZ = Math.min(b[5] + 1, Mth.floor(eye.z) + reachCeil);
+
+        BlockPos bestLava = null;
+        BlockPos bestSupport = null;
+        Direction bestFace = null;
+        Vec3 bestHitPt = null;
+        double bestDistSq = Double.MAX_VALUE;
+
+        for (int y = maxY; y >= minY; y--) {
+            for (int x = minX; x <= maxX; x++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    BlockPos lavaPos = new BlockPos(x, y, z);
+                    if (!level.isLoaded(lavaPos)) continue;
+                    Long badUntil = badLavaPlugUntilTick.get(lavaPos);
+                    if (badUntil != null && localTick < badUntil) continue;
+                    if (!level.getFluidState(lavaPos).is(FluidTags.LAVA)) continue;
+                    if (lavaPos.equals(feet) || lavaPos.equals(feetAbove)) continue;
+
+                    // Prioritize lava cells adjacent to remaining quarry/excavation work
+                    boolean bordersWork = false;
+                    for (Direction d : Direction.values()) {
+                        BlockPos n = lavaPos.relative(d);
+                        if (isInsideBounds(b, n) && level.isLoaded(n)
+                                && needsExcavation(level, n, level.getBlockState(n))) {
+                            bordersWork = true;
+                            break;
+                        }
+                    }
+                    if (!bordersWork) continue;
+
+                    for (Direction supportDir : Direction.values()) {
+                        BlockPos support = lavaPos.relative(supportDir);
+                        if (!level.isLoaded(support)) continue;
+                        BlockState st = level.getBlockState(support);
+                        if (st.isAir() || st.canBeReplaced() || RedstonePlacementRules.isInteractiveBlock(st)) continue;
+                        if (st.getCollisionShape(level, support).isEmpty()) continue;
+
+                        Direction placeFace = supportDir.getOpposite();
+                        Vec3 hitPt = Vec3.atCenterOf(support).add(
+                                placeFace.getStepX() * 0.49,
+                                placeFace.getStepY() * 0.49,
+                                placeFace.getStepZ() * 0.49);
+                        if (!ReachCheck.isPointWithinFaceReach(eye, hitPt, support, st, level, placeFace, placeReach)) {
+                            continue;
+                        }
+                        Vec3 end = hitPt.add(hitPt.subtract(eye).normalize().scale(0.18));
+                        BlockHitResult clip = level.clip(new ClipContext(
+                                eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+                        if (clip.getType() == HitResult.Type.BLOCK
+                                && clip.getBlockPos().equals(support)
+                                && clip.getDirection() == placeFace) {
+                            double dSq = eye.distanceToSqr(hitPt);
+                            if (dSq < bestDistSq) {
+                                bestDistSq = dSq;
+                                bestLava = lavaPos.immutable();
+                                bestSupport = support.immutable();
+                                bestFace = placeFace;
+                                bestHitPt = clip.getLocation();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (bestLava != null) {
+            HumanPlacer.releaseAttackKey(mc);
+            releaseDigMovementKeys(mc);
+            pendingLavaPlugPos = bestLava;
+            pendingLavaSupportPos = bestSupport;
+            pendingLavaSupportFace = bestFace;
+            pendingLavaHitPt = bestHitPt;
+            pendingLavaPlugItem = plugItem;
+            lavaPlugAimTicks = 0;
+            HumanLookController.aimAtDigSweep(bestHitPt, 0.34, false, cfg.buildSpeed);
+            statusText = "PLUGGING LAVA";
+            return true;
         }
         return false;
     }
 
+    // ---------------- Navigation, Macro Scheduling & High-Remnant Climbing ----------------
+
+    private static boolean hasVisibleDigFaceFrom(ClientLevel level, LocalPlayer player, Vec3 eye,
+                                                 BlockPos feetUnder, BlockPos pos, BlockState state,
+                                                 double maxReach, boolean use3x3, boolean allowBoundarySpill) {
+        return findBestVisibleDigFaceResult(level, player, eye, feetUnder, pos, state, maxReach, use3x3, allowBoundarySpill) != null;
+    }
+
     private static boolean tryWalkToNextDigSpot(LocalPlayer player, ClientLevel level, SleekConfig cfg) {
         int[] b = getDigBounds();
-        if (b == null) return false;
+        QuarryPlannerMath.QuarryBounds qb = getActiveDigBoundsObj(level);
+        if (b == null || qb == null) return false;
 
         long deadline = System.nanoTime() + WALK_PLANNER_BUDGET_NANOS;
         BlockPos startFeet = HumanNavigator.getPlayerFeetPos(player);
@@ -2157,15 +2708,32 @@ public final class AutoDigController {
         double safeStandReach = Math.max(2.15, reach - 0.12);
         int reachCeil = (int) Math.ceil(reach) + 1;
         boolean use3x3 = cfg.dig3x3Mode;
+        boolean allowSpill = cfg.dig3x3AllowBoundarySpill;
 
         Set<BlockPos> reachable = HumanNavigator.floodWalkableArea(level, startFeet, 800);
         boolean floodComplete = !HumanNavigator.didLastFloodTimeOut() && reachable.size() < 800;
+
+        // Refresh active macro chunk-column target (top-down serpentine order)
+        ensureSectionCacheInitialized(qb);
+        List<QuarryPlannerMath.SectionSummary> pendingAll = buildPendingSectionSummaries(level, qb);
+        QuarryPlannerMath.SectionSummary macroTarget = QuarryPlannerMath.selectMacroTargetSection(
+                qb, activeMacroSx, activeMacroSz,
+                startFeet.getX(), startFeet.getY(), startFeet.getZ(), pendingAll);
+        if (macroTarget != null) {
+            activeMacroSx = macroTarget.sx();
+            activeMacroSy = macroTarget.sy();
+            activeMacroSz = macroTarget.sz();
+        } else {
+            activeMacroSx = Integer.MIN_VALUE;
+            activeMacroSy = Integer.MIN_VALUE;
+            activeMacroSz = Integer.MIN_VALUE;
+        }
 
         record StandCandidate(BlockPos standSpot, BlockPos targetPos, double score) {}
         List<StandCandidate> reachableCands = new ArrayList<>();
 
         // Phase 1: Cluster-coverage inverted flood scan — favors spots covering dense excavation
-        // pockets in the current 8x8 sector at natural focus-epoch vantage distance.
+        // pockets in the active serpentine column & local 8x8 sector at natural focus-epoch distance.
         List<BlockPos> localSpots = new ArrayList<>();
         for (BlockPos spot : reachable) {
             if (spot.equals(startFeet)) continue;
@@ -2204,7 +2772,7 @@ public final class AutoDigController {
                         if (!needsExcavation(level, pos, st) || touchesLava(level, pos)) continue;
                         if (pos.equals(spotFeetUnder) && isUnsafeFloorDrop(level, pos)) continue;
                         if (ReachCheck.closestFaceDist(simEye, level, pos) > safeStandReach) continue;
-                        if (!hasVisibleDigFaceFrom(level, player, simEye, spotFeetUnder, pos, st, reach, use3x3)) continue;
+                        if (!hasVisibleDigFaceFrom(level, player, simEye, spotFeetUnder, pos, st, reach, use3x3, allowSpill)) continue;
                         coveredCount++;
                         if (bestBlock == null) {
                             bestBlock = pos;
@@ -2222,7 +2790,9 @@ public final class AutoDigController {
                 double score = (b[4] - bestBlock.getY()) * 2.8
                         + walkDist * 1.25
                         + Math.abs(bestBlockEyeDist - preferredDigDist) * 1.45
-                        - Math.min(8, coveredCount) * 2.15;
+                        - Math.min(8, coveredCount) * 2.15
+                        + QuarryPlannerMath.macroColumnAffinityOffset(
+                                bestBlock.getX(), bestBlock.getZ(), activeMacroSx, activeMacroSz) * 2.5;
                 if (lastDugPos != null) {
                     score += Math.sqrt(bestBlock.distSqr(lastDugPos)) * 0.45;
                 }
@@ -2234,55 +2804,83 @@ public final class AutoDigController {
             }
         }
 
-        // Phase 2: Beyond-flood fallback when the player is far from the dig bounds (uses long-range horizon A*)
+        // Phase 2: SectionCache-guided macro fallback (walks toward active top-down section or uses
+        // progressive 56-block waypoints so multi-chunk quarries stay well inside HumanNavigator A* budget).
         List<StandCandidate> fallbackCands = new ArrayList<>();
         if (reachableCands.isEmpty() && !floodComplete) {
+            List<QuarryPlannerMath.SectionSummary> orderedSections = new ArrayList<>();
+            if (macroTarget != null && !macroTarget.unloaded()) {
+                orderedSections.add(macroTarget);
+            }
+            for (QuarryPlannerMath.SectionSummary s : pendingAll) {
+                if (!s.unloaded() && s.remainingBlocks() > 0 && !s.equals(macroTarget)) {
+                    orderedSections.add(s);
+                }
+            }
+
             Set<BlockPos> seenFallback = new HashSet<>();
-            int anchorY = Mth.clamp(startFeet.getY(), b[1], b[4]);
-            List<Integer> yOrder = new ArrayList<>(b[4] - b[1] + 1);
-            for (int y = b[4]; y >= b[1]; y--) yOrder.add(y);
-            yOrder.sort(Comparator.comparingInt(y -> Math.abs(y - anchorY)));
-
             long fallbackDeadline = System.nanoTime() + WALK_PLANNER_BUDGET_NANOS;
-            for (int y : yOrder) {
-                if (System.nanoTime() > fallbackDeadline || fallbackCands.size() >= 32) break;
-                for (int x = b[0]; x <= b[3]; x++) {
-                    if (System.nanoTime() > fallbackDeadline || fallbackCands.size() >= 32) break;
-                    for (int z = b[2]; z <= b[5]; z++) {
-                        BlockPos pos = new BlockPos(x, y, z);
-                        if (isSkipped(pos) || !level.isLoaded(pos)) continue;
-                        BlockState st = level.getBlockState(pos);
-                        if (!needsExcavation(level, pos, st) || touchesLava(level, pos)) continue;
-                        if (!hasAnyOpenNeighbor(level, pos)) continue;
+            for (int sIdx = 0; sIdx < Math.min(8, orderedSections.size()); sIdx++) {
+                if (System.nanoTime() > fallbackDeadline || fallbackCands.size() >= 24) break;
+                QuarryPlannerMath.SectionSummary sec = orderedSections.get(sIdx);
 
-                        for (int dy = -4; dy <= 2; dy++) {
-                            for (int dx = -3; dx <= 3; dx++) {
-                                for (int dz = -3; dz <= 3; dz++) {
-                                    if (dx == 0 && dz == 0 && dy == 0) continue;
-                                    if (dx * dx + dz * dz > 10) continue;
-                                    BlockPos spot = new BlockPos(x + dx, y + dy, z + dz);
-                                    if (spot.equals(startFeet) || seenFallback.contains(spot)) continue;
-                                    Long badUntil = badStandUntilTick.get(spot);
-                                    if (badUntil != null && localTick < badUntil) continue;
-                                    if (!HumanNavigator.isWalkableSpot(level, spot)) continue;
-                                    if (HumanNavigator.isAdjacentToLava(level, spot)) continue;
+                // If section center is beyond local A* horizon (>56 blocks), march smoothly via bounded waypoint
+                double secCx = Mth.clamp(sec.sx() * 16.0 + 8.0, b[0], b[3]);
+                double secCy = Mth.clamp(sec.sy() * 16.0 + 8.0, b[1], b[4]);
+                double secCz = Mth.clamp(sec.sz() * 16.0 + 8.0, b[2], b[5]);
+                double horizToSec = Math.hypot(secCx - startFeet.getX(), secCz - startFeet.getZ());
+                if (horizToSec > 56.0) {
+                    if (tryWalkBoundedWaypointToward(player, level, secCx, secCy, secCz, null)) {
+                        return true;
+                    }
+                }
 
-                                    BlockPos spotFeetUnder = spot.below();
-                                    if (pos.equals(spotFeetUnder) && isUnsafeFloorDrop(level, pos)) continue;
-                                    Vec3 simEye = new Vec3(spot.getX() + 0.5, spot.getY() + 1.62, spot.getZ() + 0.5);
-                                    if (ReachCheck.closestFaceDist(simEye, level, pos) > safeStandReach) continue;
-                                    if (!hasVisibleDigFaceFrom(level, player, simEye, spotFeetUnder, pos, st, reach, use3x3)) continue;
+                int sMinX = qb.sectionMinX(sec.sx());
+                int sMaxX = qb.sectionMaxX(sec.sx());
+                int sMinY = qb.sectionMinY(sec.sy());
+                int sMaxY = qb.sectionMaxY(sec.sy());
+                int sMinZ = qb.sectionMinZ(sec.sz());
+                int sMaxZ = qb.sectionMaxZ(sec.sz());
 
-                                    // Only record spot AFTER it passes reach, walkability, and LOS checks!
-                                    seenFallback.add(spot.immutable());
-                                    double walkDist = Math.sqrt(startFeet.distSqr(spot));
-                                    double score = (b[4] - y) * 2.5 + walkDist * 1.4;
-                                    fallbackCands.add(new StandCandidate(spot.immutable(), pos.immutable(), score));
-                                    if (fallbackCands.size() >= 32) break;
+                for (int y = sMaxY; y >= sMinY; y--) {
+                    if (System.nanoTime() > fallbackDeadline || fallbackCands.size() >= 24) break;
+                    for (int x = sMinX; x <= sMaxX; x++) {
+                        if (System.nanoTime() > fallbackDeadline || fallbackCands.size() >= 24) break;
+                        for (int z = sMinZ; z <= sMaxZ; z++) {
+                            BlockPos pos = new BlockPos(x, y, z);
+                            if (isSkipped(pos) || !level.isLoaded(pos)) continue;
+                            BlockState st = level.getBlockState(pos);
+                            if (!needsExcavation(level, pos, st) || touchesLava(level, pos)) continue;
+                            if (!hasAnyOpenNeighbor(level, pos)) continue;
+
+                            for (int dy = -4; dy <= 2; dy++) {
+                                for (int dx = -3; dx <= 3; dx++) {
+                                    for (int dz = -3; dz <= 3; dz++) {
+                                        if (dx == 0 && dz == 0 && dy == 0) continue;
+                                        if (dx * dx + dz * dz > 10) continue;
+                                        BlockPos spot = new BlockPos(x + dx, y + dy, z + dz);
+                                        if (spot.equals(startFeet) || seenFallback.contains(spot)) continue;
+                                        Long badUntil = badStandUntilTick.get(spot);
+                                        if (badUntil != null && localTick < badUntil) continue;
+                                        if (!HumanNavigator.isWalkableSpot(level, spot)) continue;
+                                        if (HumanNavigator.isAdjacentToLava(level, spot)) continue;
+
+                                        BlockPos spotFeetUnder = spot.below();
+                                        if (pos.equals(spotFeetUnder) && isUnsafeFloorDrop(level, pos)) continue;
+                                        Vec3 simEye = new Vec3(spot.getX() + 0.5, spot.getY() + 1.62, spot.getZ() + 0.5);
+                                        if (ReachCheck.closestFaceDist(simEye, level, pos) > safeStandReach) continue;
+                                        if (!hasVisibleDigFaceFrom(level, player, simEye, spotFeetUnder, pos, st, reach, use3x3, allowSpill)) continue;
+
+                                        seenFallback.add(spot.immutable());
+                                        double walkDist = Math.sqrt(startFeet.distSqr(spot));
+                                        double score = (b[4] - y) * 2.5 + walkDist * 1.35 + sIdx * 12.0;
+                                        fallbackCands.add(new StandCandidate(spot.immutable(), pos.immutable(), score));
+                                        if (fallbackCands.size() >= 24) break;
+                                    }
+                                    if (fallbackCands.size() >= 24) break;
                                 }
-                                if (fallbackCands.size() >= 32) break;
+                                if (fallbackCands.size() >= 24) break;
                             }
-                            if (fallbackCands.size() >= 32) break;
                         }
                     }
                 }
@@ -2294,7 +2892,14 @@ public final class AutoDigController {
         int attempts = Math.min(10, cands.size());
         for (int i = 0; i < attempts; i++) {
             StandCandidate cand = cands.get(i);
-            if (HumanNavigator.navigateTo(level, player, cand.standSpot())) {
+            double walkHoriz = Math.hypot(cand.standSpot().getX() - startFeet.getX(), cand.standSpot().getZ() - startFeet.getZ());
+            if (walkHoriz > 62.0) {
+                if (tryWalkBoundedWaypointToward(
+                        player, level, cand.standSpot().getX() + 0.5, cand.standSpot().getY(), cand.standSpot().getZ() + 0.5,
+                        cand.targetPos())) {
+                    return true;
+                }
+            } else if (HumanNavigator.navigateTo(level, player, cand.standSpot())) {
                 walkingToSpot = cand.standSpot();
                 walkingForTarget = cand.targetPos();
                 trackedWalkGoal = walkingToSpot;
@@ -2306,7 +2911,417 @@ public final class AutoDigController {
             }
             badStandUntilTick.put(cand.standSpot(), localTick + 120L);
         }
+
+        // Phase 3: High/floating remnant scaffold/pillar climb when remaining blocks sit overhead
+        if (tryPlanHighRemnantAccess(player, level, cfg, qb, reachable, floodComplete, safeStandReach, use3x3, allowSpill)) {
+            return true;
+        }
+
+        // Phase 4: Step-down terrace carving when excavation remains >3 blocks below player without stairs down
+        if (tryWalkToTerraceStepDown(player, level, cfg, qb, reachable, safeStandReach, use3x3, allowSpill)) {
+            return true;
+        }
+
         return false;
+    }
+
+    private static boolean tryWalkBoundedWaypointToward(LocalPlayer player, ClientLevel level,
+                                                        double tx, double ty, double tz, BlockPos targetPos) {
+        double[] wp = QuarryPlannerMath.stepWaypointToward(
+                player.getX(), player.getY(), player.getZ(), tx, ty, tz, 56.0);
+        int baseX = Mth.floor(wp[0]);
+        int baseZ = Mth.floor(wp[2]);
+        int baseY = Mth.clamp(Mth.floor(wp[1]), level.getMinY() + 1, level.getMaxY() - 2);
+
+        BlockPos bestSpot = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (int r = 0; r <= 6; r++) {
+            for (int dx = -r; dx <= r; dx++) {
+                for (int dz = -r; dz <= r; dz++) {
+                    if (Math.max(Math.abs(dx), Math.abs(dz)) != r) continue;
+                    int x = baseX + dx;
+                    int z = baseZ + dz;
+                    for (int dy = 0; Math.abs(dy) <= 10; dy = (dy >= 0 ? -dy - 1 : -dy)) {
+                        int y = baseY + dy;
+                        if (y < level.getMinY() + 1 || y > level.getMaxY() - 2) continue;
+                        BlockPos cand = new BlockPos(x, y, z);
+                        if (!level.isLoaded(cand)) continue;
+                        Long badUntil = badStandUntilTick.get(cand);
+                        if (badUntil != null && localTick < badUntil) continue;
+                        if (!HumanNavigator.isWalkableSpot(level, cand) || HumanNavigator.isAdjacentToLava(level, cand)) continue;
+                        double dSq = (cand.getX() - baseX) * (cand.getX() - baseX)
+                                + (cand.getZ() - baseZ) * (cand.getZ() - baseZ)
+                                + dy * dy * 0.25;
+                        if (dSq < bestDistSq) {
+                            bestDistSq = dSq;
+                            bestSpot = cand.immutable();
+                        }
+                    }
+                }
+            }
+            if (bestSpot != null) break;
+        }
+
+        if (bestSpot != null && HumanNavigator.navigateTo(level, player, bestSpot)) {
+            walkingToSpot = bestSpot;
+            walkingForTarget = targetPos;
+            trackedWalkGoal = bestSpot;
+            trackedBestWalkDistSq = player.position().distanceToSqr(
+                    bestSpot.getX() + 0.5, bestSpot.getY(), bestSpot.getZ() + 0.5);
+            trackedWalkProgressTick = localTick;
+            trackedWalkSessionStartTick = localTick;
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean tryWalkTowardPendingUnloadedSection(LocalPlayer player, ClientLevel level) {
+        QuarryPlannerMath.QuarryBounds qb = getActiveDigBoundsObj(level);
+        if (qb == null) return false;
+        BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
+        List<QuarryPlannerMath.SectionSummary> pending = buildPendingSectionSummaries(level, qb);
+        QuarryPlannerMath.SectionSummary nextUnloaded = QuarryPlannerMath.selectMacroTargetSection(
+                qb, activeMacroSx, activeMacroSz, feet.getX(), feet.getY(), feet.getZ(), pending);
+        if (nextUnloaded == null) return false;
+
+        double tx = Mth.clamp(nextUnloaded.sx() * 16.0 + 8.0, qb.minX(), qb.maxX());
+        double ty = Mth.clamp(nextUnloaded.sy() * 16.0 + 8.0, qb.minY(), qb.maxY());
+        double tz = Mth.clamp(nextUnloaded.sz() * 16.0 + 8.0, qb.minZ(), qb.maxZ());
+        return tryWalkBoundedWaypointToward(player, level, tx, ty, tz, null);
+    }
+
+    private static boolean tryPlanHighRemnantAccess(LocalPlayer player, ClientLevel level, SleekConfig cfg,
+                                                    QuarryPlannerMath.QuarryBounds qb,
+                                                    Set<BlockPos> reachable, boolean floodComplete,
+                                                    double safeStandReach, boolean use3x3, boolean allowSpill) {
+        Minecraft mc = Minecraft.getInstance();
+        BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
+        List<ScaffoldController.HighTarget> highRemnants = new ArrayList<>();
+        BlockState dummySolid = Blocks.STONE.defaultBlockState();
+
+        List<QuarryPlannerMath.SectionSummary> pending = buildPendingSectionSummaries(level, qb);
+        for (QuarryPlannerMath.SectionSummary sec : pending) {
+            if (sec.unloaded() || sec.remainingBlocks() <= 0) continue;
+            if ((sec.sy() << 4) + 15 < feet.getY() + 3) continue;
+            int sMinX = qb.sectionMinX(sec.sx());
+            int sMaxX = qb.sectionMaxX(sec.sx());
+            int sMinY = Math.max(qb.sectionMinY(sec.sy()), feet.getY() + 3);
+            int sMaxY = qb.sectionMaxY(sec.sy());
+            int sMinZ = qb.sectionMinZ(sec.sz());
+            int sMaxZ = qb.sectionMaxZ(sec.sz());
+            for (int y = sMaxY; y >= sMinY; y--) {
+                for (int x = sMinX; x <= sMaxX; x++) {
+                    for (int z = sMinZ; z <= sMaxZ; z++) {
+                        BlockPos pos = new BlockPos(x, y, z);
+                        if (isSkipped(pos) || !level.isLoaded(pos)) continue;
+                        BlockState st = level.getBlockState(pos);
+                        if (!needsExcavation(level, pos, st) || touchesLava(level, pos)) continue;
+                        if (!hasAnyOpenNeighbor(level, pos)) continue;
+                        highRemnants.add(new ScaffoldController.HighTarget(pos.immutable(), dummySolid));
+                        if (highRemnants.size() >= 24) break;
+                    }
+                    if (highRemnants.size() >= 24) break;
+                }
+                if (highRemnants.size() >= 24) break;
+            }
+            if (highRemnants.size() >= 24) break;
+        }
+        if (highRemnants.isEmpty()) return false;
+
+        highRemnants.sort(Comparator.comparingDouble(h -> feet.distSqr(h.worldPos())));
+        double reach = ReachCheck.getBreakReach(4.2);
+
+        if (cfg.useBambooScaffolding) {
+            boolean climbed = ScaffoldController.tryPlanPlatformClimb(player, level, highRemnants, (tPos, exp) -> {
+                List<BlockPos> vantages = new ArrayList<>();
+                BlockState st = level.getBlockState(tPos);
+                if (!level.isLoaded(tPos) || !needsExcavation(level, tPos, st)) return vantages;
+                for (int dy = -3; dy <= 1; dy++) {
+                    for (int dx = -3; dx <= 3; dx++) {
+                        for (int dz = -3; dz <= 3; dz++) {
+                            if (dx * dx + dz * dz > 10) continue;
+                            BlockPos v = new BlockPos(tPos.getX() + dx, tPos.getY() + dy, tPos.getZ() + dz);
+                            if (!level.isLoaded(v) || !HumanNavigator.isWalkableSpot(level, v)) continue;
+                            if (HumanNavigator.isAdjacentToLava(level, v)) continue;
+                            Vec3 eye = new Vec3(v.getX() + 0.5, v.getY() + 1.62, v.getZ() + 0.5);
+                            if (ReachCheck.closestFaceDist(eye, level, tPos) <= safeStandReach
+                                    && hasVisibleDigFaceFrom(level, player, eye, v.below(), tPos, st, reach, use3x3, allowSpill)) {
+                                vantages.add(v.immutable());
+                            }
+                        }
+                    }
+                }
+                return vantages;
+            }, reachable, floodComplete);
+            if (climbed) return true;
+
+            ScaffoldController.EyePlacementValidator digValidator = (eyePos, tPos, exp) -> {
+                if (!level.isLoaded(tPos)) return null;
+                BlockState st = level.getBlockState(tPos);
+                if (!needsExcavation(level, tPos, st) || touchesLava(level, tPos)) return null;
+                BlockPos feetUnder = new BlockPos(Mth.floor(eyePos.x), Mth.floor(eyePos.y - 1.62) - 1, Mth.floor(eyePos.z));
+                FaceChoice fc = findBestVisibleDigFaceResult(level, player, eyePos, feetUnder, tPos, st, reach, use3x3, allowSpill);
+                return fc != null ? fc.hit().getLocation() : null;
+            };
+            if (ScaffoldController.tryPlanTower(player, level, highRemnants, digValidator, reachable, floodComplete)) {
+                return true;
+            }
+        }
+
+        if (cfg.useTempSolidBlocks) {
+            ScaffoldController.EyePlacementValidator tempValidator = (eyePos, tPos, exp) -> {
+                if (!level.isLoaded(tPos)) return null;
+                BlockState st = level.getBlockState(tPos);
+                if (!needsExcavation(level, tPos, st) || touchesLava(level, tPos)) return null;
+                BlockPos feetUnder = new BlockPos(Mth.floor(eyePos.x), Mth.floor(eyePos.y - 1.62) - 1, Mth.floor(eyePos.z));
+                FaceChoice fc = findBestVisibleDigFaceResult(level, player, eyePos, feetUnder, tPos, st, reach, use3x3, allowSpill);
+                return fc != null ? fc.hit().getLocation() : null;
+            };
+            if (ScaffoldController.tryPlanTempSolidSupport(
+                    mc, player, level, highRemnants, List.of(), tempValidator, reachable, floodComplete)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean tryWalkToTerraceStepDown(LocalPlayer player, ClientLevel level, SleekConfig cfg,
+                                                    QuarryPlannerMath.QuarryBounds qb,
+                                                    Set<BlockPos> reachable, double safeStandReach,
+                                                    boolean use3x3, boolean allowSpill) {
+        if (reachable == null || reachable.isEmpty()) return false;
+        BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
+
+        // Only engage step-down bench carving if unmined work sits more than 3 blocks below player
+        boolean hasDeepWork = false;
+        for (QuarryPlannerMath.SectionSummary sec : buildPendingSectionSummaries(level, qb)) {
+            if (!sec.unloaded() && sec.remainingBlocks() > 0 && qb.sectionMinY(sec.sy()) < feet.getY() - 3) {
+                hasDeepWork = true;
+                break;
+            }
+        }
+        if (!hasDeepWork) return false;
+
+        double reach = ReachCheck.getBreakReach(4.2);
+        BlockPos bestStand = null;
+        BlockPos bestTarget = null;
+        double bestScore = Double.MAX_VALUE;
+
+        for (BlockPos spot : reachable) {
+            if (spot.getY() > feet.getY() + 1 || spot.getY() < qb.minY() + 1) continue;
+            if (HumanNavigator.isAdjacentToLava(level, spot)) continue;
+            Long badUntil = badStandUntilTick.get(spot);
+            if (badUntil != null && localTick < badUntil) continue;
+
+            for (Direction dir : Direction.Plane.HORIZONTAL) {
+                BlockPos terraceStep = spot.relative(dir).below();
+                if (!qb.contains(terraceStep.getX(), terraceStep.getY(), terraceStep.getZ())) continue;
+                if (isSkipped(terraceStep) || !level.isLoaded(terraceStep)) continue;
+                BlockState st = level.getBlockState(terraceStep);
+                if (!needsExcavation(level, terraceStep, st) || touchesLava(level, terraceStep)) continue;
+                if (isUnsafeFloorDrop(level, terraceStep)) continue;
+
+                // Ensure carving this ledge creates a safe walkable 1-block step-down
+                BlockPos stepStand = terraceStep.above();
+                if (!HumanNavigator.isPassableBlock(level, stepStand)
+                        || !HumanNavigator.isPassableBlock(level, stepStand.above())) {
+                    continue;
+                }
+                Vec3 simEye = new Vec3(spot.getX() + 0.5, spot.getY() + 1.62, spot.getZ() + 0.5);
+                if (ReachCheck.closestFaceDist(simEye, level, terraceStep) > safeStandReach) continue;
+                if (!hasVisibleDigFaceFrom(level, player, simEye, spot.below(), terraceStep, st, reach, false, false)) continue;
+
+                double score = Math.sqrt(feet.distSqr(spot)) + (spot.getY() - qb.minY()) * 0.25;
+                if (score < bestScore) {
+                    bestScore = score;
+                    bestStand = spot.immutable();
+                    bestTarget = terraceStep.immutable();
+                }
+            }
+        }
+
+        if (bestStand != null && HumanNavigator.navigateTo(level, player, bestStand)) {
+            walkingToSpot = bestStand;
+            walkingForTarget = bestTarget;
+            trackedWalkGoal = bestStand;
+            trackedBestWalkDistSq = player.position().distanceToSqr(
+                    bestStand.getX() + 0.5, bestStand.getY(), bestStand.getZ() + 0.5);
+            trackedWalkProgressTick = localTick;
+            trackedWalkSessionStartTick = localTick;
+            return true;
+        }
+        return false;
+    }
+
+    // ---------------- Dirty-Cached 16x16x16 Section Scanner ----------------
+
+    public static void invalidateSectionCache() {
+        cachedStatsBounds = null;
+        sectionStats.clear();
+        dirtySectionsQueue.clear();
+        dirtySectionsSet.clear();
+        cachedUnloadedSectionsCount = 0;
+        activeMacroSx = Integer.MIN_VALUE;
+        activeMacroSy = Integer.MIN_VALUE;
+        activeMacroSz = Integer.MIN_VALUE;
+    }
+
+    private static void ensureSectionCacheInitialized(QuarryPlannerMath.QuarryBounds qb) {
+        if (qb == null) {
+            invalidateSectionCache();
+            return;
+        }
+        if (qb.equals(cachedStatsBounds) && !sectionStats.isEmpty()) {
+            return;
+        }
+        cachedStatsBounds = qb;
+        sectionStats.clear();
+        dirtySectionsQueue.clear();
+        dirtySectionsSet.clear();
+        cachedTotalDigBlocks = 0;
+        cachedRemainingDigBlocks = 0;
+        cachedUnloadedSectionsCount = 0;
+
+        // Enqueue top-down, serpentine order so macro progress converges top-to-bottom quickly
+        int minSy = qb.minSy(), maxSy = qb.maxSy();
+        int minSx = qb.minSx(), maxSx = qb.maxSx();
+        int minSz = qb.minSz(), maxSz = qb.maxSz();
+        for (int sy = maxSy; sy >= minSy; sy--) {
+            for (int sz = minSz; sz <= maxSz; sz++) {
+                boolean rev = ((sz - minSz) & 1) == 1;
+                for (int i = 0; i <= (maxSx - minSx); i++) {
+                    int sx = rev ? (maxSx - i) : (minSx + i);
+                    QuarryPlannerMath.SectionCoord sc = new QuarryPlannerMath.SectionCoord(sx, sy, sz);
+                    sectionStats.put(sc, new SectionStat(0, true));
+                    cachedUnloadedSectionsCount++;
+                    dirtySectionsQueue.addLast(sc);
+                    dirtySectionsSet.add(sc);
+                }
+            }
+        }
+    }
+
+    private static void markSectionsDirtyAround(BlockPos pos, int blockRadius) {
+        if (pos == null || cachedStatsBounds == null) return;
+        int minSx = Math.max(cachedStatsBounds.minSx(), (pos.getX() - blockRadius) >> 4);
+        int maxSx = Math.min(cachedStatsBounds.maxSx(), (pos.getX() + blockRadius) >> 4);
+        int minSy = Math.max(cachedStatsBounds.minSy(), (pos.getY() - blockRadius) >> 4);
+        int maxSy = Math.min(cachedStatsBounds.maxSy(), (pos.getY() + blockRadius) >> 4);
+        int minSz = Math.max(cachedStatsBounds.minSz(), (pos.getZ() - blockRadius) >> 4);
+        int maxSz = Math.min(cachedStatsBounds.maxSz(), (pos.getZ() + blockRadius) >> 4);
+        for (int sy = minSy; sy <= maxSy; sy++) {
+            for (int sx = minSx; sx <= maxSx; sx++) {
+                for (int sz = minSz; sz <= maxSz; sz++) {
+                    QuarryPlannerMath.SectionCoord sc = new QuarryPlannerMath.SectionCoord(sx, sy, sz);
+                    if (sectionStats.containsKey(sc) && dirtySectionsSet.add(sc)) {
+                        dirtySectionsQueue.addFirst(sc);
+                    }
+                }
+            }
+        }
+    }
+
+    private static boolean isSectionLoadedForBounds(ClientLevel level, QuarryPlannerMath.QuarryBounds qb,
+                                                    QuarryPlannerMath.SectionCoord sc) {
+        int x0 = qb.sectionMinX(sc.sx());
+        int x1 = qb.sectionMaxX(sc.sx());
+        int z0 = qb.sectionMinZ(sc.sz());
+        int z1 = qb.sectionMaxZ(sc.sz());
+        int midY = qb.sectionMinY(sc.sy());
+        return level.isLoaded(new BlockPos(x0, midY, z0))
+                && level.isLoaded(new BlockPos(x1, midY, z1));
+    }
+
+    private static SectionStat scanSingleSection(ClientLevel level, QuarryPlannerMath.QuarryBounds qb,
+                                                   QuarryPlannerMath.SectionCoord sc) {
+        if (!isSectionLoadedForBounds(level, qb, sc)) {
+            return new SectionStat(0, true);
+        }
+        int x0 = qb.sectionMinX(sc.sx());
+        int x1 = qb.sectionMaxX(sc.sx());
+        int y0 = qb.sectionMinY(sc.sy());
+        int y1 = qb.sectionMaxY(sc.sy());
+        int z0 = qb.sectionMinZ(sc.sz());
+        int z1 = qb.sectionMaxZ(sc.sz());
+        int rem = 0;
+        for (int y = y0; y <= y1; y++) {
+            for (int x = x0; x <= x1; x++) {
+                for (int z = z0; z <= z1; z++) {
+                    BlockPos pos = new BlockPos(x, y, z);
+                    if (!level.isLoaded(pos)) {
+                        return new SectionStat(rem, true);
+                    }
+                    if (needsExcavation(level, pos, level.getBlockState(pos)) && !touchesLava(level, pos)) {
+                        rem++;
+                    }
+                }
+            }
+        }
+        return new SectionStat(rem, false);
+    }
+
+    private static void stepSectionStatsIfNeeded(ClientLevel level) {
+        if (level == null) return;
+        QuarryPlannerMath.QuarryBounds qb = getActiveDigBoundsObj(level);
+        if (qb == null) {
+            invalidateSectionCache();
+            cachedRemainingDigBlocks = 0;
+            return;
+        }
+        ensureSectionCacheInitialized(qb);
+
+        // Periodically check sections still marked unloaded so they get scanned as soon as the player approaches them.
+        // Never flip already-scanned cleared sections back to unloaded if the player later walks out of render distance.
+        if ((localTick % 20L == 0L) && !sectionStats.isEmpty()) {
+            for (Map.Entry<QuarryPlannerMath.SectionCoord, SectionStat> e : sectionStats.entrySet()) {
+                if (!e.getValue().unloaded()) continue;
+                QuarryPlannerMath.SectionCoord sc = e.getKey();
+                if (isSectionLoadedForBounds(level, qb, sc) && dirtySectionsSet.add(sc)) {
+                    dirtySectionsQueue.addLast(sc);
+                }
+            }
+        }
+
+        if (dirtySectionsQueue.isEmpty()) return;
+
+        long deadline = System.nanoTime() + STATS_SCAN_BUDGET_NANOS;
+        while (!dirtySectionsQueue.isEmpty() && System.nanoTime() < deadline) {
+            QuarryPlannerMath.SectionCoord sc = dirtySectionsQueue.pollFirst();
+            if (sc == null) break;
+            dirtySectionsSet.remove(sc);
+
+            SectionStat prev = sectionStats.getOrDefault(sc, new SectionStat(0, true));
+            SectionStat next = scanSingleSection(level, qb, sc);
+            sectionStats.put(sc, next);
+
+            cachedRemainingDigBlocks += (next.remainingBlocks() - prev.remainingBlocks());
+            if (cachedRemainingDigBlocks < 0) cachedRemainingDigBlocks = 0;
+            if (prev.unloaded() != next.unloaded()) {
+                cachedUnloadedSectionsCount += next.unloaded() ? 1 : -1;
+                if (cachedUnloadedSectionsCount < 0) cachedUnloadedSectionsCount = 0;
+            }
+        }
+        if (cachedRemainingDigBlocks > cachedTotalDigBlocks) {
+            cachedTotalDigBlocks = cachedRemainingDigBlocks;
+        }
+        statsComputedAtTick = localTick;
+    }
+
+    private static List<QuarryPlannerMath.SectionSummary> buildPendingSectionSummaries(
+            ClientLevel level, QuarryPlannerMath.QuarryBounds qb) {
+        ensureSectionCacheInitialized(qb);
+        List<QuarryPlannerMath.SectionSummary> out = new ArrayList<>();
+        for (Map.Entry<QuarryPlannerMath.SectionCoord, SectionStat> e : sectionStats.entrySet()) {
+            QuarryPlannerMath.SectionCoord sc = e.getKey();
+            SectionStat st = e.getValue();
+            boolean dirty = dirtySectionsSet.contains(sc);
+            boolean unloaded = st.unloaded() || !isSectionLoadedForBounds(level, qb, sc);
+            if (unloaded || dirty || st.remainingBlocks() > 0) {
+                out.add(new QuarryPlannerMath.SectionSummary(
+                        sc.sx(), sc.sy(), sc.sz(), st.remainingBlocks(), unloaded || dirty));
+            }
+        }
+        return out;
     }
 
     private static long sectorKey(BlockPos pos) {
@@ -2453,7 +3468,9 @@ public final class AutoDigController {
         return switch (status) {
             case "PAUSED", "INSPECTING DIG", "AFK BREAK",
                  "REPAIRING TOOL", "FETCHING XP", "XP REPAIR", "EATING FOOD",
-                 "TOOL LOW — NEED XP", "SURFACING FOR AIR" -> true;
+                 "TOOL LOW — NEED XP", "SURFACING FOR AIR",
+                 "DUMPING ITEMS", "WALK TO CHEST", "OPENING CHEST", "RESTOCKING",
+                 "PLUGGING LAVA", "SCANNING AREA", "APPROACHING CHUNKS" -> true;
             default -> false;
         };
     }
@@ -2580,6 +3597,7 @@ public final class AutoDigController {
         activeTarget = null;
         peekedNextTarget = null;
         thoughtPathTargets.clear();
+        clearPendingLavaPlug();
         walkingForTarget = null;
         walkingToSpot = null;
         isBreakingActive = false;
@@ -2597,6 +3615,7 @@ public final class AutoDigController {
 
         skippedUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
         badStandUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
+        badLavaPlugUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
         if (consecutiveAutoResets >= 3) {
             badStandUntilTick.clear();
         }
@@ -2645,7 +3664,7 @@ public final class AutoDigController {
                     escaped = ScaffoldController.tryPlanEscapeClimb(p, lvl, reach, reachComplete);
                 }
                 if (!escaped) {
-                    escaped = EnderPearlEscapeController.tryPlanEscape(mc, p, lvl, reach, reachComplete, BlueprintManager.getOrigin());
+                    escaped = EnderPearlEscapeController.tryPlanEscape(mc, p, lvl, reach, reachComplete, getActiveRegionAnchor());
                 }
                 if (escaped) {
                     cooldownTicks = 0;
@@ -2777,45 +3796,48 @@ public final class AutoDigController {
     }
 
     public static boolean hasBlocksToDig(ClientLevel level) {
-        int[] b = getDigBounds();
-        if (b == null || level == null) return false;
-        for (int y = b[4]; y >= b[1]; y--) {
-            for (int x = b[0]; x <= b[3]; x++) {
-                for (int z = b[2]; z <= b[5]; z++) {
-                    BlockPos pos = new BlockPos(x, y, z);
-                    if (!level.isLoaded(pos)) continue;
-                    if (needsExcavation(level, pos, level.getBlockState(pos)) && !touchesLava(level, pos)) {
-                        return true;
-                    }
-                }
-            }
+        if (level == null) return false;
+        QuarryPlannerMath.QuarryBounds qb = getActiveDigBoundsObj(level);
+        if (qb == null) return false;
+        stepSectionStatsIfNeeded(level);
+        if (cachedRemainingDigBlocks > 0 || cachedUnloadedSectionsCount > 0 || !dirtySectionsSet.isEmpty()) {
+            return true;
         }
         return false;
     }
 
     private static void recomputeDigStats(ClientLevel level, boolean resetTotal) {
-        statsComputedAtTick = localTick;
-        int[] b = getDigBounds();
-        if (b == null || level == null) {
+        if (level == null) {
             cachedRemainingDigBlocks = 0;
             if (resetTotal) cachedTotalDigBlocks = 0;
             return;
         }
-        int rem = 0;
-        for (int y = b[1]; y <= b[4]; y++) {
-            for (int x = b[0]; x <= b[3]; x++) {
-                for (int z = b[2]; z <= b[5]; z++) {
-                    BlockPos pos = new BlockPos(x, y, z);
-                    if (!level.isLoaded(pos)) continue;
-                    if (needsExcavation(level, pos, level.getBlockState(pos)) && !touchesLava(level, pos)) {
-                        rem++;
+        if (resetTotal) {
+            invalidateSectionCache();
+            stepSectionStatsIfNeeded(level);
+            // Warm up more sections on explicit reset within a tight 4ms cap
+            long warmDeadline = System.nanoTime() + 4_000_000L;
+            QuarryPlannerMath.QuarryBounds qb = getActiveDigBoundsObj(level);
+            if (qb != null) {
+                while (!dirtySectionsQueue.isEmpty() && System.nanoTime() < warmDeadline) {
+                    QuarryPlannerMath.SectionCoord sc = dirtySectionsQueue.pollFirst();
+                    if (sc == null) break;
+                    dirtySectionsSet.remove(sc);
+                    SectionStat prev = sectionStats.getOrDefault(sc, new SectionStat(0, true));
+                    SectionStat next = scanSingleSection(level, qb, sc);
+                    sectionStats.put(sc, next);
+                    cachedRemainingDigBlocks += (next.remainingBlocks() - prev.remainingBlocks());
+                    if (prev.unloaded() != next.unloaded()) {
+                        cachedUnloadedSectionsCount += next.unloaded() ? 1 : -1;
                     }
                 }
+                if (cachedRemainingDigBlocks < 0) cachedRemainingDigBlocks = 0;
+                if (cachedUnloadedSectionsCount < 0) cachedUnloadedSectionsCount = 0;
+                cachedTotalDigBlocks = Math.max(cachedRemainingDigBlocks, 0);
             }
+        } else {
+            stepSectionStatsIfNeeded(level);
         }
-        cachedRemainingDigBlocks = rem;
-        if (resetTotal || rem > cachedTotalDigBlocks) {
-            cachedTotalDigBlocks = rem;
-        }
+        statsComputedAtTick = localTick;
     }
 }

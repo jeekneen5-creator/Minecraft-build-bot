@@ -1,0 +1,139 @@
+package com.sleek.human.core;
+
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Set;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class QuarryPlannerMathTest {
+
+    @Test
+    void quarryBoundsNormalizesCoordinatesAndAroundPlayerClampsSafeFloor() {
+        QuarryPlannerMath.QuarryBounds norm = QuarryPlannerMath.QuarryBounds.of(30, 80, 40, -10, 50, 12);
+        assertEquals(-10, norm.minX());
+        assertEquals(50, norm.minY());
+        assertEquals(12, norm.minZ());
+        assertEquals(30, norm.maxX());
+        assertEquals(80, norm.maxY());
+        assertEquals(40, norm.maxZ());
+        assertEquals(41 * 31 * 29L, norm.volume());
+
+        QuarryPlannerMath.QuarryBounds deep = QuarryPlannerMath.QuarryBounds.aroundPlayer(
+                100, -40, 200, 64, 50, -64, 319);
+        assertEquals(64, deep.widthX());
+        assertEquals(-59, deep.minY(), "Quarry floor must stay at or above worldMinY + 5 bedrock buffer");
+        assertEquals(-39, deep.maxY());
+        assertTrue(deep.contains(100, -45, 200));
+        assertFalse(deep.contains(100, -60, 200));
+    }
+
+    @Test
+    void decideBreakModeEnforcesBoundarySpillAndProvides1x1EdgeTrimFallback() {
+        // Strict 3x3 enabled, spill disabled -> use strict 3x3 when clean, fall back to 1x1 when blocked
+        assertEquals(QuarryPlannerMath.BreakMode.BREAK_3X3_IN_BOUNDS,
+                QuarryPlannerMath.decideBreakMode(true, true, false, true, true));
+        assertEquals(QuarryPlannerMath.BreakMode.BREAK_1X1_FALLBACK,
+                QuarryPlannerMath.decideBreakMode(true, false, false, true, true),
+                "When boundary spill is disabled and 3x3 spills out of bounds, must fall back to 1x1 instead of spilling");
+
+        // Boundary spill explicitly enabled -> allow 3x3 spill; if still blocked (bedrock/chest/lava), trim with 1x1
+        assertEquals(QuarryPlannerMath.BreakMode.BREAK_3X3_SPILL,
+                QuarryPlannerMath.decideBreakMode(true, false, true, true, true));
+        assertEquals(QuarryPlannerMath.BreakMode.BREAK_1X1_FALLBACK,
+                QuarryPlannerMath.decideBreakMode(true, false, true, false, true));
+
+        // 1x1 mode never returns 3x3
+        assertEquals(QuarryPlannerMath.BreakMode.BREAK_1X1_FALLBACK,
+                QuarryPlannerMath.decideBreakMode(false, true, true, true, true));
+        assertEquals(QuarryPlannerMath.BreakMode.NONE,
+                QuarryPlannerMath.decideBreakMode(true, false, false, false, false));
+    }
+
+    @Test
+    void completionGuardBlocksWhileUnloadedOrDirtySectionsExist() {
+        assertFalse(QuarryPlannerMath.isCompletionAllowed(0, 1, 0),
+                "Must never declare completion while any section is unloaded");
+        assertFalse(QuarryPlannerMath.isCompletionAllowed(0, 0, 2),
+                "Must never declare completion while dirty sections remain unscanned");
+        assertFalse(QuarryPlannerMath.isCompletionAllowed(5, 0, 0));
+        assertTrue(QuarryPlannerMath.isCompletionAllowed(0, 0, 0));
+    }
+
+    @Test
+    void serpentineAndMacroSectionSchedulerFinishActiveColumnTopDownBeforeMovingOn() {
+        QuarryPlannerMath.QuarryBounds b = QuarryPlannerMath.QuarryBounds.of(0, 0, 0, 47, 63, 31);
+        // Row dz=0 scans sx=0,1,2 left-to-right; row dz=1 scans sx=2,1,0 right-to-left
+        assertEquals(0, QuarryPlannerMath.columnSerpentineIndex(b, 0, 0));
+        assertEquals(1, QuarryPlannerMath.columnSerpentineIndex(b, 1, 0));
+        assertEquals(2, QuarryPlannerMath.columnSerpentineIndex(b, 2, 0));
+        assertEquals(3, QuarryPlannerMath.columnSerpentineIndex(b, 2, 1));
+        assertEquals(4, QuarryPlannerMath.columnSerpentineIndex(b, 1, 1));
+        assertEquals(5, QuarryPlannerMath.columnSerpentineIndex(b, 0, 1));
+
+        List<QuarryPlannerMath.SectionSummary> pending = List.of(
+                new QuarryPlannerMath.SectionSummary(0, 1, 0, 400, false),
+                new QuarryPlannerMath.SectionSummary(0, 3, 0, 300, false),
+                new QuarryPlannerMath.SectionSummary(1, 3, 0, 500, false),
+                new QuarryPlannerMath.SectionSummary(2, 3, 1, 200, true)
+        );
+        // Active column (0, 0): must prefer sy=3 (top bench) inside (0, 0) even if sy=1 is closer to Y=16
+        QuarryPlannerMath.SectionSummary chosen = QuarryPlannerMath.selectMacroTargetSection(
+                b, 0, 0, 8, 20, 8, pending);
+        assertNotNull(chosen);
+        assertEquals(0, chosen.sx());
+        assertEquals(3, chosen.sy());
+        assertEquals(0, chosen.sz());
+
+        // When active column is finished/absent, loaded upper bench wins over unloaded section
+        List<QuarryPlannerMath.SectionSummary> afterCol = List.of(
+                new QuarryPlannerMath.SectionSummary(1, 3, 0, 500, false),
+                new QuarryPlannerMath.SectionSummary(2, 3, 1, 0, true)
+        );
+        QuarryPlannerMath.SectionSummary nextCol = QuarryPlannerMath.selectMacroTargetSection(
+                b, 0, 0, 20, 52, 20, afterCol);
+        assertNotNull(nextCol);
+        assertEquals(1, nextCol.sx());
+        assertFalse(nextCol.unloaded());
+    }
+
+    @Test
+    void progressiveWaypointClampsLongDistanceHops() {
+        double[] hop = QuarryPlannerMath.stepWaypointToward(0.0, 64.0, 0.0, 300.0, 40.0, 400.0, 80.0);
+        assertEquals(80.0, Math.hypot(hop[0], hop[2]), 1e-6);
+        assertEquals(48.0, hop[0], 1e-6);
+        assertEquals(64.0, hop[2], 1e-6);
+
+        double[] direct = QuarryPlannerMath.stepWaypointToward(10.0, 64.0, 10.0, 20.0, 60.0, 25.0, 80.0);
+        assertArrayEquals(new double[]{20.0, 60.0, 25.0}, direct, 1e-6);
+    }
+
+    @Test
+    void dumpClassifierProtectsToolsFoodXpPlugStackAndSelectsMainBagFirst() {
+        List<QuarryPlannerMath.InvSlotDigest> inv = List.of(
+                new QuarryPlannerMath.InvSlotDigest(0, false, true, false, false, false, false, 1, 1),   // Pickaxe
+                new QuarryPlannerMath.InvSlotDigest(1, false, false, true, false, false, false, 32, 64), // Steak
+                new QuarryPlannerMath.InvSlotDigest(2, false, false, false, false, true, false, 64, 64), // Hotbar Cobble (keep 1 plug stack)
+                new QuarryPlannerMath.InvSlotDigest(8, false, false, false, true, false, false, 40, 64), // XP bottles
+                new QuarryPlannerMath.InvSlotDigest(9, false, false, false, false, true, false, 64, 64), // Bag Cobble -> dump!
+                new QuarryPlannerMath.InvSlotDigest(10, false, false, false, false, false, true, 64, 64), // Needed blueprint block
+                new QuarryPlannerMath.InvSlotDigest(11, false, false, false, false, false, false, 12, 64) // Bag Raw Iron / Granite
+        );
+
+        assertFalse(QuarryPlannerMath.shouldTriggerBagDump(inv, 5, 2, true, Set.of()));
+        assertTrue(QuarryPlannerMath.shouldTriggerBagDump(inv, 2, 2, true, Set.of()));
+
+        int firstDump = QuarryPlannerMath.selectNextDumpSlot(inv, true, Set.of());
+        assertEquals(9, firstDump, "Largest non-reserved main-bag stack (slot 9) should dump first");
+
+        int secondDump = QuarryPlannerMath.selectNextDumpSlot(inv, true, Set.of(9));
+        assertEquals(11, secondDump, "Slot 11 should dump next while keeping tools/food/xp/blueprint/hotbar plug stack");
+
+        int noMoreDump = QuarryPlannerMath.selectNextDumpSlot(inv, true, Set.of(9, 11));
+        assertEquals(-1, noMoreDump, "Slot 2 hotbar cobble is reserved as plug stack when keepOnePlugSolidStack=true");
+
+        int dumpHotbarCobbleWhenNoPlugKeep = QuarryPlannerMath.selectNextDumpSlot(inv, false, Set.of(9, 11));
+        assertEquals(2, dumpHotbarCobbleWhenNoPlugKeep);
+    }
+}

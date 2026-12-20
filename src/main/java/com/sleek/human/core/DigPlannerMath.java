@@ -163,6 +163,36 @@ public final class DigPlannerMath {
         return score;
     }
 
+    public static double scoreDigCandidate(
+            int posX, int posY, int posZ,
+            int feetY, int boundsMaxY,
+            double eyeDist,
+            double distFromLast,
+            int manhattanFromLast,
+            double gazeDot,
+            boolean hasRunStep,
+            boolean sameRunDir,
+            boolean sameColumnXZ,
+            boolean isFeetUnder,
+            boolean sameToolSlot,
+            boolean hasFallingAbove,
+            boolean use3x3,
+            int blastYield,
+            boolean spilledBoundary,
+            boolean gridAligned3x3,
+            boolean sameSector8x8,
+            int lookaheadChain,
+            double macroColumnAffinity,
+            double jitter) {
+        return scoreDigCandidate(
+                posX, posY, posZ,
+                feetY, boundsMaxY,
+                eyeDist, distFromLast, manhattanFromLast, gazeDot,
+                hasRunStep, sameRunDir, sameColumnXZ, isFeetUnder,
+                sameToolSlot, hasFallingAbove, use3x3, blastYield, spilledBoundary, gridAligned3x3,
+                sameSector8x8, lookaheadChain, jitter) + macroColumnAffinity;
+    }
+
     public static double computeDigDelayBaseMu(double buildSpeed, float focusPaceMult,
                                                int consecutiveBurst, boolean inFlow) {
         double speedClamped = Math.max(0.10, Math.min(1.0, buildSpeed));

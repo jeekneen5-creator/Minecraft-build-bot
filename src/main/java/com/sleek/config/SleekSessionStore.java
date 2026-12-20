@@ -4,6 +4,7 @@ import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.sleek.SleekClient;
 import com.sleek.blueprint.BlueprintManager;
+import com.sleek.human.AutoDigController;
 import com.sleek.human.HumanRhythmEngine;
 import com.sleek.survival.SurvivalSupplyManager;
 import net.fabricmc.loader.api.FabricLoader;
@@ -60,6 +61,13 @@ public final class SleekSessionStore {
         public Map<String, List<int[]>> taggedChestsByDim = new HashMap<>();
         public Map<String, List<int[]>> taggedWaterByDim = new HashMap<>();
         public Map<String, Map<String, Map<String, Integer>>> chestMemoryByDim = new HashMap<>();
+        public Integer quarryMinX = null;
+        public Integer quarryMinY = null;
+        public Integer quarryMinZ = null;
+        public Integer quarryMaxX = null;
+        public Integer quarryMaxY = null;
+        public Integer quarryMaxZ = null;
+        public String quarryDimensionId = null;
     }
 
     private static final class StoreRoot {
@@ -196,6 +204,28 @@ public final class SleekSessionStore {
         s.taggedChestsByDim = encodeDimPosMap(SurvivalSupplyManager.exportTaggedChestsByDim());
         s.taggedWaterByDim = encodeDimPosMap(SurvivalSupplyManager.exportTaggedWaterByDim());
         s.chestMemoryByDim = encodeChestMemory(SurvivalSupplyManager.exportChestMemoryByDim());
+        if (AutoDigController.hasQuarryBounds()) {
+            BlockPos q1 = AutoDigController.getQuarryPos1();
+            BlockPos q2 = AutoDigController.getQuarryPos2();
+            ResourceKey<Level> qDim = AutoDigController.getQuarryDimension();
+            if (q1 != null && q2 != null) {
+                s.quarryMinX = Math.min(q1.getX(), q2.getX());
+                s.quarryMinY = Math.min(q1.getY(), q2.getY());
+                s.quarryMinZ = Math.min(q1.getZ(), q2.getZ());
+                s.quarryMaxX = Math.max(q1.getX(), q2.getX());
+                s.quarryMaxY = Math.max(q1.getY(), q2.getY());
+                s.quarryMaxZ = Math.max(q1.getZ(), q2.getZ());
+                s.quarryDimensionId = qDim != null ? qDim.identifier().toString() : null;
+            }
+        } else {
+            s.quarryMinX = null;
+            s.quarryMinY = null;
+            s.quarryMinZ = null;
+            s.quarryMaxX = null;
+            s.quarryMaxY = null;
+            s.quarryMaxZ = null;
+            s.quarryDimensionId = null;
+        }
         writeDisk();
     }
 
@@ -252,6 +282,23 @@ public final class SleekSessionStore {
             Map<ResourceKey<Level>, Set<BlockPos>> water = decodeDimPosMap(s.taggedWaterByDim);
             SurvivalSupplyManager.importSavedTags(chests, water);
             SurvivalSupplyManager.importSavedChestMemory(decodeChestMemory(s.chestMemoryByDim));
+
+            if (s.quarryMinX != null && s.quarryMinY != null && s.quarryMinZ != null
+                    && s.quarryMaxX != null && s.quarryMaxY != null && s.quarryMaxZ != null) {
+                ResourceKey<Level> qDim = mc.level.dimension();
+                if (s.quarryDimensionId != null) {
+                    Identifier qid = Identifier.tryParse(s.quarryDimensionId);
+                    if (qid != null) {
+                        qDim = ResourceKey.create(Registries.DIMENSION, qid);
+                    }
+                }
+                AutoDigController.restoreSavedQuarryBounds(
+                        new BlockPos(s.quarryMinX, s.quarryMinY, s.quarryMinZ),
+                        new BlockPos(s.quarryMaxX, s.quarryMaxY, s.quarryMaxZ),
+                        qDim);
+            } else {
+                AutoDigController.restoreSavedQuarryBounds(null, null, null);
+            }
 
             if (!s.hiddenByUser && !BlueprintManager.hasAnyPlacement() && hasSavedBlueprint(mc)
                     && isSavedBlueprintInCurrentDimension(mc)) {

@@ -1736,6 +1736,8 @@ public final class BlueprintManager {
                 }
             }
 
+            AutoDigController.emitQuarryGizmos(level);
+
             if (!hasPlacement() || !hologramVisible) return;
 
             int rw = activeBlueprint.rotatedWidth(rotation);

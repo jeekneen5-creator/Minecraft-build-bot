@@ -434,7 +434,7 @@ public final class SleekHud {
                 ? AutoDigController.getDigProgress()
                 : (hasBp ? BlueprintManager.getProgress() : 0f);
         displayProgress = SleekTheme.approach(displayProgress, rawProgress, 10f, dt);
-        barReveal = SleekTheme.approach(barReveal, hasBp ? 1f : 0f, 11f, dt);
+        barReveal = SleekTheme.approach(barReveal, (hasBp || diggingSession) ? 1f : 0f, 11f, dt);
         int pct = Math.round(rawProgress * 100f);
 
         String layerTag = "";
@@ -518,7 +518,7 @@ public final class SleekHud {
         int pctW = pctText.isEmpty() ? 0 : gapW + Math.max(font.width(pctText), mainPctOdometer.width(font));
         int statusW = font.width(statusPrefix) + layerW + pctW;
         float targetBoxW = Math.max(138, 19 + titleW + 10 + statusW + 11);
-        float targetBoxH = hasBp ? 29f : 23f;
+        float targetBoxH = (hasBp || diggingSession) ? 29f : 23f;
 
         if (displayBoxW <= 1f) {
             displayBoxW = targetBoxW;

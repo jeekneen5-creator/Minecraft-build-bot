@@ -463,6 +463,13 @@ public class SleekRadialScreen extends Screen {
                 AutoDigController.start(false);
                 notifyOverlay("§e[Sleek] Auto-Dig started");
             });
+        } else if (mc != null && mc.level != null && AutoDigController.hasQuarryInCurrentDimension(mc.level)) {
+            digSlice = new RadialSlice("Dig Quarry", SleekConfig.get().dig3x3Mode ? "3x3 Quarry" : "1x1 Quarry",
+                    new ItemStack(Items.DIAMOND_PICKAXE), SleekTheme.ACCENT_AMBER, () -> {
+                SleekClient.setPaused(false);
+                AutoDigController.startQuarry();
+                notifyOverlay("§e[Sleek] Quarry excavation started");
+            });
         } else {
             boolean is3x3 = SleekConfig.get().dig3x3Mode;
             digSlice = new RadialSlice(is3x3 ? "3x3 Pick" : "1x1 Pick", "Toggle dig",

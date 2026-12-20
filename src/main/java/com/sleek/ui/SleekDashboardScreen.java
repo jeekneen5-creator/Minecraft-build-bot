@@ -9,6 +9,7 @@ import com.sleek.config.SleekConfig;
 import com.sleek.config.SleekSessionStore;
 import com.sleek.human.AutoDigController;
 import com.sleek.human.HumanPlacer;
+import com.sleek.human.core.QuarryPlannerMath;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -759,6 +760,87 @@ public class SleekDashboardScreen extends Screen {
             }
         }
 
+        // Standalone Quarry Area card (Pos1 / Pos2 / Preset / Dig Quarry / Clear)
+        {
+            SleekConfig cfg = SleekConfig.get();
+            boolean hasQuarry = this.minecraft != null && this.minecraft.level != null
+                    && AutoDigController.hasQuarryInCurrentDimension(this.minecraft.level);
+            boolean quarryActive = AutoDigController.isStandaloneQuarryActive();
+            boolean pausedQuarry = SleekClient.isPaused() && quarryActive;
+            boolean runningQuarry = AutoDigController.isRunning() && AutoDigController.isStandaloneQuarryActive();
+            int qCardH = 44;
+            SleekTheme.drawGlassCard(g, x, curY, w, qCardH, 0.38f, alpha, mouseX, mouseY, displayTabAccent);
+
+            String qTitle = "Quarry Region";
+            String qInfo;
+            if (hasQuarry) {
+                QuarryPlannerMath.QuarryBounds qb = AutoDigController.getQuarryBoundsObj();
+                qInfo = qb != null
+                        ? (qb.widthX() + "x" + qb.heightY() + "x" + qb.lengthZ()
+                        + (quarryActive ? (" • " + AutoDigController.getRemainingDigBlocks() + " left") : ""))
+                        : "Ready";
+            } else {
+                qInfo = "Set Pos1 & Pos2 or Preset";
+            }
+            g.text(this.font, qTitle, x + 10, curY + 6, SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, alpha), false);
+            g.text(this.font, SleekTheme.trimText(this.font, qInfo, Math.max(60, w - this.font.width(qTitle) - 30)),
+                    x + w - Math.min(w - this.font.width(qTitle) - 30, this.font.width(qInfo)) - 10, curY + 6,
+                    SleekTheme.withAlpha(hasQuarry ? SleekTheme.ACCENT_AMBER : SleekTheme.TEXT_MUTED, alpha), false);
+
+            int qBtnY = curY + 21;
+            int qInnerW = w - 20;
+            int qGap = 4;
+            int posW = qInnerW < 330 ? 38 : 46;
+            int preW = qInnerW < 330 ? 54 : 70;
+            int clrW = 40;
+            int digQW = Math.max(62, qInnerW - posW * 2 - preW - clrW - qGap * 4);
+            int qbx = x + 10;
+
+            drawActionButton(g, "q_pos1", qbx, qBtnY, posW, 17, "Pos 1", AutoDigController.getQuarryPos1() != null,
+                    mouseX, mouseY, dt, alpha, () -> {
+                        if (this.minecraft != null && this.minecraft.player != null && this.minecraft.level != null) {
+                            AutoDigController.setQuarryPos1(
+                                    this.minecraft.player.blockPosition(), this.minecraft.level.dimension());
+                        }
+                    });
+            qbx += posW + qGap;
+            drawActionButton(g, "q_pos2", qbx, qBtnY, posW, 17, "Pos 2", AutoDigController.getQuarryPos2() != null,
+                    mouseX, mouseY, dt, alpha, () -> {
+                        if (this.minecraft != null && this.minecraft.player != null && this.minecraft.level != null) {
+                            AutoDigController.setQuarryPos2(
+                                    this.minecraft.player.blockPosition(), this.minecraft.level.dimension());
+                        }
+                    });
+            qbx += posW + qGap;
+            String presetLabel = qInnerW < 330 ? (cfg.quarryPresetWidth + "x") : (cfg.quarryPresetWidth + "x" + cfg.quarryPresetWidth);
+            drawActionButton(g, "q_preset", qbx, qBtnY, preW, 17, presetLabel, false,
+                    mouseX, mouseY, dt, alpha, () -> {
+                        if (this.minecraft != null && this.minecraft.player != null && this.minecraft.level != null) {
+                            AutoDigController.setQuarryPresetAroundPlayer(
+                                    this.minecraft.player, this.minecraft.level,
+                                    cfg.quarryPresetWidth, cfg.quarryPresetDepth);
+                        }
+                    });
+            qbx += preW + qGap;
+            String digQLabel = runningQuarry ? "Stop" : (pausedQuarry ? "Resume" : (digQW >= 80 ? "Dig Quarry" : "Dig"));
+            drawActionButton(g, "q_start", qbx, qBtnY, digQW, 17, digQLabel, hasQuarry && !runningQuarry,
+                    mouseX, mouseY, dt, alpha, () -> {
+                        if (runningQuarry) {
+                            AutoDigController.stop();
+                        } else if (pausedQuarry) {
+                            SleekClient.setPaused(false);
+                            onClose();
+                        } else if (hasQuarry) {
+                            AutoDigController.startQuarry();
+                            onClose();
+                        }
+                    });
+            drawActionButton(g, "q_clear", x + w - clrW - 10, qBtnY, clrW, 17, "Clear", false,
+                    mouseX, mouseY, dt, alpha, AutoDigController::clearQuarryBounds);
+
+            curY += qCardH + 8;
+        }
+
         // Split bottom area: Schematic File List on the left, live 3D Preview Window on the right
         int areaH = Math.max(82, (y + h) - curY);
         boolean splitPreview = w >= 320;
@@ -1100,6 +1182,12 @@ public class SleekDashboardScreen extends Screen {
         List<ToggleRow> toggles = List.of(
                 new ToggleRow("dig_before", "Auto-Dig Before Building", "Excavate underground schematic area first, then build",
                         () -> cfg.autoDigBeforeBuild, v -> cfg.autoDigBeforeBuild = v),
+                new ToggleRow("dig_spill", "3x3 Boundary Spill", "Allow 3x3 blast to clear safe blocks outside box borders",
+                        () -> cfg.dig3x3AllowBoundarySpill, v -> cfg.dig3x3AllowBoundarySpill = v),
+                new ToggleRow("dig_dump", "Auto-Dump Mined Items", "Deposit mined bulk items into tagged chests when bag fills",
+                        () -> cfg.autoDumpDigInventory, v -> cfg.autoDumpDigInventory = v),
+                new ToggleRow("dig_plug_lava", "Plug Lava Pockets", "Safely seal exposed lava touching unmined quarry blocks",
+                        () -> cfg.autoPlugDigLava, v -> cfg.autoPlugDigLava = v),
                 new ToggleRow("xp_repair", "Auto XP Bottle Repair", "Mend low-durability tools using inventory XP bottles",
                         () -> cfg.autoXpRepair, v -> cfg.autoXpRepair = v),
                 new ToggleRow("scaff", "Use Bamboo Scaffolding", "Climb real scaffolding instead of dirt pillars",

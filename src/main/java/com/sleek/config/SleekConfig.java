@@ -49,7 +49,12 @@ public class SleekConfig {
     public boolean autoSortHotbar = true;
     public float restockThreshold = 0.20f;   // Restock when stack drops below 20%
     public boolean dig3x3Mode = false;       // false = Normal 1x1 pickaxe, true = Server 3x3 area pickaxe
+    public boolean dig3x3AllowBoundarySpill = false; // Allow 3x3 blast to extend 1 block outside quarry/blueprint bounds
     public boolean autoDigBeforeBuild = false; // Automatically excavate underground blueprint area before building
+    public boolean autoDumpDigInventory = true; // Walk to tagged chests to deposit mined blocks & restock spare tools/XP
+    public boolean autoPlugDigLava = true;     // Safely plug exposed adjacent lava pockets with cobble/junk blocks
+    public int quarryPresetWidth = 64;         // Default width for quick standalone quarry preset (blocks)
+    public int quarryPresetDepth = 32;         // Default depth for quick standalone quarry preset (blocks)
     public boolean autoXpRepair = true;      // Auto-repair low-durability Mending tools with inventory XP bottles
     public float xpRepairThreshold = 0.22f;  // Trigger XP bottle repair below 22% tool durability
 
@@ -172,6 +177,8 @@ public class SleekConfig {
         this.pauseChance = Math.clamp(Float.isFinite(this.pauseChance) ? this.pauseChance : 0.25f, 0.0f, 1.0f);
         this.restockThreshold = Math.clamp(Float.isFinite(this.restockThreshold) ? this.restockThreshold : 0.20f, 0.05f, 0.50f);
         this.xpRepairThreshold = Math.clamp(Float.isFinite(this.xpRepairThreshold) ? this.xpRepairThreshold : 0.22f, 0.08f, 0.65f);
+        this.quarryPresetWidth = Math.clamp(this.quarryPresetWidth, 8, 256);
+        this.quarryPresetDepth = Math.clamp(this.quarryPresetDepth, 4, 256);
         this.minHealthHearts = Math.clamp(Float.isFinite(this.minHealthHearts) ? this.minHealthHearts : 6.0f, 2.0f, 9.5f);
         this.nearbyPlayerPauseRadius = Math.clamp(Double.isFinite(this.nearbyPlayerPauseRadius) ? this.nearbyPlayerPauseRadius : 18.0, 4.0, 64.0);
         if (this.preset == null || this.preset.isBlank()) this.preset = "Hyper-Realistic";

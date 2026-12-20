@@ -238,4 +238,22 @@ class DigPlannerMathTest {
         assertTrue(closePref.forward());
         assertFalse(farPref.anyKey());
     }
+
+    @Test
+    void macroColumnAffinityOverloadFavorsActiveChunkColumn() {
+        double insideCol = DigPlannerMath.scoreDigCandidate(
+                20, 64, 20, 64, 70, 2.4,
+                2.0, 2, 0.88,
+                false, false, false, false, true, false,
+                false, 1, false, false,
+                true, 2, QuarryPlannerMath.macroColumnAffinityOffset(20, 20, 1, 1), 0.0);
+        double outsideCol = DigPlannerMath.scoreDigCandidate(
+                60, 64, 60, 64, 70, 2.4,
+                2.0, 2, 0.88,
+                false, false, false, false, true, false,
+                false, 1, false, false,
+                true, 2, QuarryPlannerMath.macroColumnAffinityOffset(60, 60, 1, 1), 0.0);
+        assertEquals(-2.6, insideCol - outsideCol, 1e-9,
+                "Active 16x16 macro column (20>>4=1, 20>>4=1) should receive full affinity bonus");
+    }
 }
