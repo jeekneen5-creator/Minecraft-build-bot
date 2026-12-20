@@ -208,4 +208,35 @@ public final class LookTrajectoryMath {
         }
         return new QuantizedStep(countsX, countsY);
     }
+
+    /**
+     * Computes the true 3D great-circle angle (in degrees, [0, 180]) between two (yaw, pitch)
+     * Minecraft look orientations so steep vertical aiming (±65°..90° pitch) never suffers from
+     * Euler yaw instability near the poles.
+     */
+    public static float angularErrorDegrees(float yawA, float pitchA, float yawB, float pitchB) {
+        double radYA = Math.toRadians(yawA), radPA = Math.toRadians(pitchA);
+        double radYB = Math.toRadians(yawB), radPB = Math.toRadians(pitchB);
+        double cosPA = Math.cos(radPA), cosPB = Math.cos(radPB);
+        double ax = -Math.sin(radYA) * cosPA, ay = -Math.sin(radPA), az = Math.cos(radYA) * cosPA;
+        double bx = -Math.sin(radYB) * cosPB, by = -Math.sin(radPB), bz = Math.cos(radYB) * cosPB;
+        double dot = Math.max(-1.0, Math.min(1.0, ax * bx + ay * by + az * bz));
+        return (float) Math.toDegrees(Math.acos(dot));
+    }
+
+    /**
+     * Checks whether a look orientation is within aim tolerance of the desired (yaw, pitch),
+     * automatically switching to 3D great-circle angular error near steep pitches (|pitch| >= 65°).
+     */
+    public static boolean isWithinAimTolerance(float curYaw, float curPitch,
+                                               float targetYaw, float targetPitch,
+                                               float yawTolDeg, float pitchTolDeg) {
+        float dp = Math.abs(targetPitch - curPitch);
+        if (dp >= pitchTolDeg) return false;
+        if (Math.abs(targetPitch) >= 65.0f) {
+            return angularErrorDegrees(curYaw, curPitch, targetYaw, targetPitch) < Math.max(yawTolDeg, pitchTolDeg * 0.9f);
+        }
+        double dy = Math.abs(wrapDegreesDouble(targetYaw - curYaw));
+        return dy < yawTolDeg;
+    }
 }

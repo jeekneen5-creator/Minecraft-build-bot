@@ -1076,7 +1076,9 @@ public final class AutoDigController {
                             if (prepSlot >= 0 && player.getInventory().getSelectedSlot() != prepSlot) {
                                 HumanHotbarController.stepTowardSlot(player, prepSlot, false);
                             }
-                            if (!HumanLookController.isActive() && remSq <= 1.15 * 1.15) {
+                            if (!HumanLookController.isActive() && player.onGround()
+                                    && remSq <= 0.65 * 0.65
+                                    && Math.abs(walkingToSpot.getY() - player.getY()) <= 0.35) {
                                 BlockPos feetUnder = HumanNavigator.getPlayerFeetPos(player).below();
                                 FaceChoice preFace = findBestVisibleDigFaceResult(
                                         level, player, player.getEyePosition(), feetUnder, walkingForTarget,
@@ -1286,9 +1288,16 @@ public final class AutoDigController {
             justArrivedForTarget = null;
         }
 
-        // After exhausting all reachable blocks from an elevated tower, step off or clean up cleanly
+        // After exhausting all reachable blocks from an elevated tower, check lower layers in reach before stepping off
         if (ScaffoldController.isOnTower()) {
-            if (tryWalkToNextDigSpot(player, level, cfg)) {
+            if (localTick >= layerLockBypassUntilTick) {
+                layerLockBypassUntilTick = localTick + 35L;
+                DigTarget relaxedTowerTarget = findBestVisibleDigTarget(player, level, cfg);
+                if (relaxedTowerTarget != null && beginAimAtTarget(mc, player, level, cfg, relaxedTowerTarget, true)) {
+                    return;
+                }
+            }
+            if (tryWalkToNextDigSpot(player, level, cfg, false)) {
                 ScaffoldController.releaseActiveTower();
                 return;
             }
@@ -1302,7 +1311,7 @@ public final class AutoDigController {
         }
 
         // Walk to next reachable excavation vantage spot (includes section scheduler, waypoint march & high remnants)
-        if (tryWalkToNextDigSpot(player, level, cfg)) {
+        if (tryWalkToNextDigSpot(player, level, cfg, true)) {
             if (!ScaffoldController.isBusy() && !WaterClutchController.isBusy()) {
                 statusText = "WALKING TO DIG";
             }
@@ -2196,6 +2205,9 @@ public final class AutoDigController {
         if (mc == null || mc.options == null || HumanNavigator.isMoving()) return;
         HumanNavigator.releaseStrafeKeys(mc);
         mc.options.keySprint.setDown(false);
+        if (!ScaffoldController.isBusy() && !WaterClutchController.isBusy()) {
+            mc.options.keyJump.setDown(false);
+        }
         HumanNavigator.releaseIceBrakeKeys(mc);
     }
 
@@ -2528,10 +2540,27 @@ public final class AutoDigController {
     private static int getCachedTopRemainingY(ClientLevel level, int[] b) {
         if (b == null || sectionStats.isEmpty()) return Integer.MIN_VALUE;
         QuarryPlannerMath.QuarryBounds qb = new QuarryPlannerMath.QuarryBounds(b[0], b[1], b[2], b[3], b[4], b[5]);
+        if (level != null && !dirtySectionsQueue.isEmpty()) {
+            long quickDeadline = System.nanoTime() + 350_000L;
+            while (!dirtySectionsQueue.isEmpty() && System.nanoTime() < quickDeadline) {
+                QuarryPlannerMath.SectionCoord sc = dirtySectionsQueue.pollFirst();
+                if (sc == null) break;
+                dirtySectionsSet.remove(sc);
+                SectionStat prev = sectionStats.getOrDefault(sc, new SectionStat(0, Integer.MIN_VALUE, true));
+                SectionStat next = scanSingleSection(level, qb, sc);
+                sectionStats.put(sc, next);
+                cachedRemainingDigBlocks += (next.remainingBlocks() - prev.remainingBlocks());
+                if (cachedRemainingDigBlocks < 0) cachedRemainingDigBlocks = 0;
+                if (prev.unloaded() != next.unloaded()) {
+                    cachedUnloadedSectionsCount += next.unloaded() ? 1 : -1;
+                    if (cachedUnloadedSectionsCount < 0) cachedUnloadedSectionsCount = 0;
+                }
+            }
+        }
         int topY = Integer.MIN_VALUE;
         for (Map.Entry<QuarryPlannerMath.SectionCoord, SectionStat> e : sectionStats.entrySet()) {
             SectionStat st = e.getValue();
-            if (st.unloaded() || st.remainingBlocks() <= 0 || dirtySectionsSet.contains(e.getKey())) continue;
+            if (st.unloaded() || st.remainingBlocks() <= 0) continue;
             if (level != null && !isSectionLoadedForBounds(level, qb, e.getKey())) continue;
             if (st.maxRemainingY() >= b[1] && st.maxRemainingY() <= b[4] && st.maxRemainingY() > topY) {
                 topY = st.maxRemainingY();
@@ -3099,7 +3128,8 @@ public final class AutoDigController {
         return findBestVisibleDigFaceResult(level, player, eye, feetUnder, pos, state, maxReach, use3x3, allowBoundarySpill) != null;
     }
 
-    private static boolean tryWalkToNextDigSpot(LocalPlayer player, ClientLevel level, SleekConfig cfg) {
+    private static boolean tryWalkToNextDigSpot(LocalPlayer player, ClientLevel level, SleekConfig cfg,
+                                                boolean allowHighRemnants) {
         int[] b = getDigBounds();
         QuarryPlannerMath.QuarryBounds qb = getActiveDigBoundsObj(level);
         if (b == null || qb == null) return false;
@@ -3162,13 +3192,8 @@ public final class AutoDigController {
             return true;
         }
 
-        // Phase 3: High/floating remnant scaffold/pillar climb when remaining blocks sit overhead
-        if (tryPlanHighRemnantAccess(player, level, cfg, qb, reachable, floodComplete, safeStandReach, use3x3, allowSpill)) {
-            return true;
-        }
-
-        // If top-layer enforcement found no walkable/towerable vantage (e.g. roofed cave approach),
-        // briefly allow one lower-layer pass so excavation never deadlocks.
+        // Phase 2b: Before building towers/pillars for elevated top blocks (hills, cliffs, canopy),
+        // carve walkable circular layers cleanly so the quarry advances on foot first.
         if (enforceTopLayer) {
             layerLockBypassUntilTick = localTick + 45L;
             if (tryWalkCircularRingPass(player, level, b, qb, startFeet, reach, safeStandReach, reachCeil,
@@ -3177,6 +3202,12 @@ public final class AutoDigController {
                     System.nanoTime() + (WALK_PLANNER_BUDGET_NANOS / 2))) {
                 return true;
             }
+        }
+
+        // Phase 3: High/floating remnant scaffold/pillar climb ONLY when no walkable vantage exists
+        if (allowHighRemnants
+                && tryPlanHighRemnantAccess(player, level, cfg, qb, reachable, floodComplete, safeStandReach, use3x3, allowSpill)) {
+            return true;
         }
 
         // Phase 4: Step-down terrace carving when excavation remains >3 blocks below player without stairs down
@@ -3207,7 +3238,7 @@ public final class AutoDigController {
             int minX = Math.max(b[0], spot.getX() - reachCeil);
             int maxX = Math.min(b[3], spot.getX() + reachCeil);
             int minY = restrictToTopLayer ? Math.max(b[1], Math.max(targetTopY, spot.getY() - 2)) : Math.max(b[1], spot.getY() - 2);
-            int maxY = Math.min(b[4], spot.getY() + 4);
+            int maxY = Math.min(b[4], spot.getY() + 5);
             int minZ = Math.max(b[2], spot.getZ() - reachCeil);
             int maxZ = Math.min(b[5], spot.getZ() + reachCeil);
             if (minY > maxY) continue;
@@ -3277,7 +3308,7 @@ public final class AutoDigController {
         // Phase 2: SectionCache-guided macro fallback (walks toward active top-layer circular section
         // via bounded 56-block waypoints so large multi-chunk quarries sweep cleanly around perimeter rings).
         List<StandCandidate> fallbackCands = new ArrayList<>();
-        if (reachableCands.isEmpty() && (!floodComplete || reachable.size() >= 120)) {
+        if (reachableCands.isEmpty()) {
             List<QuarryPlannerMath.SectionSummary> orderedSections = new ArrayList<>();
             if (macroTarget != null && !macroTarget.unloaded()) {
                 orderedSections.add(macroTarget);
@@ -3482,7 +3513,7 @@ public final class AutoDigController {
                 for (int x = sMinX; x <= sMaxX; x++) {
                     for (int z = sMinZ; z <= sMaxZ; z++) {
                         BlockPos pos = new BlockPos(x, y, z);
-                        if (isSkipped(pos) || !level.isLoaded(pos)) continue;
+                        if (isSkipped(pos) || ScaffoldController.isTempTargetBlacklisted(pos) || !level.isLoaded(pos)) continue;
                         BlockState st = level.getBlockState(pos);
                         if (!needsExcavation(level, pos, st) || touchesLava(level, pos)) continue;
                         if (!hasAnyOpenNeighbor(level, pos)) continue;
@@ -3497,7 +3528,9 @@ public final class AutoDigController {
         }
         if (highRemnants.isEmpty()) return false;
 
-        highRemnants.sort(Comparator.comparingDouble(h -> feet.distSqr(h.worldPos())));
+        highRemnants.sort(Comparator
+                .<ScaffoldController.HighTarget>comparingInt(h -> level.getBlockState(h.worldPos().below()).canBeReplaced() ? 0 : 1)
+                .thenComparingDouble(h -> feet.distSqr(h.worldPos())));
         double reach = ReachCheck.getBreakReach(4.2);
 
         if (cfg.useBambooScaffolding) {
@@ -3927,6 +3960,10 @@ public final class AutoDigController {
             treadWaterIfFloating(mc, player, level);
         } else {
             activeWaterAnchor = null;
+            if (!HumanNavigator.isMoving() && !ScaffoldController.isBusy() && !WaterClutchController.isBusy()
+                    && mc != null && mc.options != null) {
+                mc.options.keyJump.setDown(false);
+            }
             if (allowIceBrake && !onScaffold && player.onGround()
                     && !StationaryGate.isPlacementReady(player, false, true)) {
                 HumanNavigator.applyIceBrakeIfSliding(mc, player, false, true);
@@ -3939,7 +3976,12 @@ public final class AutoDigController {
     private static void treadWaterIfFloating(Minecraft mc, LocalPlayer player, ClientLevel level) {
         if (mc == null || mc.options == null || player == null || level == null) return;
         BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
-        if (!player.isInWater() || player.onGround() || level.getBlockState(feet).is(Blocks.SCAFFOLDING)) return;
+        if (!player.isInWater() || player.onGround() || level.getBlockState(feet).is(Blocks.SCAFFOLDING)) {
+            if (!HumanNavigator.isMoving() && !ScaffoldController.isBusy() && !WaterClutchController.isBusy()) {
+                mc.options.keyJump.setDown(false);
+            }
+            return;
+        }
         if (--waterBobTicks <= 0) {
             waterBobTicks = HumanRhythmEngine.exGaussianTicksUnpaced(10.5, 2.4, 2.8, 7, 18);
             waterBobTarget = 0.08 + RNG.nextDouble() * 0.30;

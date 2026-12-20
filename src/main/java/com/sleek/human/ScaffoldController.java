@@ -215,6 +215,8 @@ public final class ScaffoldController {
     private static Item tempActiveItem = Items.AIR;
     private static boolean tempSupportHandoffToAnchor = false;
     private static boolean tempPillarMode = false;
+    private static int tempPillarJumpAttempts = 0;
+    private static boolean tempPillarJumpInFlight = false;
     private static BlockPos protectedTempBlockPos = null;
     private static long protectedTempBlockUntilTick = -1000L;
     private static final Map<BlockPos, Long> protectedTempBlocks = new HashMap<>();
@@ -465,6 +467,7 @@ public final class ScaffoldController {
         HumanPlacer.releaseAttackKey(mc);
         aimStarted = false;
         settleTicks = 0;
+        tempPillarJumpInFlight = false;
     }
 
     public static void reset(Minecraft mc) {
@@ -502,6 +505,8 @@ public final class ScaffoldController {
         tempActiveItem = Items.AIR;
         tempSupportHandoffToAnchor = false;
         tempPillarMode = false;
+        tempPillarJumpAttempts = 0;
+        tempPillarJumpInFlight = false;
         pendingTowerTempQueue.clear();
         pendingTowerTempItem = Items.AIR;
         pendingTowerTempTarget = null;
@@ -6528,6 +6533,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         tempActiveItem = item;
         tempSupportHandoffToAnchor = handoffToAnchor;
         tempPillarMode = pillarMode;
+        tempPillarJumpAttempts = 0;
+        tempPillarJumpInFlight = false;
         if (!pillarMode) towerBase = null;
         bridgeStandPos = null;
         besideBase = standSpot.immutable();
@@ -6593,6 +6600,8 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 aimStarted = false;
                 settleTicks = 0;
                 stackNoHitTicks = 0;
+                tempPillarJumpAttempts = 0;
+                tempPillarJumpInFlight = false;
             } else {
                 break;
             }
@@ -6648,20 +6657,40 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
         }
 
         if (tempPillarMode && towerBase != null) {
-            double cx = towerBase.getX() + 0.5;
-            double cz = towerBase.getZ() + 0.5;
-            if (Math.hypot(cx - player.getX(), cz - player.getZ()) > 0.25) {
-                steerHorizontallyToward(mc, player, cx, cz, 0.14);
-                mc.options.keyJump.setDown(false);
+            if (!HumanNavigator.isPassableBlock(level, curTarget) || !HumanNavigator.isPassableBlock(level, curTarget.above())) {
+                if (anchorTargetPos != null) badTempTargetUntilTick.put(anchorTargetPos, localTick + 480);
+                reset(mc);
                 return;
             }
-            HumanNavigator.releaseAllKeys(mc);
+            double cx = towerBase.getX() + 0.5;
+            double cz = towerBase.getZ() + 0.5;
+            double horizOffset = Math.hypot(cx - player.getX(), cz - player.getZ());
+            if (player.onGround() && horizOffset > 0.20) {
+                steerHorizontallyToward(mc, player, cx, cz, 0.12);
+                mc.options.keyJump.setDown(false);
+                tempPillarJumpInFlight = false;
+                return;
+            }
+            if (player.onGround() && tempPillarJumpInFlight) {
+                tempPillarJumpInFlight = false;
+                if (tempPillarJumpAttempts >= 3) {
+                    if (anchorTargetPos != null) badTempTargetUntilTick.put(anchorTargetPos, localTick + 600);
+                    reset(mc);
+                    return;
+                }
+                aimStarted = false;
+            }
+            if (!player.onGround() && horizOffset > 0.15) {
+                steerHorizontallyToward(mc, player, cx, cz, 0.10);
+            } else {
+                HumanNavigator.releaseAllKeys(mc);
+            }
             BlockPos sup = curTarget.below();
             BlockState supSt = level.getBlockState(sup);
             boolean needSneak = RedstonePlacementRules.isInteractiveBlock(supSt);
             if (!aimStarted) {
                 double topY = supSt.getShape(level, sup).isEmpty() ? 1.0 : Math.min(1.0, supSt.getShape(level, sup).max(Direction.Axis.Y));
-                Vec3 aim = new Vec3(cx + (RNG.nextDouble() - 0.5) * 0.12, sup.getY() + topY, cz + (RNG.nextDouble() - 0.5) * 0.12);
+                Vec3 aim = new Vec3(cx + (RNG.nextDouble() - 0.5) * 0.08, sup.getY() + topY, cz + (RNG.nextDouble() - 0.5) * 0.08);
                 expectedHitBlock = sup;
                 expectedHitFace = Direction.UP;
                 HumanLookController.aimAtForJump(aim, needSneak ? 0.55 : 0.85);
@@ -6670,8 +6699,10 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
             }
             HumanLookController.tick(player);
             mc.options.keyShift.setDown(needSneak && !player.onGround());
-            if (player.onGround() && HumanLookController.isFullySettled()) {
+            if (player.onGround() && clickCooldown <= 1 && HumanLookController.isFullySettled(2.2f)) {
                 mc.options.keyJump.setDown(true);
+                tempPillarJumpInFlight = true;
+                tempPillarJumpAttempts++;
             } else {
                 mc.options.keyJump.setDown(false);
             }
@@ -7435,6 +7466,10 @@ boolean lowOnScaff = !player.hasInfiniteMaterials()
                 eye, target, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
         return clip.getType() == HitResult.Type.MISS
                 || clip.getLocation().distanceTo(eye) >= dist - 0.55;
+    }
+
+    public static boolean isTempTargetBlacklisted(BlockPos pos) {
+        return isBadTempTarget(pos) || isBadTowerTarget(pos);
     }
 
     private static boolean isBadTempTarget(BlockPos pos) {

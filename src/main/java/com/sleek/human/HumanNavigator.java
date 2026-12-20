@@ -128,6 +128,7 @@ public final class HumanNavigator {
     private static double waterDriftZ = 0.0;
     private static int waterDriftTicks = 0;
     private static int jumpCooldown = 0;
+    private static int lipHopCountThisWp = 0;
     private static int forwardWalkTicks = 0;
     private static int sprintDelayThreshold = 5;
     private static long navTickClock = 0;
@@ -284,6 +285,7 @@ public final class HumanNavigator {
         progressAnchorPos = null;
         netAnchorPos = null;
         bestGoalDistSq = Double.MAX_VALUE;
+        lipHopCountThisWp = 0;
         forwardWalkTicks = 0;
         slipFinalSettleTicks = 0;
         releaseAllKeys(mc);
@@ -476,6 +478,7 @@ public final class HumanNavigator {
             if (movedHoriz || movedVert) {
                 progressAnchorPos = player.position();
                 ticksWithoutProgress = 0;
+                lipHopCountThisWp = 0;
             } else {
                 ticksWithoutProgress++;
             }
@@ -714,6 +717,7 @@ public final class HumanNavigator {
                 }
             }
             ticksOnWaypoint = 0;
+            lipHopCountThisWp = 0;
             currentWpStartDist = (pathIndex < path.size()) ? horizToCurrentCenter(player, path.get(pathIndex)) : 0.0;
         } else {
             ticksOnWaypoint++;
@@ -1151,12 +1155,14 @@ public final class HumanNavigator {
             }
             pressSprint = false;
         } else {
+            boolean anyHorizMoveKey = pressW || pressS || pressA || pressD;
             boolean needsStepUp = wpSurfaceY > player.getY() + 0.58;
             double stepJumpRange = nearLavaNow ? 0.88 : (nearLedgeOrLavaNow ? 0.96 : (player.isSprinting() ? 1.30 : 1.18));
             boolean hasJumpHeadroom = isTraversableBlock(level, getPlayerFeetPos(player).above(2));
-            boolean lipRecoveryHop = hasJumpHeadroom && ((player.horizontalCollision && ticksWithoutProgress >= 4)
+            boolean lipRecoveryHop = anyHorizMoveKey && hasJumpHeadroom && lipHopCountThisWp < 3
+                    && ((player.horizontalCollision && ticksWithoutProgress >= 4)
                     || (!nearLedgeOrLavaNow && !iceBrakeShift && !onSlipperyFloor && ticksWithoutProgress >= 10 && ticksWithoutProgress % 8 == 2));
-            boolean gapTakeoff = isGapJump && Math.abs(relAngle) < 22.0f
+            boolean gapTakeoff = isGapJump && anyHorizMoveKey && Math.abs(relAngle) < 22.0f
                     && ((horizToWp <= 1.72 && horizToWp >= 0.85)
                     || (horizToWp <= 2.78 && horizToWp >= 1.82));
             double horizSpeedSq = player.getDeltaMovement().x * player.getDeltaMovement().x
@@ -1174,12 +1180,16 @@ public final class HumanNavigator {
                     && Math.abs(relAngle) < 16.0f
                     && remainingDist > 7.5
                     && hasClearFlatRunwayAhead(level, player, currentWp, nextWpOrNull, lookTargetX, lookTargetZ);
-            boolean allowStepJump = needsStepUp
+            boolean allowStepJump = anyHorizMoveKey
+                    && needsStepUp
                     && (horizToWp < stepJumpRange || player.horizontalCollision)
                     && (!nearLavaNow || horizSpeedSq <= 0.14 * 0.14);
             if ((gapTakeoff || allowStepJump || lipRecoveryHop)
                     && player.onGround() && jumpCooldown == 0) {
                 pressJump = true;
+                if (lipRecoveryHop && !allowStepJump && !gapTakeoff) {
+                    lipHopCountThisWp++;
+                }
                 jumpCooldown = HumanRhythmEngine.exGaussianTicks(6.6, 1.0, 1.3, 5, 11);
             } else if (flatSprintJump && player.onGround() && jumpCooldown == 0) {
                 if (sprintJumpSkipStrides > 0) {
@@ -1571,6 +1581,7 @@ public final class HumanNavigator {
         ticksWithoutProgress = 0;
         ticksWithoutNetProgress = 0;
         ticksOnWaypoint = 0;
+        lipHopCountThisWp = 0;
         slipFinalSettleTicks = 0;
         progressAnchorPos = null;
         netAnchorPos = null;

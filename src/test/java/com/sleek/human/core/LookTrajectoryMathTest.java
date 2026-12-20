@@ -183,4 +183,16 @@ class LookTrajectoryMathTest {
         assertFalse(LookTrajectoryMath.isSingleCountReleaseReady(0.94, 1.2));
         assertTrue(LookTrajectoryMath.isSingleCountReleaseReady(0.95, 1.2));
     }
+
+    @Test
+    void verticalAimToleranceIgnoresPolarYawSingularity() {
+        // Looking nearly straight down (89 deg), opposite yaws are only ~2 deg apart in 3D space
+        float angleDeg = LookTrajectoryMath.angularErrorDegrees(0.0f, 89.0f, 180.0f, 89.0f);
+        assertEquals(2.0f, angleDeg, 0.05f);
+        assertTrue(LookTrajectoryMath.isWithinAimTolerance(0.0f, 89.0f, 180.0f, 89.0f, 5.0f, 7.5f),
+                "Opposite yaw at 89 deg pitch is only 2 deg apart and should pass vertical aim check");
+        // Horizon aiming still enforces strict yaw tolerance
+        assertFalse(LookTrajectoryMath.isWithinAimTolerance(0.0f, 0.0f, 12.0f, 0.0f, 5.0f, 7.5f));
+        assertTrue(LookTrajectoryMath.isWithinAimTolerance(0.0f, 0.0f, 3.0f, 2.0f, 5.0f, 7.5f));
+    }
 }

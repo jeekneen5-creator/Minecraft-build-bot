@@ -595,10 +595,10 @@ public final class HumanLookController {
         }
 
         float[] ideal = computeAngles(effectiveAimEye(mc.player), targetPoint);
-        float dy = Math.abs(Mth.wrapDegrees(ideal[0] + endBiasYaw - mc.player.getYRot()));
-        float dp = Math.abs(Mth.clamp(ideal[1] + endBiasPitch, -90.0f, 90.0f) - mc.player.getXRot());
+        float tgtYaw = ideal[0] + endBiasYaw;
+        float tgtPitch = Mth.clamp(ideal[1] + endBiasPitch, -90.0f, 90.0f);
         float tol = Math.max(baseToleranceDeg, getMouseGcd() * 1.15f + 0.2f);
-        return dy < tol && dp < tol;
+        return LookTrajectoryMath.isWithinAimTolerance(mc.player.getYRot(), mc.player.getXRot(), tgtYaw, tgtPitch, tol, tol);
     }
 
     /**
@@ -632,12 +632,12 @@ public final class HumanLookController {
         }
 
         float[] ideal = computeAngles(effectiveAimEye(mc.player), targetPoint);
-        float dy = Math.abs(Mth.wrapDegrees(ideal[0] + endBiasYaw - mc.player.getYRot()));
-        float dp = Math.abs(Mth.clamp(ideal[1] + endBiasPitch, -90.0f, 90.0f) - mc.player.getXRot());
+        float tgtYaw = ideal[0] + endBiasYaw;
+        float tgtPitch = Mth.clamp(ideal[1] + endBiasPitch, -90.0f, 90.0f);
         float effTol = allowSoftFlow
                 ? Math.min(maxTolDeg, Math.max(1.25f, getMouseGcd() * 1.5f + 0.35f))
                 : maxTolDeg;
-        return dy < effTol && dp < effTol;
+        return LookTrajectoryMath.isWithinAimTolerance(mc.player.getYRot(), mc.player.getXRot(), tgtYaw, tgtPitch, effTol, effTol);
     }
 
     /**
@@ -663,10 +663,10 @@ public final class HumanLookController {
             return false;
         }
         float[] ideal = computeAngles(effectiveAimEye(mc.player), targetPoint);
-        float dy = Math.abs(Mth.wrapDegrees(ideal[0] + endBiasYaw - mc.player.getYRot()));
-        float dp = Math.abs(Mth.clamp(ideal[1] + endBiasPitch, -90.0f, 90.0f) - mc.player.getXRot());
+        float tgtYaw = ideal[0] + endBiasYaw;
+        float tgtPitch = Mth.clamp(ideal[1] + endBiasPitch, -90.0f, 90.0f);
         float tol = Math.max(maxTolDeg, getMouseGcd() * 1.5f + 0.5f);
-        return dy < tol && dp < tol;
+        return LookTrajectoryMath.isWithinAimTolerance(mc.player.getYRot(), mc.player.getXRot(), tgtYaw, tgtPitch, tol, tol);
     }
 
     /**
@@ -738,9 +738,7 @@ public final class HumanLookController {
         if (!springSettled && elapsedTicks < totalTicks) return false;
 
         float[] ideal = computeAngles(effectiveAimEye(mc.player), targetPoint);
-        float dy = Math.abs(Mth.wrapDegrees(ideal[0] - mc.player.getYRot()));
-        float dp = Math.abs(ideal[1] - mc.player.getXRot());
-        return dy < 5.0f && dp < 7.5f;
+        return LookTrajectoryMath.isWithinAimTolerance(mc.player.getYRot(), mc.player.getXRot(), ideal[0], ideal[1], 5.0f, 7.5f);
     }
 
     /**
