@@ -1684,9 +1684,10 @@ public final class AutoDigController {
         if (pauseChance > 0.02f) {
             float pauseScale = HumanRhythmEngine.getPauseScale();
             boolean safeForLongBreak = player != null
+                    && mc != null && mc.level != null
                     && !player.isInWater()
                     && player.onGround()
-                    && !HumanNavigator.isAdjacentToLava(player.level(), HumanNavigator.getPlayerFeetPos(player));
+                    && !HumanNavigator.isAdjacentToLava(mc.level, HumanNavigator.getPlayerFeetPos(player));
             double rateMult = Math.max(0.25, pauseChance * 2.2);
 
             if (safeForLongBreak && localTick >= nextLongAfkTick) {
