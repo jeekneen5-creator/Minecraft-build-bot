@@ -62,8 +62,8 @@ class QuarryPlannerMathTest {
     }
 
     @Test
-    void serpentineAndMacroSectionSchedulerFinishActiveColumnTopDownBeforeMovingOn() {
-        QuarryPlannerMath.QuarryBounds b = QuarryPlannerMath.QuarryBounds.of(0, 0, 0, 47, 63, 31);
+    void circularTopLayerMacroSchedulerFinishesTopLayersAroundPerimeterBeforeDeepening() {
+        QuarryPlannerMath.QuarryBounds b = QuarryPlannerMath.QuarryBounds.of(0, 0, 0, 47, 63, 47);
         // Row dz=0 scans sx=0,1,2 left-to-right; row dz=1 scans sx=2,1,0 right-to-left
         assertEquals(0, QuarryPlannerMath.columnSerpentineIndex(b, 0, 0));
         assertEquals(1, QuarryPlannerMath.columnSerpentineIndex(b, 1, 0));
@@ -73,29 +73,31 @@ class QuarryPlannerMathTest {
         assertEquals(5, QuarryPlannerMath.columnSerpentineIndex(b, 0, 1));
 
         List<QuarryPlannerMath.SectionSummary> pending = List.of(
-                new QuarryPlannerMath.SectionSummary(0, 1, 0, 400, false),
-                new QuarryPlannerMath.SectionSummary(0, 3, 0, 300, false),
-                new QuarryPlannerMath.SectionSummary(1, 3, 0, 500, false),
-                new QuarryPlannerMath.SectionSummary(2, 3, 1, 200, true)
+                new QuarryPlannerMath.SectionSummary(0, 1, 0, 400, 31, false),
+                new QuarryPlannerMath.SectionSummary(0, 3, 0, 300, 62, false),
+                new QuarryPlannerMath.SectionSummary(1, 3, 0, 500, 63, false),
+                new QuarryPlannerMath.SectionSummary(2, 3, 1, 200, 63, true)
         );
-        // Active column (0, 0): must prefer sy=3 (top bench) inside (0, 0) even if sy=1 is closer to Y=16
-        QuarryPlannerMath.SectionSummary chosen = QuarryPlannerMath.selectMacroTargetSection(
-                b, 0, 0, 8, 20, 8, pending);
+        // Highest loaded layer (Y=63 in (1,3,0)) must finish BEFORE deeper Y=62 or Y=31 shafts
+        QuarryPlannerMath.SectionSummary chosen = QuarryPlannerMath.selectCircularLayerMacroSection(
+                b, 8, 63, 8, 8.5, 8.5, true, 1, false, pending);
         assertNotNull(chosen);
-        assertEquals(0, chosen.sx());
+        assertEquals(1, chosen.sx());
         assertEquals(3, chosen.sy());
         assertEquals(0, chosen.sz());
 
-        // When active column is finished/absent, loaded upper bench wins over unloaded section
-        List<QuarryPlannerMath.SectionSummary> afterCol = List.of(
-                new QuarryPlannerMath.SectionSummary(1, 3, 0, 500, false),
-                new QuarryPlannerMath.SectionSummary(2, 3, 1, 0, true)
+        // Even when column (0,0) already has deeper blocks at sy=1 right beneath player,
+        // neighbor (2,3,2) on upper bench sy=3 must clear BEFORE drilling straight down into (0,1,0)
+        List<QuarryPlannerMath.SectionSummary> afterTopNearPlayer = List.of(
+                new QuarryPlannerMath.SectionSummary(0, 1, 0, 400, 31, false),
+                new QuarryPlannerMath.SectionSummary(2, 3, 2, 180, 63, false),
+                new QuarryPlannerMath.SectionSummary(1, 3, 1, 0, 63, true)
         );
-        QuarryPlannerMath.SectionSummary nextCol = QuarryPlannerMath.selectMacroTargetSection(
-                b, 0, 0, 20, 52, 20, afterCol);
-        assertNotNull(nextCol);
-        assertEquals(1, nextCol.sx());
-        assertFalse(nextCol.unloaded());
+        QuarryPlannerMath.SectionSummary finishTopLayerFirst = QuarryPlannerMath.selectMacroTargetSection(
+                b, 0, 0, 8, 32, 8, afterTopNearPlayer);
+        assertNotNull(finishTopLayerFirst);
+        assertEquals(3, finishTopLayerFirst.sy());
+        assertFalse(finishTopLayerFirst.unloaded());
     }
 
     @Test

@@ -155,19 +155,19 @@ public final class DigPlannerMath {
         if (distFromLast >= 0.0) {
             score += distFromLast * 1.35;
             if (sameColumnXZ && !belowFeet) {
-                score -= 2.55;
+                score -= 0.75;
             } else if (!sameColumnXZ && manhattanFromLast == 1) {
-                score -= 2.15;
+                score -= 2.35;
             } else if (manhattanFromLast <= 2) {
-                score -= 1.15;
+                score -= 1.25;
             }
             if (hasRunStep && sameRunDir && (!belowFeet || !sameColumnXZ)) {
-                score -= 1.45;
+                score -= 1.55;
             }
         }
 
         if (sameSector8x8) {
-            score -= 2.10;
+            score -= 1.15;
         }
         score -= Math.min(4, Math.max(0, lookaheadChain)) * 0.55;
 
@@ -206,6 +206,86 @@ public final class DigPlannerMath {
                 hasRunStep, sameRunDir, sameColumnXZ, isFeetUnder,
                 sameToolSlot, hasFallingAbove, use3x3, blastYield, spilledBoundary, gridAligned3x3,
                 sameSector8x8, lookaheadChain, jitter) + macroColumnAffinity;
+    }
+
+    /**
+     * Chebyshev ring depth inside the rectangular XZ dig bounds ({@code 0} on the outer perimeter).
+     */
+    public static int computeRingDepth(int x, int z,
+                                       int boundsMinX, int boundsMaxX,
+                                       int boundsMinZ, int boundsMaxZ) {
+        int dx = Math.min(Math.max(0, x - boundsMinX), Math.max(0, boundsMaxX - x));
+        int dz = Math.min(Math.max(0, z - boundsMinZ), Math.max(0, boundsMaxZ - z));
+        return Math.min(dx, dz);
+    }
+
+    /**
+     * Maximum Chebyshev ring depth at the center of the XZ dig bounds.
+     */
+    public static int computeMaxRingDepth(int boundsMinX, int boundsMaxX,
+                                          int boundsMinZ, int boundsMaxZ) {
+        int spanX = Math.max(1, boundsMaxX - boundsMinX + 1);
+        int spanZ = Math.max(1, boundsMaxZ - boundsMinZ + 1);
+        return Math.max(0, (Math.min(spanX, spanZ) - 1) / 2);
+    }
+
+    /**
+     * Computes concentric circular perimeter-spiral score offset (lower is better) for a single
+     * horizontal layer: keeps the miner peeling 2-wide (1x1) or 3-wide (3x3) circular rings around
+     * the quarry center either outside-in or inside-out without reversing backward along the loop.
+     */
+    public static double computeCircularLayerScoreOffset(
+            int x, int z,
+            int boundsMinX, int boundsMaxX, int boundsMinZ, int boundsMaxZ,
+            double anchorX, double anchorZ,
+            boolean outsideIn,
+            int spiralDir,
+            boolean use3x3,
+            double distFromLast) {
+        int ringDepth = computeRingDepth(x, z, boundsMinX, boundsMaxX, boundsMinZ, boundsMaxZ);
+        int maxRingDepth = computeMaxRingDepth(boundsMinX, boundsMaxX, boundsMinZ, boundsMaxZ);
+        int stripWidth = use3x3 ? 3 : 2;
+        int ringBand = ringDepth / stripWidth;
+        int maxRingBand = maxRingDepth / stripWidth;
+
+        double ringCost;
+        if (outsideIn) {
+            ringCost = ringBand * 5.2 + (ringDepth % stripWidth) * 0.48;
+        } else {
+            int revBand = Math.max(0, maxRingBand - ringBand);
+            int subRev = Math.max(0, (stripWidth - 1) - (ringDepth % stripWidth));
+            ringCost = revBand * 5.2 + subRev * 0.48;
+        }
+
+        double cx = (boundsMinX + boundsMaxX + 1) * 0.5;
+        double cz = (boundsMinZ + boundsMaxZ + 1) * 0.5;
+        double arx = anchorX - cx;
+        double arz = anchorZ - cz;
+        double crx = (x + 0.5) - cx;
+        double crz = (z + 0.5) - cz;
+        double aLen = Math.hypot(arx, arz);
+        double cLen = Math.hypot(crx, crz);
+
+        double angleCost = 0.0;
+        if (aLen >= 1.2 && cLen >= 0.8) {
+            double cross = arx * crz - arz * crx;
+            double dot = arx * crx + arz * crz;
+            double rawAngle = Math.atan2(cross, dot); // +pi/2 from North (0,-1) to East (+1,0) = clockwise
+            int dir = spiralDir >= 0 ? 1 : -1;
+            double forward = rawAngle * dir;
+            if (forward < 0.0) {
+                forward += Math.PI * 2.0;
+            }
+            if (distFromLast >= 0.0 && distFromLast <= 1.85 && forward > (Math.PI * 2.0 - 0.42)) {
+                // Allow tiny 1-block inner/outer ribbon width cleanup right next to last block
+                angleCost = (Math.PI * 2.0 - forward) * 1.4;
+            } else if (forward <= Math.PI * 0.75) {
+                angleCost = forward * 2.6;
+            } else {
+                angleCost = Math.min(8.5, 1.95 + (forward - Math.PI * 0.75) * 1.8);
+            }
+        }
+        return ringCost + angleCost;
     }
 
     public static boolean isWideTurn(double gazeDot) {

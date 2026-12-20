@@ -214,8 +214,8 @@ class DigPlannerMathTest {
                 false, false, false, false, true, false,
                 false, 1, false, false,
                 true, 4, 0.0);
-        assertEquals(4.30, withoutChain - withSectorAndChain, 1e-6,
-                "Expected 2.10 same-8x8-sector reward + 4 * 0.55 lookahead chain bonus");
+        assertEquals(3.35, withoutChain - withSectorAndChain, 1e-6,
+                "Expected 1.15 same-8x8-sector reward + 4 * 0.55 lookahead chain bonus");
 
         double flowMu = DigPlannerMath.computeDigDelayBaseMu(0.60, 1.0f, 4, true);
         double coldSlowMu = DigPlannerMath.computeDigDelayBaseMu(0.20, 1.25f, 0, false);
@@ -253,8 +253,8 @@ class DigPlannerMathTest {
                 false, false, false, false, true, false,
                 false, 1, false, false,
                 true, 2, QuarryPlannerMath.macroColumnAffinityOffset(60, 60, 1, 1), 0.0);
-        assertEquals(-2.6, insideCol - outsideCol, 1e-9,
-                "Active 16x16 macro column (20>>4=1, 20>>4=1) should receive full affinity bonus");
+        assertEquals(-0.55, insideCol - outsideCol, 1e-9,
+                "Active 16x16 macro column (20>>4=1, 20>>4=1) should receive gentle tie-breaker bonus without trapping ring sweeps");
     }
 
     @Test
@@ -348,5 +348,35 @@ class DigPlannerMathTest {
         double sideWallOnFloor = DigPlannerMath.scoreDigFaceSelection(0.45, false, false, true, false, 1);
         assertTrue(topFloor > sideWallOnFloor);
     }
+
+    @Test
+    void circularLayerRingAndClockwiseTangentScoreSmoothlyOutsideInAndInsideOut() {
+        int minX = 0, maxX = 15, minZ = 0, maxZ = 15;
+        assertEquals(0, DigPlannerMath.computeRingDepth(0, 7, minX, maxX, minZ, maxZ));
+        assertEquals(2, DigPlannerMath.computeRingDepth(2, 13, minX, maxX, minZ, maxZ));
+        assertEquals(7, DigPlannerMath.computeMaxRingDepth(minX, maxX, minZ, maxZ));
+
+        // Standing on North outer rim (8.5, 0.5), center=(8.0, 8.0):
+        // Block ahead clockwise on North edge (11, 0) must strongly beat inner ring (8, 3) AND backward edge (2, 0).
+        double outerAhead = DigPlannerMath.computeCircularLayerScoreOffset(
+                11, 0, minX, maxX, minZ, maxZ, 8.5, 0.5, true, 1, false, 3.0);
+        double innerRing = DigPlannerMath.computeCircularLayerScoreOffset(
+                8, 3, minX, maxX, minZ, maxZ, 8.5, 0.5, true, 1, false, 3.0);
+        double outerBehind = DigPlannerMath.computeCircularLayerScoreOffset(
+                2, 0, minX, maxX, minZ, maxZ, 8.5, 0.5, true, 1, false, 6.0);
+        assertTrue(outerAhead < innerRing,
+                "Outside-in ring must prefer outer perimeter (" + outerAhead + ") over inner ring (" + innerRing + ")");
+        assertTrue(outerAhead < outerBehind,
+                "Clockwise tangent must prefer forward along ring (" + outerAhead + ") over reversing (" + outerBehind + ")");
+
+        // Inside-out layer (outsideIn = false): innermost center block beats outer perimeter block
+        double centerTile = DigPlannerMath.computeCircularLayerScoreOffset(
+                8, 8, minX, maxX, minZ, maxZ, 7.5, 7.5, false, 1, false, 1.0);
+        double outerEdgeTile = DigPlannerMath.computeCircularLayerScoreOffset(
+                0, 8, minX, maxX, minZ, maxZ, 7.5, 7.5, false, 1, false, 7.5);
+        assertTrue(centerTile < outerEdgeTile,
+                "Inside-out ring should expand outward from center (" + centerTile + ") before edge (" + outerEdgeTile + ")");
+    }
 }
+
 

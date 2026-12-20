@@ -104,7 +104,11 @@ public final class QuarryPlannerMath {
         BREAK_1X1_FALLBACK
     }
 
-    public record SectionSummary(int sx, int sy, int sz, int remainingBlocks, boolean unloaded) {
+    public record SectionSummary(int sx, int sy, int sz, int remainingBlocks, int maxRemainingY, boolean unloaded) {
+        public SectionSummary(int sx, int sy, int sz, int remainingBlocks, boolean unloaded) {
+            this(sx, sy, sz, remainingBlocks, (sy << 4) + 15, unloaded);
+        }
+
         public boolean hasWorkOrUnknown() {
             return unloaded || remainingBlocks > 0;
         }
@@ -158,8 +162,7 @@ public final class QuarryPlannerMath {
     }
 
     /**
-     * Serpentine column index across 16x16 chunk columns so massive quarries strip-mine orderly
-     * rows without zig-zagging across the pit.
+     * Serpentine column index across 16x16 chunk columns.
      */
     public static int columnSerpentineIndex(QuarryBounds b, int sx, int sz) {
         int spanX = Math.max(1, b.maxSx() - b.minSx() + 1);
@@ -170,77 +173,113 @@ public final class QuarryPlannerMath {
     }
 
     /**
-     * Picks the next 16x16x16 section to excavate or walk toward:
-     * 1. Continues top-down inside the active (currentActiveSx, currentActiveSz) column if any
-     *    section there still has blocks or is unloaded.
-     * 2. Otherwise chooses the highest-bench, serpentine-contiguous section closest to the player,
-     *    preferring loaded sections over unloaded ones at equal tier so the miner doesn't bypass
-     *    visible stone unnecessarily.
+     * Picks the next 16x16x16 macro section using strict top-down circular layer excavation:
+     * finishes the highest remaining horizontal layer across all sections before dropping lower,
+     * preferring loaded sections progressing smoothly clockwise/outside-in around the quarry.
      */
     public static SectionSummary selectMacroTargetSection(QuarryBounds b,
                                                         int currentActiveSx,
                                                         int currentActiveSz,
                                                         int playerX, int playerY, int playerZ,
                                                         List<SectionSummary> pendingSections) {
+        return selectCircularLayerMacroSection(
+                b, playerX, playerY, playerZ,
+                playerX + 0.5, playerZ + 0.5,
+                true, 1, false, pendingSections);
+    }
+
+    /**
+     * Selects the next macro section on the highest active Y tier, following the active circular
+     * ring (outside-in or inside-out) around the quarry center.
+     */
+    public static SectionSummary selectCircularLayerMacroSection(QuarryBounds b,
+                                                                 int playerX, int playerY, int playerZ,
+                                                                 double anchorX, double anchorZ,
+                                                                 boolean outsideIn,
+                                                                 int spiralDir,
+                                                                 boolean use3x3,
+                                                                 List<SectionSummary> pendingSections) {
         if (b == null || pendingSections == null || pendingSections.isEmpty()) {
             return null;
         }
-        boolean hasCurrentCol = currentActiveSx >= b.minSx() && currentActiveSx <= b.maxSx()
-                && currentActiveSz >= b.minSz() && currentActiveSz <= b.maxSz();
-        int currentSerpIdx = hasCurrentCol ? columnSerpentineIndex(b, currentActiveSx, currentActiveSz) : -1;
+        int highestLoadedY = Integer.MIN_VALUE;
+        int highestAnySy = Integer.MIN_VALUE;
+        for (int i = 0, n = pendingSections.size(); i < n; i++) {
+            SectionSummary s = pendingSections.get(i);
+            if (!s.hasWorkOrUnknown()) continue;
+            if (s.sy() > highestAnySy) highestAnySy = s.sy();
+            if (!s.unloaded() && s.remainingBlocks() > 0 && s.maxRemainingY() > highestLoadedY) {
+                highestLoadedY = s.maxRemainingY();
+            }
+        }
+        int topTierY = highestLoadedY != Integer.MIN_VALUE ? highestLoadedY : b.sectionMaxY(highestAnySy);
+        int topTierSy = topTierY >> 4;
 
-        SectionSummary bestActiveCol = null;
-        double bestActiveScore = Double.MAX_VALUE;
-
-        SectionSummary bestGlobal = null;
-        double bestGlobalScore = Double.MAX_VALUE;
-
+        SectionSummary best = null;
+        double bestScore = Double.MAX_VALUE;
         for (int i = 0, n = pendingSections.size(); i < n; i++) {
             SectionSummary s = pendingSections.get(i);
             if (!s.hasWorkOrUnknown()) continue;
 
-            int cx = Math.max(b.minX(), Math.min(b.maxX(), s.sx() * 16 + 8));
-            int cy = Math.max(b.minY(), Math.min(b.maxY(), s.sy() * 16 + 8));
-            int cz = Math.max(b.minZ(), Math.min(b.maxZ(), s.sz() * 16 + 8));
-            double dist = Math.sqrt((double) (cx - playerX) * (cx - playerX)
-                    + (double) (cy - playerY) * (cy - playerY)
-                    + (double) (cz - playerZ) * (cz - playerZ));
-            double benchPenalty = (b.maxSy() - s.sy()) * 42.0;
-            double unloadedPenalty = s.unloaded() ? 22.0 : 0.0;
+            int sMinX = b.sectionMinX(s.sx());
+            int sMaxX = b.sectionMaxX(s.sx());
+            int sMinZ = b.sectionMinZ(s.sz());
+            int sMaxZ = b.sectionMaxZ(s.sz());
+            int cx = (sMinX + sMaxX) / 2;
+            int cy = Math.max(b.minY(), Math.min(b.maxY(), s.unloaded() ? s.sy() * 16 + 8 : s.maxRemainingY()));
+            int cz = (sMinZ + sMaxZ) / 2;
 
-            if (hasCurrentCol && s.sx() == currentActiveSx && s.sz() == currentActiveSz) {
-                double activeScore = benchPenalty + unloadedPenalty + dist * 0.45;
-                if (bestActiveCol == null || activeScore < bestActiveScore) {
-                    bestActiveScore = activeScore;
-                    bestActiveCol = s;
+            // Choose representative point inside section for circular perimeter ordering
+            int repX = cx;
+            int repZ = cz;
+            if (outsideIn) {
+                int bestRing = Integer.MAX_VALUE;
+                int[] xs = {sMinX, cx, sMaxX};
+                int[] zs = {sMinZ, cz, sMaxZ};
+                for (int px : xs) {
+                    for (int pz : zs) {
+                        int r = DigPlannerMath.computeRingDepth(px, pz, b.minX(), b.maxX(), b.minZ(), b.maxZ());
+                        if (r < bestRing) {
+                            bestRing = r;
+                            repX = px;
+                            repZ = pz;
+                        }
+                    }
                 }
             }
 
-            double serpPenalty = 0.0;
-            if (currentSerpIdx >= 0) {
-                int serpIdx = columnSerpentineIndex(b, s.sx(), s.sz());
-                int forwardDelta = serpIdx - currentSerpIdx;
-                serpPenalty = forwardDelta >= 0 ? Math.min(48.0, forwardDelta * 4.5) : 56.0 + Math.min(30.0, -forwardDelta * 2.0);
+            double layerPenalty;
+            if (!s.unloaded() && s.remainingBlocks() > 0) {
+                layerPenalty = Math.max(0, topTierY - s.maxRemainingY()) * 65.0;
+            } else {
+                layerPenalty = Math.max(0, topTierSy - s.sy()) * 90.0 + 35.0;
             }
-            double globalScore = benchPenalty + unloadedPenalty + dist * 0.65 + serpPenalty;
-            if (bestGlobal == null || globalScore < bestGlobalScore) {
-                bestGlobalScore = globalScore;
-                bestGlobal = s;
+            double unloadedPenalty = s.unloaded() ? 28.0 : 0.0;
+            double dist = Math.sqrt((double) (cx - playerX) * (cx - playerX)
+                    + (double) (cy - playerY) * (cy - playerY)
+                    + (double) (cz - playerZ) * (cz - playerZ));
+            double ringScore = DigPlannerMath.computeCircularLayerScoreOffset(
+                    repX, repZ, b.minX(), b.maxX(), b.minZ(), b.maxZ(),
+                    anchorX, anchorZ, outsideIn, spiralDir, use3x3, -1.0) * 1.4;
+
+            double total = layerPenalty + unloadedPenalty + dist * 0.45 + ringScore;
+            if (best == null || total < bestScore) {
+                bestScore = total;
+                best = s;
             }
         }
-        return bestActiveCol != null ? bestActiveCol : bestGlobal;
+        return best;
     }
 
     /**
-     * Local candidate score adjustment keeping adjacent block picking inside the active
-     * 16x16 macro column until that bench slice clears.
+     * Gentle macro section tie-breaker without blocking circular perimeter sweeps across chunk borders.
      */
     public static double macroColumnAffinityOffset(int blockX, int blockZ, int activeSx, int activeSz) {
         if (activeSx == Integer.MIN_VALUE || activeSz == Integer.MIN_VALUE) return 0.0;
         int sx = blockX >> 4;
         int sz = blockZ >> 4;
-        if (sx == activeSx && sz == activeSz) return -2.6;
-        if (Math.abs(sx - activeSx) <= 1 && Math.abs(sz - activeSz) <= 1) return -0.7;
+        if (sx == activeSx && sz == activeSz) return -0.55;
+        if (Math.abs(sx - activeSx) <= 1 && Math.abs(sz - activeSz) <= 1) return -0.15;
         return 0.0;
     }
 

@@ -99,7 +99,7 @@ public final class AutoDigController {
             int yield
     ) {}
 
-    private record SectionStat(int remainingBlocks, boolean unloaded) {}
+    private record SectionStat(int remainingBlocks, int maxRemainingY, boolean unloaded) {}
 
     private static boolean running = false;
     private static boolean chainToBuild = false;
@@ -117,6 +117,10 @@ public final class AutoDigController {
     private static Direction lastDugFace = null;
     private static int lastDugLayerY = Integer.MIN_VALUE;
     private static long lastDugSectorKey = Long.MIN_VALUE;
+    private static int activeDigLayerY = Integer.MIN_VALUE;
+    private static boolean activeLayerOutsideIn = true;
+    private static int quarrySpiralDir = 1;
+    private static long layerLockBypassUntilTick = -100L;
     private static int activeToolSlot = -1;
     private static boolean isBreakingActive = false;
     private static boolean sweepCarryAttack = false;
@@ -400,6 +404,10 @@ public final class AutoDigController {
         lastDugFace = null;
         lastDugLayerY = Integer.MIN_VALUE;
         lastDugSectorKey = Long.MIN_VALUE;
+        activeDigLayerY = Integer.MIN_VALUE;
+        activeLayerOutsideIn = true;
+        quarrySpiralDir = RNG.nextFloat() < 0.72f ? 1 : -1;
+        layerLockBypassUntilTick = -100L;
         thoughtPathTargets.clear();
         thoughtCandidatesScratch.clear();
         activeToolSlot = -1;
@@ -516,6 +524,9 @@ public final class AutoDigController {
         lastDugFace = null;
         lastDugLayerY = Integer.MIN_VALUE;
         lastDugSectorKey = Long.MIN_VALUE;
+        activeDigLayerY = Integer.MIN_VALUE;
+        activeLayerOutsideIn = true;
+        layerLockBypassUntilTick = -100L;
         thoughtPathTargets.clear();
         thoughtCandidatesScratch.clear();
         peekedNextTarget = null;
@@ -592,6 +603,7 @@ public final class AutoDigController {
         offTargetGraceTicks = 0;
         blockedAimTicks = 0;
         activeTargetRetryCount = 0;
+        layerLockBypassUntilTick = -100L;
         isBreakingActive = false;
         sweepCarryAttack = false;
         postBreakReleaseLag = 0;
@@ -2513,6 +2525,35 @@ public final class AutoDigController {
         return until != null && localTick < until;
     }
 
+    private static int getCachedTopRemainingY(ClientLevel level, int[] b) {
+        if (b == null || sectionStats.isEmpty()) return Integer.MIN_VALUE;
+        QuarryPlannerMath.QuarryBounds qb = new QuarryPlannerMath.QuarryBounds(b[0], b[1], b[2], b[3], b[4], b[5]);
+        int topY = Integer.MIN_VALUE;
+        for (Map.Entry<QuarryPlannerMath.SectionCoord, SectionStat> e : sectionStats.entrySet()) {
+            SectionStat st = e.getValue();
+            if (st.unloaded() || st.remainingBlocks() <= 0 || dirtySectionsSet.contains(e.getKey())) continue;
+            if (level != null && !isSectionLoadedForBounds(level, qb, e.getKey())) continue;
+            if (st.maxRemainingY() >= b[1] && st.maxRemainingY() <= b[4] && st.maxRemainingY() > topY) {
+                topY = st.maxRemainingY();
+            }
+        }
+        return topY;
+    }
+
+    private static void syncActiveDigLayerState(BlockPos feetPos, int[] b, int topY) {
+        if (topY == Integer.MIN_VALUE || feetPos == null || b == null) return;
+        if (topY != activeDigLayerY) {
+            boolean layerDropped = activeDigLayerY != Integer.MIN_VALUE && topY < activeDigLayerY;
+            activeDigLayerY = topY;
+            int curRing = DigPlannerMath.computeRingDepth(feetPos.getX(), feetPos.getZ(), b[0], b[3], b[2], b[5]);
+            int maxRing = DigPlannerMath.computeMaxRingDepth(b[0], b[3], b[2], b[5]);
+            activeLayerOutsideIn = curRing <= Math.max(0, maxRing / 2);
+            if (layerDropped) {
+                layerLockBypassUntilTick = -100L;
+            }
+        }
+    }
+
     private static DigTarget findBestVisibleDigTarget(LocalPlayer player, ClientLevel level, SleekConfig cfg) {
         int[] b = getDigBounds();
         if (b == null) {
@@ -2538,6 +2579,18 @@ public final class AutoDigController {
         boolean use3x3 = cfg.dig3x3Mode;
         boolean allowSpill = cfg.dig3x3AllowBoundarySpill;
 
+        int targetTopY = getCachedTopRemainingY(level, b);
+        if (targetTopY != Integer.MIN_VALUE) {
+            syncActiveDigLayerState(feetPos, b, targetTopY);
+        }
+        boolean enforceTopLayer = localTick >= layerLockBypassUntilTick;
+        double ringAnchorX = (lastDugPos != null && (targetTopY == Integer.MIN_VALUE || lastDugLayerY == targetTopY))
+                ? (lastDugPos.getX() + 0.5)
+                : player.getX();
+        double ringAnchorZ = (lastDugPos != null && (targetTopY == Integer.MIN_VALUE || lastDugLayerY == targetTopY))
+                ? (lastDugPos.getZ() + 0.5)
+                : player.getZ();
+
         boolean hasRunStep = lastDugPos != null && prevDugPos != null
                 && lastDugPos.distManhattan(prevDugPos) <= (use3x3 ? 3 : 1);
         int runDx = hasRunStep ? Integer.signum(lastDugPos.getX() - prevDugPos.getX()) : 0;
@@ -2548,6 +2601,9 @@ public final class AutoDigController {
         thoughtCandidatesScratch.clear();
 
         for (int y = maxY; y >= minY; y--) {
+            if (enforceTopLayer && targetTopY != Integer.MIN_VALUE && y < targetTopY) {
+                break;
+            }
             for (int x = minX; x <= maxX; x++) {
                 for (int z = minZ; z <= maxZ; z++) {
                     BlockPos pos = new BlockPos(x, y, z);
@@ -2573,6 +2629,11 @@ public final class AutoDigController {
                     FaceChoice choice = findBestVisibleDigFaceResult(
                             level, player, eye, feetUnder, pos, state, maxReach, use3x3, allowSpill);
                     if (choice == null) continue;
+
+                    if (targetTopY == Integer.MIN_VALUE || y > targetTopY) {
+                        targetTopY = y;
+                        syncActiveDigLayerState(feetPos, b, targetTopY);
+                    }
 
                     boolean eff3x3 = choice.mode() == QuarryPlannerMath.BreakMode.BREAK_3X3_IN_BOUNDS
                             || choice.mode() == QuarryPlannerMath.BreakMode.BREAK_3X3_SPILL;
@@ -2604,7 +2665,12 @@ public final class AutoDigController {
                     double len = toPt.length();
                     double dot = (len > 1.0e-5) ? Mth.clamp(gazeDir.dot(toPt.scale(1.0 / len)), -1.0, 1.0) : 1.0;
                     double jitter = (RNG.nextFloat() - 0.5f) * 0.85f * HumanRhythmEngine.getJitterScale();
+                    double circularOffset = DigPlannerMath.computeCircularLayerScoreOffset(
+                            x, z, b[0], b[3], b[2], b[5],
+                            ringAnchorX, ringAnchorZ,
+                            activeLayerOutsideIn, quarrySpiralDir, use3x3, distFromLast);
                     double macroAffinity = QuarryPlannerMath.macroColumnAffinityOffset(x, z, activeMacroSx, activeMacroSz)
+                            + circularOffset
                             + (edgeFallback1x1 ? 4.2 : 0.0);
 
                     double score = DigPlannerMath.scoreDigCandidate(
@@ -3049,12 +3115,23 @@ public final class AutoDigController {
         Set<BlockPos> reachable = HumanNavigator.floodWalkableArea(level, startFeet, 800);
         boolean floodComplete = !HumanNavigator.didLastFloodTimeOut() && reachable.size() < 800;
 
-        // Refresh active macro chunk-column target (top-down serpentine order)
+        // Refresh active macro section (strict top-layer-first circular ring scheduler)
         ensureSectionCacheInitialized(qb);
+        int targetTopY = getCachedTopRemainingY(level, b);
+        if (targetTopY != Integer.MIN_VALUE) {
+            syncActiveDigLayerState(startFeet, b, targetTopY);
+        }
+        double ringAnchorX = (lastDugPos != null && (targetTopY == Integer.MIN_VALUE || lastDugLayerY == targetTopY))
+                ? (lastDugPos.getX() + 0.5)
+                : player.getX();
+        double ringAnchorZ = (lastDugPos != null && (targetTopY == Integer.MIN_VALUE || lastDugLayerY == targetTopY))
+                ? (lastDugPos.getZ() + 0.5)
+                : player.getZ();
+
         List<QuarryPlannerMath.SectionSummary> pendingAll = buildPendingSectionSummaries(level, qb);
-        QuarryPlannerMath.SectionSummary macroTarget = QuarryPlannerMath.selectMacroTargetSection(
-                qb, activeMacroSx, activeMacroSz,
-                startFeet.getX(), startFeet.getY(), startFeet.getZ(), pendingAll);
+        QuarryPlannerMath.SectionSummary macroTarget = QuarryPlannerMath.selectCircularLayerMacroSection(
+                qb, startFeet.getX(), startFeet.getY(), startFeet.getZ(),
+                ringAnchorX, ringAnchorZ, activeLayerOutsideIn, quarrySpiralDir, use3x3, pendingAll);
         if (macroTarget != null) {
             activeMacroSx = macroTarget.sx();
             activeMacroSy = macroTarget.sy();
@@ -3065,11 +3142,6 @@ public final class AutoDigController {
             activeMacroSz = Integer.MIN_VALUE;
         }
 
-        record StandCandidate(BlockPos standSpot, BlockPos targetPos, double score) {}
-        List<StandCandidate> reachableCands = new ArrayList<>();
-
-        // Phase 1: Cluster-coverage inverted flood scan — favors spots covering dense excavation
-        // pockets in the active serpentine column & local 8x8 sector at natural focus-epoch distance.
         List<BlockPos> localSpots = new ArrayList<>();
         for (BlockPos spot : reachable) {
             if (spot.equals(startFeet)) continue;
@@ -3083,6 +3155,49 @@ public final class AutoDigController {
         }
         localSpots.sort(Comparator.comparingDouble(s -> startFeet.distSqr(s)));
 
+        boolean enforceTopLayer = localTick >= layerLockBypassUntilTick && targetTopY != Integer.MIN_VALUE;
+        if (tryWalkCircularRingPass(player, level, b, qb, startFeet, reach, safeStandReach, reachCeil,
+                use3x3, allowSpill, targetTopY, enforceTopLayer, ringAnchorX, ringAnchorZ,
+                localSpots, reachable, floodComplete, pendingAll, macroTarget, deadline)) {
+            return true;
+        }
+
+        // Phase 3: High/floating remnant scaffold/pillar climb when remaining blocks sit overhead
+        if (tryPlanHighRemnantAccess(player, level, cfg, qb, reachable, floodComplete, safeStandReach, use3x3, allowSpill)) {
+            return true;
+        }
+
+        // If top-layer enforcement found no walkable/towerable vantage (e.g. roofed cave approach),
+        // briefly allow one lower-layer pass so excavation never deadlocks.
+        if (enforceTopLayer) {
+            layerLockBypassUntilTick = localTick + 45L;
+            if (tryWalkCircularRingPass(player, level, b, qb, startFeet, reach, safeStandReach, reachCeil,
+                    use3x3, allowSpill, targetTopY, false, ringAnchorX, ringAnchorZ,
+                    localSpots, reachable, floodComplete, pendingAll, macroTarget,
+                    System.nanoTime() + (WALK_PLANNER_BUDGET_NANOS / 2))) {
+                return true;
+            }
+        }
+
+        // Phase 4: Step-down terrace carving when excavation remains >3 blocks below player without stairs down
+        if (tryWalkToTerraceStepDown(player, level, cfg, qb, reachable, safeStandReach, use3x3, allowSpill)) {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static boolean tryWalkCircularRingPass(
+            LocalPlayer player, ClientLevel level, int[] b, QuarryPlannerMath.QuarryBounds qb,
+            BlockPos startFeet, double reach, double safeStandReach, int reachCeil,
+            boolean use3x3, boolean allowSpill, int targetTopY, boolean restrictToTopLayer,
+            double ringAnchorX, double ringAnchorZ,
+            List<BlockPos> localSpots, Set<BlockPos> reachable, boolean floodComplete,
+            List<QuarryPlannerMath.SectionSummary> pendingAll,
+            QuarryPlannerMath.SectionSummary macroTarget, long deadline) {
+        record StandCandidate(BlockPos standSpot, BlockPos targetPos, double score) {}
+        List<StandCandidate> reachableCands = new ArrayList<>();
+
         int aboveFloorSpotsFound = 0;
         for (BlockPos spot : localSpots) {
             if (System.nanoTime() > deadline) break;
@@ -3091,10 +3206,11 @@ public final class AutoDigController {
 
             int minX = Math.max(b[0], spot.getX() - reachCeil);
             int maxX = Math.min(b[3], spot.getX() + reachCeil);
-            int minY = Math.max(b[1], spot.getY() - 2);
+            int minY = restrictToTopLayer ? Math.max(b[1], Math.max(targetTopY, spot.getY() - 2)) : Math.max(b[1], spot.getY() - 2);
             int maxY = Math.min(b[4], spot.getY() + 4);
             int minZ = Math.max(b[2], spot.getZ() - reachCeil);
             int maxZ = Math.min(b[5], spot.getZ() + reachCeil);
+            if (minY > maxY) continue;
 
             BlockPos bestBlock = null;
             double bestBlockPriority = Double.MAX_VALUE;
@@ -3103,6 +3219,7 @@ public final class AutoDigController {
             int aboveFloorCount = 0;
 
             for (int y = maxY; y >= minY; y--) {
+                if (restrictToTopLayer && y < targetTopY) break;
                 for (int x = minX; x <= maxX; x++) {
                     for (int z = minZ; z <= maxZ; z++) {
                         BlockPos pos = new BlockPos(x, y, z);
@@ -3116,7 +3233,11 @@ public final class AutoDigController {
                         coveredCount++;
                         if (y >= spot.getY()) aboveFloorCount++;
                         double eyeDist = simEye.distanceTo(Vec3.atCenterOf(pos));
-                        double blockPri = (y < spot.getY() ? 18.0 + (spot.getY() - y) * 3.0 : (b[4] - y) * 1.4) + eyeDist * 0.6;
+                        double circularPri = DigPlannerMath.computeCircularLayerScoreOffset(
+                                x, z, b[0], b[3], b[2], b[5],
+                                ringAnchorX, ringAnchorZ,
+                                activeLayerOutsideIn, quarrySpiralDir, use3x3, -1.0);
+                        double blockPri = (b[4] - y) * 14.0 + circularPri + eyeDist * 0.6;
                         if (blockPri < bestBlockPriority) {
                             bestBlockPriority = blockPri;
                             bestBlock = pos;
@@ -3129,19 +3250,21 @@ public final class AutoDigController {
             if (bestBlock != null) {
                 double walkDist = Math.sqrt(startFeet.distSqr(spot));
                 boolean belowFloorOnly = aboveFloorCount == 0;
-                double score = (b[4] - bestBlock.getY()) * 2.8
-                        + (belowFloorOnly ? 18.0 : -aboveFloorCount * 0.75)
-                        + walkDist * 1.15
-                        + Math.abs(spot.getY() - startFeet.getY()) * 1.6
-                        + Math.abs(bestBlockEyeDist - preferredDigDist) * 1.35
-                        - Math.min(8, coveredCount) * 2.15
+                double circularOffset = DigPlannerMath.computeCircularLayerScoreOffset(
+                        bestBlock.getX(), bestBlock.getZ(), b[0], b[3], b[2], b[5],
+                        ringAnchorX, ringAnchorZ,
+                        activeLayerOutsideIn, quarrySpiralDir, use3x3, -1.0);
+                double score = (b[4] - bestBlock.getY()) * 22.0
+                        + circularOffset * 1.45
+                        + (belowFloorOnly ? 3.5 : -aboveFloorCount * 0.45)
+                        + walkDist * 0.95
+                        + Math.abs(spot.getY() - startFeet.getY()) * 1.5
+                        + Math.abs(bestBlockEyeDist - preferredDigDist) * 1.2
+                        - Math.min(6, coveredCount) * 1.15
                         + QuarryPlannerMath.macroColumnAffinityOffset(
-                                bestBlock.getX(), bestBlock.getZ(), activeMacroSx, activeMacroSz) * 2.5;
+                                bestBlock.getX(), bestBlock.getZ(), activeMacroSx, activeMacroSz);
                 if (lastDugPos != null) {
-                    score += Math.sqrt(bestBlock.distSqr(lastDugPos)) * 0.45;
-                }
-                if (lastDugSectorKey != Long.MIN_VALUE && sectorKey(bestBlock) == lastDugSectorKey) {
-                    score -= 1.85;
+                    score += Math.sqrt(bestBlock.distSqr(lastDugPos)) * 0.35;
                 }
                 reachableCands.add(new StandCandidate(spot.immutable(), bestBlock.immutable(), score));
                 if (!belowFloorOnly) aboveFloorSpotsFound++;
@@ -3151,8 +3274,8 @@ public final class AutoDigController {
             }
         }
 
-        // Phase 2: SectionCache-guided macro fallback (walks toward active top-down section or uses
-        // progressive 56-block waypoints so multi-chunk quarries stay well inside HumanNavigator A* budget).
+        // Phase 2: SectionCache-guided macro fallback (walks toward active top-layer circular section
+        // via bounded 56-block waypoints so large multi-chunk quarries sweep cleanly around perimeter rings).
         List<StandCandidate> fallbackCands = new ArrayList<>();
         if (reachableCands.isEmpty() && (!floodComplete || reachable.size() >= 120)) {
             List<QuarryPlannerMath.SectionSummary> orderedSections = new ArrayList<>();
@@ -3161,7 +3284,9 @@ public final class AutoDigController {
             }
             for (QuarryPlannerMath.SectionSummary s : pendingAll) {
                 if (!s.unloaded() && s.remainingBlocks() > 0 && !s.equals(macroTarget)) {
-                    orderedSections.add(s);
+                    if (!restrictToTopLayer || s.maxRemainingY() >= targetTopY) {
+                        orderedSections.add(s);
+                    }
                 }
             }
 
@@ -3170,10 +3295,10 @@ public final class AutoDigController {
             for (int sIdx = 0; sIdx < Math.min(8, orderedSections.size()); sIdx++) {
                 if (System.nanoTime() > fallbackDeadline || fallbackCands.size() >= 24) break;
                 QuarryPlannerMath.SectionSummary sec = orderedSections.get(sIdx);
+                if (restrictToTopLayer && sec.maxRemainingY() < targetTopY) continue;
 
-                // If section center is beyond local A* horizon (>56 blocks), march smoothly via bounded waypoint
                 double secCx = Mth.clamp(sec.sx() * 16.0 + 8.0, b[0], b[3]);
-                double secCy = Mth.clamp(sec.sy() * 16.0 + 8.0, b[1], b[4]);
+                double secCy = Mth.clamp(restrictToTopLayer ? targetTopY : sec.maxRemainingY(), b[1], b[4]);
                 double secCz = Mth.clamp(sec.sz() * 16.0 + 8.0, b[2], b[5]);
                 double horizToSec = Math.hypot(secCx - startFeet.getX(), secCz - startFeet.getZ());
                 if (horizToSec > 56.0) {
@@ -3184,12 +3309,14 @@ public final class AutoDigController {
 
                 int sMinX = qb.sectionMinX(sec.sx());
                 int sMaxX = qb.sectionMaxX(sec.sx());
-                int sMinY = qb.sectionMinY(sec.sy());
+                int sMinY = restrictToTopLayer ? Math.max(qb.sectionMinY(sec.sy()), targetTopY) : qb.sectionMinY(sec.sy());
                 int sMaxY = qb.sectionMaxY(sec.sy());
                 int sMinZ = qb.sectionMinZ(sec.sz());
                 int sMaxZ = qb.sectionMaxZ(sec.sz());
+                if (sMinY > sMaxY) continue;
 
                 for (int y = sMaxY; y >= sMinY; y--) {
+                    if (restrictToTopLayer && y < targetTopY) break;
                     if (System.nanoTime() > fallbackDeadline || fallbackCands.size() >= 24) break;
                     for (int x = sMinX; x <= sMaxX; x++) {
                         if (System.nanoTime() > fallbackDeadline || fallbackCands.size() >= 24) break;
@@ -3220,7 +3347,11 @@ public final class AutoDigController {
 
                                         seenFallback.add(spot.immutable());
                                         double walkDist = Math.sqrt(startFeet.distSqr(spot));
-                                        double score = (b[4] - y) * 2.5 + walkDist * 1.35 + sIdx * 12.0;
+                                        double circularOffset = DigPlannerMath.computeCircularLayerScoreOffset(
+                                                x, z, b[0], b[3], b[2], b[5],
+                                                ringAnchorX, ringAnchorZ,
+                                                activeLayerOutsideIn, quarrySpiralDir, use3x3, -1.0);
+                                        double score = (b[4] - y) * 20.0 + circularOffset * 1.45 + walkDist * 1.10 + sIdx * 12.0;
                                         fallbackCands.add(new StandCandidate(spot.immutable(), pos.immutable(), score));
                                         if (fallbackCands.size() >= 24) break;
                                     }
@@ -3258,17 +3389,6 @@ public final class AutoDigController {
             }
             badStandUntilTick.put(cand.standSpot(), localTick + 120L);
         }
-
-        // Phase 3: High/floating remnant scaffold/pillar climb when remaining blocks sit overhead
-        if (tryPlanHighRemnantAccess(player, level, cfg, qb, reachable, floodComplete, safeStandReach, use3x3, allowSpill)) {
-            return true;
-        }
-
-        // Phase 4: Step-down terrace carving when excavation remains >3 blocks below player without stairs down
-        if (tryWalkToTerraceStepDown(player, level, cfg, qb, reachable, safeStandReach, use3x3, allowSpill)) {
-            return true;
-        }
-
         return false;
     }
 
@@ -3327,8 +3447,10 @@ public final class AutoDigController {
         if (qb == null) return false;
         BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
         List<QuarryPlannerMath.SectionSummary> pending = buildPendingSectionSummaries(level, qb);
-        QuarryPlannerMath.SectionSummary nextUnloaded = QuarryPlannerMath.selectMacroTargetSection(
-                qb, activeMacroSx, activeMacroSz, feet.getX(), feet.getY(), feet.getZ(), pending);
+        QuarryPlannerMath.SectionSummary nextUnloaded = QuarryPlannerMath.selectCircularLayerMacroSection(
+                qb, feet.getX(), feet.getY(), feet.getZ(),
+                player.getX(), player.getZ(), activeLayerOutsideIn, quarrySpiralDir,
+                SleekConfig.get().dig3x3Mode, pending);
         if (nextUnloaded == null) return false;
 
         double tx = Mth.clamp(nextUnloaded.sx() * 16.0 + 8.0, qb.minX(), qb.maxX());
@@ -3511,6 +3633,8 @@ public final class AutoDigController {
         activeMacroSx = Integer.MIN_VALUE;
         activeMacroSy = Integer.MIN_VALUE;
         activeMacroSz = Integer.MIN_VALUE;
+        activeDigLayerY = Integer.MIN_VALUE;
+        layerLockBypassUntilTick = -100L;
     }
 
     private static void ensureSectionCacheInitialized(QuarryPlannerMath.QuarryBounds qb) {
@@ -3539,7 +3663,7 @@ public final class AutoDigController {
                 for (int i = 0; i <= (maxSx - minSx); i++) {
                     int sx = rev ? (maxSx - i) : (minSx + i);
                     QuarryPlannerMath.SectionCoord sc = new QuarryPlannerMath.SectionCoord(sx, sy, sz);
-                    sectionStats.put(sc, new SectionStat(0, true));
+                    sectionStats.put(sc, new SectionStat(0, Integer.MIN_VALUE, true));
                     cachedUnloadedSectionsCount++;
                     dirtySectionsQueue.addLast(sc);
                     dirtySectionsSet.add(sc);
@@ -3582,7 +3706,7 @@ public final class AutoDigController {
     private static SectionStat scanSingleSection(ClientLevel level, QuarryPlannerMath.QuarryBounds qb,
                                                    QuarryPlannerMath.SectionCoord sc) {
         if (!isSectionLoadedForBounds(level, qb, sc)) {
-            return new SectionStat(0, true);
+            return new SectionStat(0, Integer.MIN_VALUE, true);
         }
         int x0 = qb.sectionMinX(sc.sx());
         int x1 = qb.sectionMaxX(sc.sx());
@@ -3591,20 +3715,22 @@ public final class AutoDigController {
         int z0 = qb.sectionMinZ(sc.sz());
         int z1 = qb.sectionMaxZ(sc.sz());
         int rem = 0;
-        for (int y = y0; y <= y1; y++) {
+        int maxRemY = Integer.MIN_VALUE;
+        for (int y = y1; y >= y0; y--) {
             for (int x = x0; x <= x1; x++) {
                 for (int z = z0; z <= z1; z++) {
                     BlockPos pos = new BlockPos(x, y, z);
                     if (!level.isLoaded(pos)) {
-                        return new SectionStat(rem, true);
+                        return new SectionStat(rem, maxRemY, true);
                     }
                     if (needsExcavation(level, pos, level.getBlockState(pos)) && !touchesLava(level, pos)) {
                         rem++;
+                        if (y > maxRemY) maxRemY = y;
                     }
                 }
             }
         }
-        return new SectionStat(rem, false);
+        return new SectionStat(rem, maxRemY, false);
     }
 
     private static void stepSectionStatsIfNeeded(ClientLevel level) {
@@ -3637,7 +3763,7 @@ public final class AutoDigController {
             if (sc == null) break;
             dirtySectionsSet.remove(sc);
 
-            SectionStat prev = sectionStats.getOrDefault(sc, new SectionStat(0, true));
+            SectionStat prev = sectionStats.getOrDefault(sc, new SectionStat(0, Integer.MIN_VALUE, true));
             SectionStat next = scanSingleSection(level, qb, sc);
             sectionStats.put(sc, next);
 
@@ -3664,8 +3790,9 @@ public final class AutoDigController {
             boolean dirty = dirtySectionsSet.contains(sc);
             boolean unloaded = st.unloaded() || !isSectionLoadedForBounds(level, qb, sc);
             if (unloaded || dirty || st.remainingBlocks() > 0) {
+                int estMaxY = st.maxRemainingY() != Integer.MIN_VALUE ? st.maxRemainingY() : qb.sectionMaxY(sc.sy());
                 out.add(new QuarryPlannerMath.SectionSummary(
-                        sc.sx(), sc.sy(), sc.sz(), st.remainingBlocks(), unloaded || dirty));
+                        sc.sx(), sc.sy(), sc.sz(), st.remainingBlocks(), estMaxY, unloaded || dirty));
             }
         }
         return out;
@@ -4200,7 +4327,7 @@ public final class AutoDigController {
                     QuarryPlannerMath.SectionCoord sc = dirtySectionsQueue.pollFirst();
                     if (sc == null) break;
                     dirtySectionsSet.remove(sc);
-                    SectionStat prev = sectionStats.getOrDefault(sc, new SectionStat(0, true));
+                    SectionStat prev = sectionStats.getOrDefault(sc, new SectionStat(0, Integer.MIN_VALUE, true));
                     SectionStat next = scanSingleSection(level, qb, sc);
                     sectionStats.put(sc, next);
                     cachedRemainingDigBlocks += (next.remainingBlocks() - prev.remainingBlocks());
