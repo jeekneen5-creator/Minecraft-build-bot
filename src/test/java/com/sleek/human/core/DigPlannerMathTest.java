@@ -1189,9 +1189,42 @@ class DigPlannerMathTest {
         assertTrue(seenSlots[1] && seenSlots[2] && seenSlots[3] && seenSlots[4],
                 "Bag dump threshold should span 1..4 free slots organically across bouts");
     }
+
+    @Test
+    void serverRejectBackoffEscalatesMonotonicallyAndStaysBounded() {
+        int s1Low = DigPlannerMath.computeServerRejectBackoffTicks(1, 0.0, 0.0);
+        int s1High = DigPlannerMath.computeServerRejectBackoffTicks(1, 1.0, 1.0);
+        int s2Low = DigPlannerMath.computeServerRejectBackoffTicks(2, 0.0, 0.0);
+        int s2High = DigPlannerMath.computeServerRejectBackoffTicks(2, 1.0, 1.0);
+        int s3Low = DigPlannerMath.computeServerRejectBackoffTicks(3, 0.0, 0.0);
+        int s3High = DigPlannerMath.computeServerRejectBackoffTicks(5, 1.0, 1.0);
+
+        assertTrue(s1Low >= 8 && s1High <= 16);
+        assertTrue(s2Low >= 28 && s2High <= 56);
+        assertTrue(s3Low >= 75 && s3High <= 150);
+        assertTrue(s1High < s2Low && s2High < s3Low,
+                "Backoff tiers should strictly escalate across consecutive rejections");
+    }
+
+    @Test
+    void adjacentSwapPreDelayVariesNaturallyWithSlotAndFatigue() {
+        java.util.Random rng = new java.util.Random(314L);
+        boolean[] seenNear = new boolean[3];
+        int nearFreshSum = 0;
+        int farFatiguedSum = 0;
+        for (int i = 0; i < 400; i++) {
+            double r = rng.nextDouble();
+            int nearFresh = DigPlannerMath.sampleAdjacentSwapPreDelayTicks(1, 0.0, r);
+            int farFatigued = DigPlannerMath.sampleAdjacentSwapPreDelayTicks(7, 0.85, r);
+            assertTrue(nearFresh >= 0 && nearFresh <= 2);
+            assertTrue(farFatigued >= 0 && farFatigued <= 2);
+            seenNear[nearFresh] = true;
+            nearFreshSum += nearFresh;
+            farFatiguedSum += farFatigued;
+        }
+        assertTrue(seenNear[0] && seenNear[1] && seenNear[2],
+                "Adjacent hotbar swaps should span 0..2 ticks instead of firing deterministically at 0");
+        assertTrue(farFatiguedSum > nearFreshSum,
+                "Far hotbar keys under fatigue should average longer adjacent swap pre-delays");
+    }
 }
-
-
-
-
-

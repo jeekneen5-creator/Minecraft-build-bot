@@ -388,7 +388,53 @@ class LookTrajectoryMathTest {
                 LookTrajectoryMath.projectLeadCountsWithinCap(gcd * 10.0, 0.0, 3L, 0L, gcd, cap);
         assertEquals(LookTrajectoryMath.LeadCountStep.ZERO, zeroed);
     }
+
+    @Test
+    void softCapSpeedIsSmoothMonotonicAndNeverHardClips() {
+        double knee = 18.0;
+        double cap = 26.0;
+        // Below knee is identity
+        assertEquals(0.0, LookTrajectoryMath.softCapSpeed(0.0, knee, cap), 1e-9);
+        assertEquals(12.5, LookTrajectoryMath.softCapSpeed(12.5, knee, cap), 1e-9);
+        assertEquals(knee, LookTrajectoryMath.softCapSpeed(knee, knee, cap), 1e-9);
+
+        // Above knee bends smoothly and strictly monotonically toward hard cap
+        double a = LookTrajectoryMath.softCapSpeed(22.0, knee, cap);
+        double b = LookTrajectoryMath.softCapSpeed(30.0, knee, cap);
+        double c = LookTrajectoryMath.softCapSpeed(60.0, knee, cap);
+        assertTrue(a > knee && a < b && b < c && c < cap,
+                "Expected smooth monotonic curve below cap, got a=" + a + " b=" + b + " c=" + c);
+        assertTrue(LookTrajectoryMath.softCapSpeed(26.0, knee, cap) < cap,
+                "At hardMaxDeg, tanh soft-knee must still be strictly below hard cap (no flat-top clip)");
+    }
+
+    @Test
+    void wristEllipseDriftShowsCorrelationAndTemporalPersistence() {
+        java.util.Random rng = new java.util.Random(42L);
+        double x = 0.0;
+        double y = 0.0;
+        double prevX = 0.0;
+        double sumXY = 0.0;
+        double sumXX = 0.0;
+        double sumYY = 0.0;
+        double sumLagX = 0.0;
+        double tilt = Math.PI / 4.0; // +45 deg major axis -> positive X/Y correlation
+        int n = 2000;
+        for (int i = 0; i < n; i++) {
+            LookTrajectoryMath.CorrelatedDriftStep step = LookTrajectoryMath.stepWristEllipseDrift(
+                    x, y, 0.65, tilt, 0.60, 0.15, 1.80, rng.nextGaussian(), rng.nextGaussian());
+            x = step.x();
+            y = step.y();
+            assertTrue(Math.hypot(x, y) <= 1.80 + 1e-9, "Correlated drift must stay softly bounded");
+            sumXY += x * y;
+            sumXX += x * x;
+            sumYY += y * y;
+            sumLagX += x * prevX;
+            prevX = x;
+        }
+        double corrXY = sumXY / Math.sqrt(sumXX * sumYY);
+        double autoLag1 = sumLagX / sumXX;
+        assertTrue(corrXY > 0.60, "Tilted wrist ellipse should strongly correlate X and Y, got " + corrXY);
+        assertTrue(autoLag1 > 0.45, "OU drift should remain temporally persistent across ticks, got " + autoLag1);
+    }
 }
-
-
-

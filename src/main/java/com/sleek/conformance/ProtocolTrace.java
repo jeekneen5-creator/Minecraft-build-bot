@@ -2,6 +2,7 @@ package com.sleek.conformance;
 
 import com.sleek.SleekClient;
 import com.sleek.config.SleekConfig;
+import com.sleek.human.AutoDigController;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.Connection;
 import net.minecraft.network.protocol.Packet;
@@ -127,8 +128,14 @@ public final class ProtocolTrace {
             });
         } else if (packet instanceof ClientboundBlockUpdatePacket bu) {
             UNCONFIRMED_SUPPORT_EXPIRES.remove(bu.getPos());
+            AutoDigController.notifyServerBlockUpdate(bu.getPos(), !bu.getBlockState().isAir() && !bu.getBlockState().canBeReplaced());
         } else if (packet instanceof ClientboundSectionBlocksUpdatePacket sbu) {
-            sbu.runUpdates((pos, state) -> UNCONFIRMED_SUPPORT_EXPIRES.remove(pos));
+            sbu.runUpdates((pos, state) -> {
+                UNCONFIRMED_SUPPORT_EXPIRES.remove(pos);
+                if (!state.isAir() && !state.canBeReplaced()) {
+                    AutoDigController.notifyServerBlockUpdate(pos, true);
+                }
+            });
         }
 
         if (packet instanceof ClientboundDisconnectPacket dc) {

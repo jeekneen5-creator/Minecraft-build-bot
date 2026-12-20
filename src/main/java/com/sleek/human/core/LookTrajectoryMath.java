@@ -556,6 +556,57 @@ public final class LookTrajectoryMath {
         }
         return LeadCountStep.ZERO;
     }
+
+    /**
+     * Smooth C1-continuous soft-knee speed ceiling using a hyperbolic tangent bend from {@code kneeDeg}
+     * up to {@code hardMaxDeg}, avoiding flat-top velocity clipping signatures at the cap.
+     */
+    public static double softCapSpeed(double magDeg, double kneeDeg, double hardMaxDeg) {
+        if (!Double.isFinite(magDeg) || magDeg <= 0.0) return 0.0;
+        if (!Double.isFinite(hardMaxDeg) || hardMaxDeg <= 0.0) return 0.0;
+        double knee = Double.isFinite(kneeDeg) ? Math.max(0.0, Math.min(hardMaxDeg * 0.96, kneeDeg)) : hardMaxDeg * 0.72;
+        if (magDeg <= knee) return magDeg;
+        double headroom = hardMaxDeg - knee;
+        if (headroom <= 1.0e-6) return hardMaxDeg;
+        return knee + headroom * Math.tanh((magDeg - knee) / headroom);
+    }
+
+    /**
+     * Correlated 2D wrist-ellipse Ornstein-Uhlenbeck drift sample.
+     */
+    public record CorrelatedDriftStep(double x, double y) {}
+
+    /**
+     * Advances a temporally persistent 2D Ornstein-Uhlenbeck drift along a tilted wrist-pivot ellipse
+     * (major axis oriented at {@code tiltRad}) so horizontal and vertical micro-tremors remain
+     * organically coupled and autocorrelated across ticks instead of independent white noise.
+     */
+    public static CorrelatedDriftStep stepWristEllipseDrift(double prevX, double prevY,
+                                                            double persist, double tiltRad,
+                                                            double sigmaMajor, double sigmaMinor,
+                                                            double maxRadius, double gMajor, double gMinor) {
+        double p = Double.isFinite(persist) ? Math.max(0.0, Math.min(0.95, persist)) : 0.60;
+        double px = Double.isFinite(prevX) ? prevX : 0.0;
+        double py = Double.isFinite(prevY) ? prevY : 0.0;
+        double angle = Double.isFinite(tiltRad) ? tiltRad : 0.0;
+        double sMaj = Double.isFinite(sigmaMajor) ? Math.max(0.0, sigmaMajor) : 0.0;
+        double sMin = Double.isFinite(sigmaMinor) ? Math.max(0.0, sigmaMinor) : 0.0;
+        double rMax = Double.isFinite(maxRadius) ? Math.max(0.0, maxRadius) : 1.0;
+        double nMaj = (Double.isFinite(gMajor) ? gMajor : 0.0) * sMaj;
+        double nMin = (Double.isFinite(gMinor) ? gMinor : 0.0) * sMin;
+        double cos = Math.cos(angle);
+        double sin = Math.sin(angle);
+        double dx = nMaj * cos - nMin * sin;
+        double dy = nMaj * sin + nMin * cos;
+        double nx = p * px + dx;
+        double ny = p * py + dy;
+        double mag = Math.hypot(nx, ny);
+        if (rMax > 0.0 && mag > rMax) {
+            double softMag = softCapSpeed(mag, rMax * 0.65, rMax);
+            double scale = softMag / mag;
+            nx *= scale;
+            ny *= scale;
+        }
+        return new CorrelatedDriftStep(nx, ny);
+    }
 }
-
-

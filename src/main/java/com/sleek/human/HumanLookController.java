@@ -96,6 +96,8 @@ public final class HumanLookController {
     private static final double TICK_NANOS = 50_000_000.0;
     private static long pendingCountsX = 0L;
     private static long pendingCountsY = 0L;
+    private static long appliedCountsX = 0L;
+    private static long appliedCountsY = 0L;
     private static long tickTotalCountsX = 0L;
     private static long tickTotalCountsY = 0L;
     private static double tickTraveledCountsMag = 0.0;
@@ -104,12 +106,17 @@ public final class HumanLookController {
     private static long lastFrameNanos = 0L;
     private static long tickStartNanos = 0L;
     private static double singleCountReleasePhase = 0.5;
+    private static double wristOuX = 0.0;
+    private static double wristOuY = 0.0;
+    private static double degreeOuX = 0.0;
+    private static double degreeOuY = 0.0;
     private static int idleGazeCooldown = 12;
     private static float idleYawTarget = 0f;
     private static float idlePitchTarget = 0f;
     private static boolean idleLookActive = false;
     private static int idleLookTicks = 0;
     private static boolean deferredClickRecoilPending = false;
+    private static int deferredRecoilDelayTicks = 0;
     private static boolean deferredReleaseLiftPending = false;
 
     private HumanLookController() {}
@@ -188,13 +195,16 @@ public final class HumanLookController {
         float rawDist = (float) Math.hypot(rawYawDiff, rawPitchDiff);
 
         double fovScatterMult = digSweep ? DigPlannerMath.computeOutOfFovEndpointScatterScale(rawDist) : 1.0;
-        double scatterCap = HumanRhythmEngine.softBound(angularWidthDeg * 0.044 * fovScatterMult, 0.14, 0.62);
-        double endScale = Math.tanh(rawDist / 10.0);
+        double jitterScale = 0.85 + 0.30 * SleekConfig.get().aimJitter;
+        double faceMaxSafe = Math.max(0.25, Math.min(1.65, angularWidthDeg * 0.28));
+        double scatterCap = HumanRhythmEngine.softBound(
+                angularWidthDeg * 0.13 * fovScatterMult * jitterScale, 0.25, faceMaxSafe);
+        double endScale = Math.tanh(rawDist / 9.0);
         endBiasYaw = (float) HumanRhythmEngine.softBound(
-                HumanRhythmEngine.getAimEndBiasYawDeg() + RNG.nextGaussian() * scatterCap * 0.45 * endScale,
+                HumanRhythmEngine.getAimEndBiasYawDeg() + RNG.nextGaussian() * scatterCap * 0.48 * endScale,
                 -scatterCap, scatterCap);
         endBiasPitch = (float) HumanRhythmEngine.softBound(
-                HumanRhythmEngine.getAimEndBiasPitchDeg() + RNG.nextGaussian() * scatterCap * 0.38 * endScale,
+                HumanRhythmEngine.getAimEndBiasPitchDeg() + RNG.nextGaussian() * scatterCap * 0.40 * endScale,
                 -scatterCap * 0.90, scatterCap * 0.90);
 
         targetYaw = angles[0] + endBiasYaw;
@@ -480,11 +490,22 @@ public final class HumanLookController {
         releaseInertiaVelPitch *= 0.56;
         if (pendingCountsX != 0L || pendingCountsY != 0L) return;
         double gcd = Math.max(1.0e-4, getMouseGcd());
-        long dx = Math.clamp(Math.round((releaseInertiaVelYaw + RNG.nextGaussian() * 0.04) / gcd), -2L, 2L);
-        long dy = Math.clamp(Math.round((releaseInertiaVelPitch + RNG.nextGaussian() * 0.03) / gcd), -2L, 2L);
+        LookTrajectoryMath.CorrelatedDriftStep coastDrift = stepDegreeWristDrift(0.045, 0.025);
+        long dx = Math.clamp(Math.round((releaseInertiaVelYaw + coastDrift.x()) / gcd), -2L, 2L);
+        long dy = Math.clamp(Math.round((releaseInertiaVelPitch + coastDrift.y()) / gcd), -2L, 2L);
         if (dx != 0L || dy != 0L) {
             queueExactMouseCounts(player, dx, dy);
         }
+    }
+
+    private static LookTrajectoryMath.CorrelatedDriftStep stepDegreeWristDrift(double sigmaMajorDeg, double sigmaMinorDeg) {
+        double tiltRad = Math.atan(HumanRhythmEngine.getWristBowRatio() * 2.2);
+        LookTrajectoryMath.CorrelatedDriftStep next = LookTrajectoryMath.stepWristEllipseDrift(
+                degreeOuX, degreeOuY, 0.62, tiltRad, 0.72, 0.34, 1.85,
+                RNG.nextGaussian(), RNG.nextGaussian());
+        degreeOuX = next.x();
+        degreeOuY = next.y();
+        return new LookTrajectoryMath.CorrelatedDriftStep(next.x() * sigmaMajorDeg, next.y() * sigmaMinorDeg);
     }
 
     public static double getCumulativeSameDirYawDeg() {
@@ -558,7 +579,10 @@ public final class HumanLookController {
     public static void applyClickMicroRecoil(LocalPlayer player) {
         if (player == null || isBlockedByActiveSaccade()) return;
         if (RotationFreeze.isPinned()) {
+            // Avoid a deterministic 100% T+1 twitch fingerprint after every frozen click tick
+            if (RNG.nextFloat() < 0.35f) return;
             deferredClickRecoilPending = true;
+            deferredRecoilDelayTicks = (RNG.nextDouble() < 0.34) ? 2 : 1;
             return;
         }
         if (RNG.nextFloat() >= HumanRhythmEngine.getClickRecoilProb()) return;
@@ -592,18 +616,28 @@ public final class HumanLookController {
      * Called once at the start of the next tick right after flushPendingFrameStep.
      */
     public static void applyDeferredClickRecoil(LocalPlayer player) {
-        boolean press = deferredClickRecoilPending;
-        boolean lift = deferredReleaseLiftPending;
-        deferredClickRecoilPending = false;
-        deferredReleaseLiftPending = false;
         if (player == null || RotationFreeze.isPinned()) return;
-        if (press && !isBlockedByActiveSaccade() && RNG.nextFloat() < HumanRhythmEngine.getClickRecoilProb()) {
+        boolean firePress = false;
+        if (deferredClickRecoilPending) {
+            if (deferredRecoilDelayTicks > 1) {
+                deferredRecoilDelayTicks--;
+            } else {
+                firePress = true;
+                deferredClickRecoilPending = false;
+                deferredRecoilDelayTicks = 0;
+            }
+        }
+        boolean lift = deferredReleaseLiftPending;
+        deferredReleaseLiftPending = false;
+        if (firePress && !isBlockedByActiveSaccade() && RNG.nextFloat() < HumanRhythmEngine.getClickRecoilProb()) {
             applyClickMicroRecoilNow(player);
         } else if (lift && (!active || springSettled) && RNG.nextFloat() < HumanRhythmEngine.getClickRecoilProb() * 0.62f) {
             applyReleaseMicroLiftNow(player);
         }
-        releaseInertiaVelYaw = 0.0;
-        releaseInertiaVelPitch = 0.0;
+        if (!deferredClickRecoilPending) {
+            releaseInertiaVelYaw = 0.0;
+            releaseInertiaVelPitch = 0.0;
+        }
     }
 
     private static void applyClickMicroRecoilNow(LocalPlayer player) {
@@ -733,8 +767,9 @@ public final class HumanLookController {
                 double stepDeg = baseStepDeg * Math.exp(RNG.nextGaussian() * 0.16);
                 double ux = toNextYaw / toNextMag;
                 double uy = toNextPitch / toNextMag;
-                double rawDx = (ux * stepDeg + RNG.nextGaussian() * 0.08) / gcd;
-                double rawDy = (uy * stepDeg + RNG.nextGaussian() * 0.07) / gcd;
+                LookTrajectoryMath.CorrelatedDriftStep leadDrift = stepDegreeWristDrift(0.075, 0.042);
+                double rawDx = (ux * stepDeg + leadDrift.x()) / gcd;
+                double rawDy = (uy * stepDeg + leadDrift.y()) / gcd;
                 long dx = Math.clamp(Math.round(rawDx), -5L, 5L);
                 long dy = Math.clamp(Math.round(rawDy), -5L, 5L);
                 LookTrajectoryMath.LeadCountStep proj = LookTrajectoryMath.projectLeadCountsWithinCap(
@@ -775,15 +810,22 @@ public final class HumanLookController {
         if (miningHoldStillState) return;
 
         float wave = HumanRhythmEngine.nextPosturalWave(0.18f);
+        // Temporally persistent, tilted 2D wrist-ellipse OU tremor (coupled X/Y instead of independent Gaussians)
+        double wristTiltRad = Math.atan(HumanRhythmEngine.getWristBowRatio() * 2.2);
+        LookTrajectoryMath.CorrelatedDriftStep corr = LookTrajectoryMath.stepWristEllipseDrift(
+                wristOuX, wristOuY, 0.64, wristTiltRad, 0.56, 0.30, 1.35,
+                RNG.nextGaussian(), RNG.nextGaussian());
+        wristOuX = corr.x();
+        wristOuY = corr.y();
         // Subtle restoring bias toward anchor + gentle wrist-relaxation pitch sag + rare +/-2 count recenter
         double restoreX = -curOffYaw * 0.18 / gcd;
         double restoreY = -curOffPitch * 0.18 / gcd;
         double relaxY = miningRelaxPitchAccumDeg / gcd;
-        double wantX = (wave * 0.32 + HumanRhythmEngine.getRecoilBiasCountsX() * 0.14 + restoreX * 0.35) + RNG.nextGaussian() * 0.46;
-        double wantY = (wave * 0.24 + HumanRhythmEngine.getRecoilBiasCountsY() * 0.12 + restoreY * 0.35 + relaxY * 0.45) + RNG.nextGaussian() * 0.42;
-        long maxCount = (curOffAnchorDeg > gcd * 2.2 && RNG.nextDouble() < 0.10) ? 2L : 1L;
-        long dx = HumanRhythmEngine.sampleTruncatedGaussianLong(wantX, 0.58, -maxCount, maxCount);
-        long dy = HumanRhythmEngine.sampleTruncatedGaussianLong(wantY, 0.52, -maxCount, maxCount);
+        double wantX = (wave * 0.30 + HumanRhythmEngine.getRecoilBiasCountsX() * 0.12 + restoreX * 0.34) + corr.x();
+        double wantY = (wave * 0.22 + HumanRhythmEngine.getRecoilBiasCountsY() * 0.10 + restoreY * 0.34 + relaxY * 0.44) + corr.y();
+        long maxCount = (curOffAnchorDeg > gcd * 2.2 && RNG.nextDouble() < 0.12) ? 2L : 1L;
+        long dx = Math.clamp(Math.round(wantX), -maxCount, maxCount);
+        long dy = Math.clamp(Math.round(wantY), -maxCount, maxCount);
         if (dx == 0L && dy == 0L) return;
         double candYaw = (double) player.getYRot() + dx * (double) gcd;
         double candPitch = Math.clamp((double) player.getXRot() + dy * (double) gcd, -90.0, 90.0);
@@ -807,6 +849,8 @@ public final class HumanLookController {
         clear();
         pendingCountsX = 0L;
         pendingCountsY = 0L;
+        appliedCountsX = 0L;
+        appliedCountsY = 0L;
         tickTotalCountsX = 0L;
         tickTotalCountsY = 0L;
         tickTraveledCountsMag = 0.0;
@@ -821,7 +865,12 @@ public final class HumanLookController {
         lastFrameNanos = 0L;
         tickStartNanos = 0L;
         singleCountReleasePhase = 0.5;
+        wristOuX = 0.0;
+        wristOuY = 0.0;
+        degreeOuX = 0.0;
+        degreeOuY = 0.0;
         deferredClickRecoilPending = false;
+        deferredRecoilDelayTicks = 0;
         deferredReleaseLiftPending = false;
         miningRelaxPhaseRad = RNG.nextDouble() * Math.PI * 2.0;
         cumulativeSameDirYawDeg = 0.0;
@@ -1188,28 +1237,32 @@ public final class HumanLookController {
      */
     public static boolean flushPendingFrameStep(LocalPlayer player) {
         Minecraft mc = Minecraft.getInstance();
+        double sensCube8 = getVanillaSensitivityFactor();
+        double degPerCount = sensCube8 * 0.15;
         if (RotationFreeze.isPinned()) {
             clearPendingCounts();
+            lastTickDeltaYaw = (float) (appliedCountsX * degPerCount);
+            lastTickDeltaPitch = (float) (appliedCountsY * degPerCount);
+            prevTickSpeedDeg = Math.hypot(lastTickDeltaYaw, lastTickDeltaPitch);
+            appliedCountsX = 0L;
+            appliedCountsY = 0L;
+            tickAccelSlopeNorm = 0.0;
             lastFrameNanos = System.nanoTime();
             return false;
         }
         boolean turned = false;
-        double sensCube8 = getVanillaSensitivityFactor();
-        double degPerCount = sensCube8 * 0.15;
-        lastTickDeltaYaw = (float) (tickTotalCountsX * degPerCount);
-        lastTickDeltaPitch = (float) (tickTotalCountsY * degPerCount);
-        prevTickSpeedDeg = Math.hypot(lastTickDeltaYaw, lastTickDeltaPitch);
-        tickAccelSlopeNorm = 0.0;
-        long totalPendingMag = Math.abs(pendingCountsX) + Math.abs(pendingCountsY);
-        if (player != null && (mc == null || mc.gui.screen() == null) && totalPendingMag > 0L) {
-            double maxTickDeg = Mth.lerp(SleekConfig.get().aimSmoothness, 26.0f, 15.5f);
-            long maxFlushCounts = degPerCount > 1.0e-7
-                    ? Math.max(8L, Math.round(maxTickDeg / degPerCount))
-                    : totalPendingMag;
+        double pendingL2 = Math.hypot(pendingCountsX, pendingCountsY);
+        if (player != null && (mc == null || mc.gui.screen() == null) && pendingL2 > 0.0) {
+            double rawMaxTickDeg = Mth.lerp(SleekConfig.get().aimSmoothness, 26.0f, 15.5f);
+            double pendingDeg = pendingL2 * degPerCount;
+            double maxTickDeg = LookTrajectoryMath.softCapSpeed(pendingDeg, rawMaxTickDeg * 0.72, rawMaxTickDeg);
+            double maxFlushCounts = degPerCount > 1.0e-7
+                    ? Math.max(8.0, maxTickDeg / degPerCount)
+                    : pendingL2;
             long flushedX = pendingCountsX;
             long flushedY = pendingCountsY;
-            if (totalPendingMag > maxFlushCounts) {
-                double scale = (double) maxFlushCounts / (double) totalPendingMag;
+            if (pendingL2 > maxFlushCounts) {
+                double scale = maxFlushCounts / pendingL2;
                 flushedX = Math.round(pendingCountsX * scale);
                 flushedY = Math.round(pendingCountsY * scale);
                 if (flushedX == 0L && flushedY == 0L) {
@@ -1225,6 +1278,8 @@ public final class HumanLookController {
             lastFlushedCountsMag = Math.abs(flushedX) + Math.abs(flushedY);
             player.turn(flushedX * sensCube8, flushedY * sensCube8);
             ManualInputGuard.advanceExpectedLook(player, (float) (flushedX * degPerCount), (float) (flushedY * degPerCount));
+            appliedCountsX += flushedX;
+            appliedCountsY += flushedY;
             pendingCountsX -= flushedX;
             pendingCountsY -= flushedY;
             turned = true;
@@ -1233,6 +1288,13 @@ public final class HumanLookController {
             pendingCountsX = 0L;
             pendingCountsY = 0L;
         }
+        // Record true velocity strictly from counts actually applied via player.turn() this tick
+        lastTickDeltaYaw = (float) (appliedCountsX * degPerCount);
+        lastTickDeltaPitch = (float) (appliedCountsY * degPerCount);
+        prevTickSpeedDeg = Math.hypot(lastTickDeltaYaw, lastTickDeltaPitch);
+        appliedCountsX = 0L;
+        appliedCountsY = 0L;
+        tickAccelSlopeNorm = 0.0;
         tickTotalCountsX = pendingCountsX;
         tickTotalCountsY = pendingCountsY;
         tickTraveledCountsMag = Math.hypot(pendingCountsX, pendingCountsY);
@@ -1308,6 +1370,8 @@ public final class HumanLookController {
             double degPerCount = sensCube8 * 0.15;
             mc.player.turn(stepX * sensCube8, stepY * sensCube8);
             ManualInputGuard.advanceExpectedLook(mc.player, (float) (stepX * degPerCount), (float) (stepY * degPerCount));
+            appliedCountsX += stepX;
+            appliedCountsY += stepY;
         }
     }
 
@@ -1415,16 +1479,22 @@ public final class HumanLookController {
                 // Signal-dependent motor noise coupled to aimJitter with soft terminal postural floor so landing
                 // never snaps mathematically dead-exact to (targetYaw, targetPitch) on tick ceil(dur).
                 double jitterMult = 0.65 + 0.70 * SleekConfig.get().aimJitter;
-                double tremorEnv = (plannedDistDeg > 4.0f)
-                        ? (0.08 + 0.56 * Math.sin(avgTau * Math.PI))
-                        : (0.06 * Math.sin(avgTau * Math.PI));
+                double tremorEnv = (plannedDistDeg > 1.5f)
+                        ? (0.11 + 0.56 * Math.sin(avgTau * Math.PI))
+                        : (0.07 * Math.sin(avgTau * Math.PI));
                 double velNoiseBoost = HumanRhythmEngine.softBound(0.45 + velMag * 0.055, 0.45, 1.45);
-                ouYawVel = ouYawVel * ouDecay + (float) (RNG.nextGaussian() * 0.14 * velNoiseBoost * jitterMult) - ouYaw * ouRestore;
-                ouPitchVel = ouPitchVel * ouDecay + (float) (RNG.nextGaussian() * 0.12 * velNoiseBoost * jitterMult) - ouPitch * ouRestore;
-                ouYaw = HumanRhythmEngine.softBoundFloat(ouYaw + ouYawVel, -0.65f, 0.65f);
-                ouPitch = HumanRhythmEngine.softBoundFloat(ouPitch + ouPitchVel, -0.48f, 0.48f);
+                double sweepTiltRad = Math.atan(HumanRhythmEngine.getWristBowRatio() * 2.2);
+                LookTrajectoryMath.CorrelatedDriftStep ouDrive = LookTrajectoryMath.stepWristEllipseDrift(
+                        0.0, 0.0, 0.0, sweepTiltRad,
+                        0.15 * velNoiseBoost * jitterMult,
+                        0.09 * velNoiseBoost * jitterMult,
+                        0.55, RNG.nextGaussian(), RNG.nextGaussian());
+                ouYawVel = ouYawVel * ouDecay + (float) ouDrive.x() - ouYaw * ouRestore;
+                ouPitchVel = ouPitchVel * ouDecay + (float) ouDrive.y() - ouPitch * ouRestore;
+                ouYaw = HumanRhythmEngine.softBoundFloat(ouYaw + ouYawVel, -0.68f, 0.68f);
+                ouPitch = HumanRhythmEngine.softBoundFloat(ouPitch + ouPitchVel, -0.52f, 0.52f);
 
-                float postural = HumanRhythmEngine.nextPosturalWave(0.20f) * 0.12f * (float) tremorEnv;
+                float postural = HumanRhythmEngine.nextPosturalWave(0.20f) * 0.14f * (float) tremorEnv;
                 float nextYaw = (float) (startYaw + springOffsetYaw + bowX + (ouYaw + postural) * tremorEnv);
                 float nextPitch = Mth.clamp((float) (startPitch + springOffsetPitch + bowY + (ouPitch + postural * 0.7f) * tremorEnv),
                         -90.0f, 90.0f);
@@ -1488,8 +1558,14 @@ public final class HumanLookController {
                 double tremorScale = (plannedDistDeg > 4.5f)
                         ? Math.min(1.0, (errMag + velMag * 0.35) / Math.max(2.5, plannedDistDeg * 0.40))
                         : 0.0;
-                ouYawVel = ouYawVel * ouDecay + (float) (RNG.nextGaussian() * 0.16 * velNoiseBoost) - ouYaw * ouRestore;
-                ouPitchVel = ouPitchVel * ouDecay + (float) (RNG.nextGaussian() * 0.13 * velNoiseBoost) - ouPitch * ouRestore;
+                double sweepTiltRad = Math.atan(HumanRhythmEngine.getWristBowRatio() * 2.2);
+                LookTrajectoryMath.CorrelatedDriftStep springDrive = LookTrajectoryMath.stepWristEllipseDrift(
+                        0.0, 0.0, 0.0, sweepTiltRad,
+                        0.17 * velNoiseBoost,
+                        0.10 * velNoiseBoost,
+                        0.62, RNG.nextGaussian(), RNG.nextGaussian());
+                ouYawVel = ouYawVel * ouDecay + (float) springDrive.x() - ouYaw * ouRestore;
+                ouPitchVel = ouPitchVel * ouDecay + (float) springDrive.y() - ouPitch * ouRestore;
                 ouYaw = HumanRhythmEngine.softBoundFloat(ouYaw + ouYawVel, -0.78f, 0.78f);
                 ouPitch = HumanRhythmEngine.softBoundFloat(ouPitch + ouPitchVel, -0.58f, 0.58f);
 
@@ -1541,11 +1617,10 @@ public final class HumanLookController {
                     LookTrajectoryMath.ParallaxStep pStep = LookTrajectoryMath.computeParallaxTrackingStep(
                             dy, dp, innerDeadzone, faceSpanDeg, parallaxGain, 2.8);
                     if (Math.abs(pStep.stepYawDeg()) >= gcd * 0.55 || Math.abs(pStep.stepPitchDeg()) >= gcd * 0.55) {
-                        double jitterY = RNG.nextGaussian() * 0.05;
-                        double jitterP = RNG.nextGaussian() * 0.04;
+                        LookTrajectoryMath.CorrelatedDriftStep parallaxDrift = stepDegreeWristDrift(0.055, 0.032);
                         applyQuantizedRotation(player,
-                                (float) (player.getYRot() + pStep.stepYawDeg() + jitterY),
-                                Mth.clamp((float) (player.getXRot() + pStep.stepPitchDeg() + jitterP), -90.0f, 90.0f));
+                                (float) (player.getYRot() + pStep.stepYawDeg() + parallaxDrift.x()),
+                                Mth.clamp((float) (player.getXRot() + pStep.stepPitchDeg() + parallaxDrift.y()), -90.0f, 90.0f));
                     }
                 }
             } else if (Math.abs(dy) >= gcd * 0.65f || Math.abs(dp) >= gcd * 0.65f) {
@@ -1611,15 +1686,20 @@ public final class HumanLookController {
         double clampedTargetPitch = Math.clamp((double) desiredPitch, -90.0, 90.0);
         double dPitch = clampedTargetPitch - effPitch;
 
-        // Global per-tick biomechanical speed ceiling using cumulative traveled magnitude (never cancels on sign flips)
-        double maxTickStep = urgent
+        // Global per-tick biomechanical speed ceiling with C1 tanh soft-knee (never flat-top clips)
+        // using cumulative traveled magnitude (never cancels on sign flips).
+        double hardMaxTickStep = urgent
                 ? Mth.lerp(SleekConfig.get().aimSmoothness, 28.0f, 22.0f)
                 : Mth.lerp(SleekConfig.get().aimSmoothness, 26.0f, 15.5f);
         double alreadyTraveledDeg = tickTraveledCountsMag * degPerCount;
-        double orthoNudgeBias = Math.tanh(HumanRhythmEngine.getWristBowRatio() * 3.0);
+        double desiredTotalDeg = alreadyTraveledDeg + Math.hypot(dYaw, dPitch);
+        double maxTickStep = LookTrajectoryMath.softCapSpeed(
+                desiredTotalDeg, hardMaxTickStep * 0.72, hardMaxTickStep);
+        // Disable synthetic i.i.d. ±1 cross-axis orthoNudge in live packets; natural cross-axis
+        // curvature now comes strictly from the temporally correlated 2D wrist-ellipse OU drift.
         LookTrajectoryMath.QuantizedStep step = LookTrajectoryMath.quantizeDeltaCounts(
                 dYaw, dPitch, degPerCount, maxTickStep, alreadyTraveledDeg,
-                effPitch, HumanRhythmEngine.getOrthoNudgeProb(), orthoNudgeBias, RNG);
+                effPitch, 0.0, 0.0, RNG);
         long countsX = step.countsX();
         long countsY = step.countsY();
         if (countsX == 0L && countsY == 0L) return;

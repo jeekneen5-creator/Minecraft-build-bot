@@ -1,6 +1,7 @@
 package com.sleek.human;
 
 import com.sleek.config.SleekConfig;
+import com.sleek.human.core.DigPlannerMath;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.player.Inventory;
@@ -112,8 +113,11 @@ public final class HumanHotbarController {
                 return false;
             }
 
-            // Direct hotkey switch with authentic finger-reach pre-delay for far keys (5..9)
-            int preDelay = (absDist == 1) ? 0 : HumanRhythmEngine.hotkeyReachPreDelayTicks(targetSlot, false);
+            // Direct hotkey switch with authentic finger-reach pre-delay (including organic 0-2t adjacent variance)
+            int preDelay = (absDist == 1)
+                    ? DigPlannerMath.sampleAdjacentSwapPreDelayTicks(
+                            targetSlot, HumanRhythmEngine.getFatigueLevel(), RNG.nextDouble())
+                    : HumanRhythmEngine.hotkeyReachPreDelayTicks(targetSlot, false);
             if (preDelay > 0) {
                 directHotkeyPending = true;
                 hotkeyPreDelayTicks = preDelay;

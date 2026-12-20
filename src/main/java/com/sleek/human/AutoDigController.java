@@ -60,6 +60,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Human-like schematic & large-scale quarry excavator mirroring HumanPlacer's full cognitive,
@@ -102,10 +104,18 @@ public final class AutoDigController {
 
     private record SectionStat(int remainingBlocks, int maxRemainingY, boolean unloaded) {}
 
-    private static boolean running = false;
+    private static volatile boolean running = false;
     private static boolean chainToBuild = false;
     private static boolean diggingStandaloneQuarry = false;
     private static String statusText = "IDLE";
+
+    // Server block-break rejection / rollback tracking (populated from Netty IO thread via ProtocolTrace)
+    private static final int MAX_PENDING_RESTORES = 128;
+    private static final ConcurrentLinkedQueue<BlockPos> pendingServerBlockRestores = new ConcurrentLinkedQueue<>();
+    private static final AtomicInteger pendingRestoreQueueCount = new AtomicInteger(0);
+    private static final Map<BlockPos, Long> recentlyCompletedDigs = new HashMap<>();
+    private static int serverRejectStreak = 0;
+    private static long lastServerRejectTick = -1000L;
 
     // Standalone cuboid quarry bounds (persisted per-world via SleekSessionStore)
     private static BlockPos quarryPos1 = null;
@@ -665,6 +675,11 @@ public final class AutoDigController {
         badStandUntilTick.clear();
         badLavaPlugUntilTick.clear();
         badMacroSectionUntilTick.clear();
+        pendingServerBlockRestores.clear();
+        pendingRestoreQueueCount.set(0);
+        recentlyCompletedDigs.clear();
+        serverRejectStreak = 0;
+        lastServerRejectTick = -1000L;
         clearPendingLavaPlug();
         walkingToSpot = null;
         walkingForTarget = null;
@@ -758,6 +773,11 @@ public final class AutoDigController {
         waterTreadJumpDown = false;
         waterTreadHoldTicks = 0;
         strayCrosshairReqTicks = 1;
+        pendingServerBlockRestores.clear();
+        pendingRestoreQueueCount.set(0);
+        recentlyCompletedDigs.clear();
+        serverRejectStreak = 0;
+        lastServerRejectTick = -1000L;
         clearPendingLavaPlug();
         deepAfkPauseActive = false;
         deepAfkInitialTicks = 0;
@@ -826,6 +846,11 @@ public final class AutoDigController {
         EnderPearlEscapeController.stop(mc);
         XpBottleRepairController.reset(mc);
         activeTarget = null;
+        pendingServerBlockRestores.clear();
+        pendingRestoreQueueCount.set(0);
+        recentlyCompletedDigs.clear();
+        serverRejectStreak = 0;
+        lastServerRejectTick = -1000L;
         clearPendingLavaPlug();
         thoughtPathTargets.clear();
         peekedNextTarget = null;
@@ -1225,30 +1250,26 @@ public final class AutoDigController {
             return;
         }
 
+        // Drain server-side block restores (anti-bot/protection rollbacks) and escalate backoff naturally
+        if (drainServerBlockRejections(mc, player, level)) {
+            return;
+        }
+
         // Natural post-break LMB release lag & continuous VPT sweep-carry:
-        // Keep LMB held smoothly across air or intermediate in-bounds excavatable blocks during sweeps;
-        // immediately release if live crosshair hits an entity, out-of-reach, or protected/unsafe block.
+        // Keep LMB held smoothly ONLY across open air (MISS) or the intended active/react target;
+        // immediately release if live crosshair hits an unintended block (prevents START_DESTROY -> ABORT_DESTROY spam)
+        // or an entity, out-of-reach, or protected/unsafe block.
         if (postBreakReleaseLag > 0) {
             postBreakReleaseLag--;
             boolean safeHold = (postBreakReleaseLag > 0 || sweepCarryAttack)
                     && isLiveCrosshairSafeToHoldAttack(mc, player, level, cfg, true);
-            if (!safeHold) {
+            if (!safeHold || (mc.hitResult instanceof BlockHitResult && mc.hitResult.getType() == HitResult.Type.BLOCK)) {
                 postBreakReleaseLag = 0;
                 sweepCarryAttack = false;
                 lmbHoldStartTick = -1L;
                 lmbBlocksInHold = 0;
                 HumanPlacer.releaseAttackKey(mc);
                 HumanLookController.applyReleaseMicroLift(player);
-            } else if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
-                if (!HumanPlacer.performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(),
-                        false, ClickArbiter.Source.AUTO_DIG)) {
-                    postBreakReleaseLag = 0;
-                    sweepCarryAttack = false;
-                    lmbHoldStartTick = -1L;
-                    lmbBlocksInHold = 0;
-                } else {
-                    HumanLookController.tickDigReactionCoast(player);
-                }
             } else {
                 HumanLookController.tickDigReactionCoast(player);
             }
@@ -1261,17 +1282,13 @@ public final class AutoDigController {
                 lmbBlocksInHold = 0;
             } else if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK
                     && !bhr.getBlockPos().equals(activeTarget.pos())) {
-                // Intermediate in-bounds excavatable block crossed along the sweep arc: keep LMB held cleanly
-                if (isLiveCrosshairSafeToHoldAttack(mc, player, level, cfg, false)) {
-                    HumanPlacer.performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(),
-                            false, ClickArbiter.Source.AUTO_DIG);
-                } else {
-                    HumanPlacer.releaseAttackKey(mc);
-                    sweepCarryAttack = false;
-                    isBreakingActive = false;
-                    lmbHoldStartTick = -1L;
-                    lmbBlocksInHold = 0;
-                }
+                // Crosshair crossed a different block than activeTarget: release cleanly instead of
+                // firing START_DESTROY_BLOCK -> ABORT_DESTROY_BLOCK on an unintended intermediate block.
+                HumanPlacer.releaseAttackKey(mc);
+                sweepCarryAttack = false;
+                isBreakingActive = false;
+                lmbHoldStartTick = -1L;
+                lmbBlocksInHold = 0;
             } else if (mc.hitResult == null || mc.hitResult.getType() == HitResult.Type.MISS) {
                 // Sweeping smoothly across open air between blocks: keep LMB held (zero attack packet sent in air)
                 if (mc.options != null) {
@@ -1312,11 +1329,18 @@ public final class AutoDigController {
             } else {
                 // Coast gently with damped pre-break inertia during the confirmation dwell instead of freezing at 0 deg/t
                 HumanLookController.tickDigReactionCoast(player);
-                if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
+                if (mc.hitResult instanceof BlockHitResult bhr
+                        && bhr.getType() == HitResult.Type.BLOCK
+                        && bhr.getBlockPos().equals(pendingSweepReactTarget.pos())) {
                     HumanPlacer.performLegitAttackBlock(mc, player, bhr.getBlockPos(), bhr.getDirection(),
                             false, ClickArbiter.Source.AUTO_DIG);
-                } else if (mc.options != null) {
-                    mc.options.keyAttack.setDown(true);
+                } else if (mc.hitResult == null || mc.hitResult.getType() == HitResult.Type.MISS) {
+                    if (mc.options != null) {
+                        mc.options.keyAttack.setDown(true);
+                    }
+                } else {
+                    // Crosshair rests on an unintended block: lift LMB cleanly to avoid abort spam
+                    HumanPlacer.releaseAttackKey(mc);
                 }
                 return;
             }
@@ -2237,6 +2261,7 @@ public final class AutoDigController {
         lastDugLayerY = pos.getY();
         lastDugSectorKey = sectorKey(pos);
         lastProgressTick = localTick;
+        recentlyCompletedDigs.put(pos.immutable(), localTick);
         consecutiveWalkFailures = 0;
         consecutiveNoDigWalks = 0;
         if (lmbHoldStartTick >= 0L) {
@@ -2638,15 +2663,8 @@ public final class AutoDigController {
             activeDestroyProgress = prog;
             int maxMine = prog > 0f ? Math.clamp((int) Math.ceil(2.4f / prog) + 35, 65, 900) : 160;
             if (miningTicks > maxMine) {
-                HumanPlacer.releaseAttackKey(mc);
-                HumanRhythmEngine.recordMicroError();
-                skippedUntilTick.put(pos, localTick + jitterBackoffTicks(100L));
-                activeTarget = null;
-                activeTargetRetryCount = 0;
-                isBreakingActive = false;
-                sweepCarryAttack = false;
-                lmbHoldStartTick = -1L;
-                lmbBlocksInHold = 0;
+                applyServerRejectBackoff(mc, player, level, pos);
+                return;
             }
         } else if (isBreakingActive || sweepCarryAttack) {
             if (!isLiveCrosshairSafeToHoldAttack(mc, player, level, cfg, true)) {
@@ -5976,5 +5994,74 @@ public final class AutoDigController {
             stepSectionStatsIfNeeded(level);
         }
         statsComputedAtTick = localTick;
+    }
+
+    /**
+     * Thread-safe hook invoked by ProtocolTrace on the Netty IO thread when the server sends a
+     * non-air block update packet (potential break-cancellation / anti-bot rollback).
+     */
+    public static void notifyServerBlockUpdate(BlockPos pos, boolean solidOrNonAir) {
+        if (!running || !solidOrNonAir || pos == null) return;
+        if (pendingRestoreQueueCount.get() >= MAX_PENDING_RESTORES) return;
+        pendingRestoreQueueCount.incrementAndGet();
+        pendingServerBlockRestores.offer(pos.immutable());
+    }
+
+    private static boolean drainServerBlockRejections(Minecraft mc, LocalPlayer player, ClientLevel level) {
+        if (!recentlyCompletedDigs.isEmpty() && (localTick & 7L) == 0L) {
+            recentlyCompletedDigs.entrySet().removeIf(e -> localTick - e.getValue() > 35L);
+        }
+        if (serverRejectStreak > 0 && localTick - lastServerRejectTick > 300L) {
+            serverRejectStreak = Math.max(0, serverRejectStreak - 1);
+            lastServerRejectTick = localTick;
+        }
+        BlockPos rejected = null;
+        BlockPos queued;
+        while ((queued = pendingServerBlockRestores.poll()) != null) {
+            pendingRestoreQueueCount.decrementAndGet();
+            Long completedAt = recentlyCompletedDigs.remove(queued);
+            if (completedAt != null && localTick - completedAt <= 35L) {
+                rejected = queued;
+            }
+        }
+        if (rejected != null) {
+            applyServerRejectBackoff(mc, player, level, rejected);
+            return true;
+        }
+        return false;
+    }
+
+    private static void applyServerRejectBackoff(Minecraft mc, LocalPlayer player, ClientLevel level, BlockPos rejectedPos) {
+        serverRejectStreak = Math.min(8, serverRejectStreak + 1);
+        lastServerRejectTick = localTick;
+        HumanPlacer.releaseAttackKey(mc);
+        releaseDigMovementKeys(mc);
+        HumanRhythmEngine.recordMicroError();
+        HumanLookController.clearForDigRelease();
+        HumanLookController.resetCumulativeSameDirYaw();
+        long skipBase = Math.min(600L, 160L * serverRejectStreak);
+        if (rejectedPos != null) {
+            skippedUntilTick.put(rejectedPos.immutable(), localTick + jitterBackoffTicks(skipBase));
+        }
+        activeTarget = null;
+        activeTargetRetryCount = 0;
+        isBreakingActive = false;
+        sweepCarryAttack = false;
+        postBreakReleaseLag = 0;
+        pendingSweepReactTicks = 0;
+        pendingSweepReactTarget = null;
+        lmbHoldStartTick = -1L;
+        lmbBlocksInHold = 0;
+        consecutiveBurst = 0;
+        cooldownTicks = Math.max(cooldownTicks, DigPlannerMath.computeServerRejectBackoffTicks(
+                serverRejectStreak, HumanRhythmEngine.getFatigueLevel(), RNG.nextDouble()));
+        if (serverRejectStreak >= 2 && rejectedPos != null && player != null && level != null
+                && !player.isInWater() && player.onGround()) {
+            Vec3 glancePt = pickNaturalGlancePoint(mc, player, level, rejectedPos);
+            if (glancePt != null) {
+                HumanLookController.aimAt(glancePt);
+            }
+        }
+        statusText = "BACKOFF (REJECTED)";
     }
 }

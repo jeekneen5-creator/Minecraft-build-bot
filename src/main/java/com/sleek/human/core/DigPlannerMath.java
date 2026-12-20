@@ -567,19 +567,20 @@ public final class DigPlannerMath {
                                                     boolean hadAnticipatoryLead, boolean unexpectedSoftBreak,
                                                     double fatigueLevel) {
         if (pace == BreakPace.INSTAMINE && !unexpectedSoftBreak) {
-            return (rng.nextDouble() < 0.06) ? 1 : 0;
+            double pInstLag = Math.min(0.32, 0.14 + Math.max(0.0, Math.min(1.0, fatigueLevel)) * 0.08);
+            return (rng.nextDouble() < pInstLag) ? 1 : 0;
         }
         double fatigue = Math.max(0.0, Math.min(1.0, fatigueLevel));
-        double pLag1 = hadAnticipatoryLead ? 0.14 : 0.34;
-        if (sweepAngleDeg > 28.0) pLag1 += 0.10;
-        if (unexpectedSoftBreak) pLag1 += 0.20;
-        pLag1 += fatigue * 0.12;
-        double pLag2 = (hadAnticipatoryLead ? 0.015 : 0.06)
-                + (unexpectedSoftBreak ? 0.08 : 0.0)
-                + fatigue * 0.04;
+        double pLag1 = hadAnticipatoryLead ? 0.24 : 0.44;
+        if (sweepAngleDeg > 24.0) pLag1 += 0.10;
+        if (unexpectedSoftBreak) pLag1 += 0.18;
+        pLag1 += fatigue * 0.10;
+        double pLag2 = (hadAnticipatoryLead ? 0.03 : 0.09)
+                + (unexpectedSoftBreak ? 0.11 : 0.0)
+                + fatigue * 0.05;
         double roll = rng.nextDouble();
-        if (roll < Math.min(0.22, pLag2)) return 2;
-        if (roll < Math.min(0.68, pLag2 + pLag1)) return 1;
+        if (roll < Math.min(0.28, pLag2)) return 2;
+        if (roll < Math.min(0.84, pLag2 + pLag1)) return 1;
         return 0;
     }
 
@@ -2300,6 +2301,46 @@ public final class DigPlannerMath {
         double preAim = Math.max(0.48, Math.min(0.92, 0.68 + g4 * 0.10 - fatigue * 0.05));
         return new WalkHandoffThresholds(nearGoal, enRouteMin, prepTool, preAim);
     }
+
+    /**
+     * Escalating natural pause duration (ticks) when the server cancels/restores a block the player
+     * just broke or times out an unbreakable block. Streak 1 pauses briefly (8-16t), streak 2 pauses
+     * longer (28-56t), and streak 3+ backs off substantially (75-150t) so the bot never hammers
+     * through progressive server anti-bot rejections.
+     */
+    public static int computeServerRejectBackoffTicks(int rejectStreak, double fatigueLevel, double roll) {
+        int s = Math.max(1, rejectStreak);
+        double fatigue = Double.isFinite(fatigueLevel) ? Math.max(0.0, Math.min(1.0, fatigueLevel)) : 0.0;
+        double r = Double.isFinite(roll) ? Math.max(0.0, Math.min(1.0, roll)) : 0.5;
+        int minT;
+        int maxT;
+        if (s == 1) {
+            minT = 8;
+            maxT = 16;
+        } else if (s == 2) {
+            minT = 28;
+            maxT = 56;
+        } else {
+            minT = 75;
+            maxT = 150;
+        }
+        double scaled = minT + (maxT - minT) * Math.min(1.0, r * (0.90 + 0.10 * fatigue) + fatigue * 0.10);
+        return Math.max(minT, Math.min(maxT, (int) Math.round(scaled)));
+    }
+
+    /**
+     * Samples a realistic finger-reach pre-delay (0-2 ticks) for adjacent hotbar slot swaps
+     * so absDist == 1 switches do not always fire deterministically at 0 ticks.
+     */
+    public static int sampleAdjacentSwapPreDelayTicks(int targetSlot, double fatigueLevel, double roll) {
+        int slot = Math.max(0, Math.min(8, targetSlot));
+        double fatigue = Double.isFinite(fatigueLevel) ? Math.max(0.0, Math.min(1.0, fatigueLevel)) : 0.0;
+        double r = Double.isFinite(roll) ? Math.max(0.0, Math.min(0.999999, roll)) : 0.5;
+        boolean farKey = slot >= 5;
+        double p2 = (farKey ? 0.14 : 0.05) + fatigue * 0.07;
+        double p1 = (farKey ? 0.44 : 0.34) + fatigue * 0.08;
+        if (r < Math.min(0.30, p2)) return 2;
+        if (r < Math.min(0.78, p2 + p1)) return 1;
+        return 0;
+    }
 }
-
-
