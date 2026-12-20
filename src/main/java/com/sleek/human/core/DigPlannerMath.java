@@ -297,6 +297,63 @@ public final class DigPlannerMath {
     }
 
     /**
+     * Samples the short natural pre-sweep hand-lift / reaction pause (before starting the next
+     * camera turn) when LMB releases between blocks. Because the full VPT Weibull release gap
+     * (median ~13 ticks) INCLUDES the camera sweep itself (~4-7 ticks), splitting only a brief
+     * 1-5 tick pre-sweep pause avoids the robotic "snap onto block then stare dead-still for 12 ticks"
+     * artifact while keeping total inter-block release gaps matched to VPT data.
+     */
+    public static int sampleVptPreSweepPauseTicks(Random rng, double buildSpeed, float focusPaceMult,
+                                                  boolean toolSwitched, BreakPace pace) {
+        int fullGap = sampleVptReleaseGapTicks(rng, buildSpeed, focusPaceMult, toolSwitched, pace);
+        // Subtract typical smooth sweep time (~4-6 ticks) so total LMB-off -> next-LMB-on matches Weibull
+        int sweepAllowance = (pace == BreakPace.INSTAMINE) ? 2 : 5;
+        int prePause = fullGap - sweepAllowance;
+        if (toolSwitched) {
+            return Math.max(0, Math.min(4, prePause));
+        }
+        int maxPause = (pace == BreakPace.INSTAMINE) ? 2 : 6;
+        return Math.max(1, Math.min(maxPause, prePause));
+    }
+
+    /**
+     * Deterministic per-block organic jitter in {@code [-scale, +scale]} salted per session so
+     * excavation target ordering feels varied and non-gridlike without flickering between two
+     * candidates on consecutive ticks.
+     */
+    public static double computeDeterministicBlockJitter(int x, int y, int z, long sessionSalt, double scale) {
+        long h = sessionSalt;
+        h ^= (long) x * 0x9E3779B97F4A7C15L;
+        h = Long.rotateLeft(h, 27) * 0xBF58476D1CE4E5B9L;
+        h ^= (long) y * 0x94D049BB133111EBL;
+        h = Long.rotateLeft(h, 31) * 0x9E3779B97F4A7C15L;
+        h ^= (long) z * 0xBF58476D1CE4E5B9L;
+        h ^= (h >>> 30);
+        h *= 0xBF58476D1CE4E5B9L;
+        h ^= (h >>> 27);
+        double unit = ((h >>> 11) * 0x1.0p-53) * 2.0 - 1.0; // [-1, +1]
+        return unit * Math.max(0.0, scale);
+    }
+
+    /**
+     * Computes a human Fitts' Law entry-edge contact coordinate along one tangent axis of a block face.
+     * Instead of always driving the crosshair to the exact geometric center (0.50), real players make
+     * contact across the middle ~70% of the face, shifted slightly toward the incoming sweep edge
+     * ({@code approachSign}) with stable per-block scatter ({@code unitHash} in [-1, 1]).
+     */
+    public static double computeVptFaceHitCoord(double boxMin, double boxMax,
+                                                double approachDir, double unitHash) {
+        double center = (boxMin + boxMax) * 0.5;
+        double halfSpan = Math.max(0.0, (boxMax - boxMin) * 0.5 - 0.11);
+        if (halfSpan <= 1.0e-4) return center;
+        double clampedHash = Math.max(-1.0, Math.min(1.0, unitHash));
+        double entryBias = Math.tanh(approachDir * 0.85) * (halfSpan * 0.42);
+        double scatter = clampedHash * (halfSpan * 0.52);
+        double offset = Math.max(-halfSpan * 0.86, Math.min(halfSpan * 0.86, entryBias + scatter));
+        return center + offset;
+    }
+
+    /**
      * Samples sustained WASD step hold duration during active mining from the MLE KS-best-fit
      * OpenAI VPT Log-Normal distributions:
      * <ul>
@@ -771,6 +828,44 @@ public final class DigPlannerMath {
                 backpedalThreshold,
                 false,
                 prevW, prevS, prevA, prevD);
+    }
+
+    /**
+     * Computes smooth face-forward approach keys ({@code W}/{@code A}/{@code D}) toward an upcoming
+     * nearby excavation block (typically 1.2–4.8 blocks away on flat ground) while keeping the
+     * camera facing the active mining bench — avoiding robotic A* stop-turn-walk-center-turn loops
+     * every 2-3 blocks.
+     */
+    public static MoveIntent computeBenchApproachMoveIntent(
+            double playerX, double playerZ, float playerYawDeg,
+            double goalX, double goalZ,
+            double stopDistance,
+            boolean prevW, boolean prevS, boolean prevA, boolean prevD) {
+        double dx = goalX - playerX;
+        double dz = goalZ - playerZ;
+        double dist = Math.hypot(dx, dz);
+        if (dist <= Math.max(0.65, stopDistance)) {
+            return MoveIntent.NONE;
+        }
+        double px = dx / dist;
+        double pz = dz / dist;
+        double yawRad = Math.toRadians(playerYawDeg);
+        double fwdX = -Math.sin(yawRad);
+        double fwdZ = Math.cos(yawRad);
+        double leftX = Math.cos(yawRad);
+        double leftZ = Math.sin(yawRad);
+
+        double fwdComp = px * fwdX + pz * fwdZ;
+        double leftComp = px * leftX + pz * leftZ;
+
+        boolean w = prevW ? (fwdComp > 0.20) : (fwdComp > 0.34);
+        boolean s = !w && (prevS ? (fwdComp < -0.20) : (fwdComp < -0.34));
+        boolean a = prevA ? (leftComp > 0.20) : (leftComp > 0.34);
+        boolean d = !a && (prevD ? (leftComp < -0.20) : (leftComp < -0.34));
+        if (!w && !s && !a && !d) {
+            return MoveIntent.NONE;
+        }
+        return new MoveIntent(w, s, a, d, px, pz);
     }
 
     private static MoveIntent computeMoveWhileMiningIntentInternal(

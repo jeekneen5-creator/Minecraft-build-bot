@@ -512,6 +512,73 @@ class DigPlannerMathTest {
                 false, false, false, false);
         assertTrue(noseCrammed.backward(), "Nose-crammed (<0.78b) should step back gently");
     }
+
+    @Test
+    void preSweepPauseStaysBriefSoBotNeverStaresFrozenAfterAiming() {
+        java.util.Random rng = new java.util.Random(99L);
+        double sum = 0.0;
+        int n = 400;
+        for (int i = 0; i < n; i++) {
+            int pStd = DigPlannerMath.sampleVptPreSweepPauseTicks(rng, 0.55, 1.0f, false, DigPlannerMath.BreakPace.STANDARD);
+            assertTrue(pStd >= 1 && pStd <= 6, "Standard pre-sweep pause must stay in [1,6], got " + pStd);
+            sum += pStd;
+
+            int pInsta = DigPlannerMath.sampleVptPreSweepPauseTicks(rng, 0.80, 1.0f, false, DigPlannerMath.BreakPace.INSTAMINE);
+            assertTrue(pInsta >= 1 && pInsta <= 2, "Instamine pre-sweep pause must stay in [1,2], got " + pInsta);
+
+            int pSwap = DigPlannerMath.sampleVptPreSweepPauseTicks(rng, 0.55, 1.0f, true, DigPlannerMath.BreakPace.STANDARD);
+            assertTrue(pSwap >= 0 && pSwap <= 4, "Tool-swap pre-sweep pause must stay in [0,4], got " + pSwap);
+        }
+        double mean = sum / n;
+        assertTrue(mean >= 1.5 && mean <= 4.8, "Expected brief mean pre-sweep pause ~2.5-4.0t, got " + mean);
+    }
+
+    @Test
+    void deterministicBlockJitterIsStablePerBlockAndVariedAcrossSessions() {
+        double a1 = DigPlannerMath.computeDeterministicBlockJitter(12, 64, -7, 123456789L, 0.45);
+        double a2 = DigPlannerMath.computeDeterministicBlockJitter(12, 64, -7, 123456789L, 0.45);
+        double otherBlock = DigPlannerMath.computeDeterministicBlockJitter(13, 64, -7, 123456789L, 0.45);
+        double otherSalt = DigPlannerMath.computeDeterministicBlockJitter(12, 64, -7, 987654321L, 0.45);
+
+        assertEquals(a1, a2, 1e-12, "Same block + session salt must not flicker across ticks");
+        assertTrue(Math.abs(a1) <= 0.45 + 1e-9);
+        assertNotEquals(a1, otherBlock, 1e-6);
+        assertNotEquals(a1, otherSalt, 1e-6);
+    }
+
+    @Test
+    void vptFaceHitCoordScattersNaturallyAndRespectsApproachEdge() {
+        double lowHash = DigPlannerMath.computeVptFaceHitCoord(0.0, 1.0, 0.0, -0.95);
+        double highHash = DigPlannerMath.computeVptFaceHitCoord(0.0, 1.0, 0.0, 0.95);
+        assertTrue(lowHash >= 0.14 && lowHash < 0.35, "Negative hash should scatter away from 0.50 center, got " + lowHash);
+        assertTrue(highHash > 0.65 && highHash <= 0.86, "Positive hash should scatter away from 0.50 center, got " + highHash);
+
+        double fromPos = DigPlannerMath.computeVptFaceHitCoord(0.0, 1.0, +1.0, 0.0);
+        double fromNeg = DigPlannerMath.computeVptFaceHitCoord(0.0, 1.0, -1.0, 0.0);
+        assertTrue(fromPos > 0.58 && fromPos < 0.88, "Positive approach should bias toward +entry edge, got " + fromPos);
+        assertTrue(fromNeg < 0.42 && fromNeg > 0.12, "Negative approach should bias toward -entry edge, got " + fromNeg);
+    }
+
+    @Test
+    void benchApproachMoveIntentWalksFaceForwardAndStopsAtReach() {
+        // Yaw=0 faces +Z; goal 3.8 blocks ahead -> press W
+        DigPlannerMath.MoveIntent walkFwd = DigPlannerMath.computeBenchApproachMoveIntent(
+                0.5, 0.5, 0.0f, 0.5, 4.3, 2.4, false, false, false, false);
+        assertTrue(walkFwd.forward());
+        assertFalse(walkFwd.left() || walkFwd.right() || walkFwd.backward());
+
+        // Goal 3.8 blocks to the left (+X at yaw=0) -> press A
+        DigPlannerMath.MoveIntent strafeLeft = DigPlannerMath.computeBenchApproachMoveIntent(
+                0.5, 0.5, 0.0f, 4.3, 0.5, 2.4, false, false, false, false);
+        assertTrue(strafeLeft.left());
+        assertFalse(strafeLeft.forward() || strafeLeft.right());
+
+        // Already inside stopDistance -> stop cleanly
+        DigPlannerMath.MoveIntent arrived = DigPlannerMath.computeBenchApproachMoveIntent(
+                0.5, 0.5, 0.0f, 0.5, 2.5, 2.4, true, false, false, false);
+        assertFalse(arrived.anyKey());
+    }
 }
+
 
 

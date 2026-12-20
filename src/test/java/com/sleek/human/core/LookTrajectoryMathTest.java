@@ -195,4 +195,57 @@ class LookTrajectoryMathTest {
         assertFalse(LookTrajectoryMath.isWithinAimTolerance(0.0f, 0.0f, 12.0f, 0.0f, 5.0f, 7.5f));
         assertTrue(LookTrajectoryMath.isWithinAimTolerance(0.0f, 0.0f, 3.0f, 2.0f, 5.0f, 7.5f));
     }
+
+    @Test
+    void minJerkPositionIsMonotonicFiniteTimeAndRespectsSkew() {
+        assertEquals(0.0, LookTrajectoryMath.minJerkPosition(0.0, 0.90), 1e-9);
+        assertEquals(1.0, LookTrajectoryMath.minJerkPosition(1.0, 0.90), 1e-9);
+        double prev = 0.0;
+        for (int i = 1; i <= 20; i++) {
+            double p = LookTrajectoryMath.minJerkPosition(i / 20.0, 0.88);
+            assertTrue(p >= prev, "Minimum-jerk curve must be monotonically non-decreasing");
+            prev = p;
+        }
+        // Skew < 1 shifts progress earlier so at tau=0.5 we are past 0.50
+        assertTrue(LookTrajectoryMath.minJerkPosition(0.5, 0.82) > 0.55);
+        assertEquals(0.5, LookTrajectoryMath.minJerkPosition(0.5, 1.0), 1e-9);
+    }
+
+    @Test
+    void hermiteQuinticProducesBellVelocityWithoutExponentialTail() {
+        double target = 24.0;
+        double dur = 8.0;
+        double skew = 0.88;
+        double[] deltas = new double[8];
+        double prev = 0.0;
+        int peakIdx = -1;
+        double peakDelta = -1.0;
+        for (int t = 1; t <= 8; t++) {
+            double pos = LookTrajectoryMath.hermiteQuinticPosition(t / dur, skew, 0.0, target, 0.0, dur);
+            deltas[t - 1] = pos - prev;
+            if (deltas[t - 1] > peakDelta) {
+                peakDelta = deltas[t - 1];
+                peakIdx = t;
+            }
+            prev = pos;
+        }
+        // Must land cleanly at exact target in finite time with zero terminal velocity
+        assertEquals(target, prev, 1e-9);
+        assertEquals(0.0, LookTrajectoryMath.hermiteQuinticVelocity(1.0, skew, 0.0, target, 0.0, dur), 1e-9);
+        // Bell curve: peak occurs in mid-arc (ticks 3..5), NOT on tick 1
+        assertTrue(peakIdx >= 3 && peakIdx <= 5, "Expected bell peak at tick 3..5, got tick " + peakIdx);
+        assertTrue(deltas[0] < peakDelta * 0.45, "Tick 1 must ramp gently without acceleration cliff");
+        assertTrue(deltas[7] < peakDelta * 0.35, "Final tick must decelerate cleanly to rest");
+    }
+
+    @Test
+    void hermiteQuinticCarriesLiveVelocityAndArrivesAtZeroRest() {
+        double pos1WithCarry = LookTrajectoryMath.hermiteQuinticPosition(1.0 / 6.0, 0.90, 0.0, 18.0, 2.5, 6.0);
+        double pos1FromRest = LookTrajectoryMath.hermiteQuinticPosition(1.0 / 6.0, 0.90, 0.0, 18.0, 0.0, 6.0);
+        assertTrue(pos1WithCarry > pos1FromRest + 0.5,
+                "Positive initial velocity carry should smoothly advance tick-1 progress");
+        assertEquals(18.0, LookTrajectoryMath.hermiteQuinticPosition(1.0, 0.90, 0.0, 18.0, 2.5, 6.0), 1e-9);
+        assertEquals(0.0, LookTrajectoryMath.hermiteQuinticVelocity(1.0, 0.90, 0.0, 18.0, 2.5, 6.0), 1e-9);
+    }
 }
+

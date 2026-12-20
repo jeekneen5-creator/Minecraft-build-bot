@@ -47,6 +47,12 @@ public final class HumanLookController {
     private static int maxSpringTicks = 32;
     private static boolean digPursuitMode = false;
     private static boolean digPursuitOvershoot = false;
+    private static double digPursuitDuration = 5.0;
+    private static double digPursuitSkew = 0.92;
+    private static double digPursuitInitVelYaw = 0.0;
+    private static double digPursuitInitVelPitch = 0.0;
+    private static double digPursuitOvershootFrac = 0.0;
+    private static double digPursuitPrimarySplit = 0.72;
 
     private static float ouYaw = 0f;
     private static float ouPitch = 0f;
@@ -184,13 +190,21 @@ public final class HumanLookController {
         double bowScale = 1.0;
 
         if (digSweep) {
-            // OpenAI VPT human mining pursuit dynamics: ~90% smooth monotonic glide, ~10% subtle overshoot (>8 deg)
+            // OpenAI VPT human mining pursuit dynamics: minimum-jerk Hermite quintic bell curve
+            // (~90% monotonic zero-tail glide peaking at ticks +3..+4, ~10% subtle 2-component overshoot >8 deg)
             DigPlannerMath.PursuitSweepParams pursuit = DigPlannerMath.computeVptPursuitParams(
                     angularDist, sweepCarry, digPace, buildSpeed, RNG.nextDouble(), RNG.nextGaussian());
             digPursuitMode = true;
             digPursuitOvershoot = pursuit.hasOvershoot();
             plannedTicksCont = pursuit.plannedTicks();
-            plannedTicks = (int) Math.round(plannedTicksCont);
+            plannedTicks = Math.max(2, (int) Math.round(plannedTicksCont));
+            digPursuitDuration = Math.max(sweepCarry ? 2.0 : 2.6, plannedTicksCont);
+            // Slight per-sweep asymmetry matching VPT velocity bell peaking at ~36-48% of duration
+            digPursuitSkew = HumanRhythmEngine.softBound(0.90 + RNG.nextGaussian() * 0.08, 0.76, 1.14);
+            digPursuitOvershootFrac = digPursuitOvershoot
+                    ? HumanRhythmEngine.softBound(0.045 + RNG.nextDouble() * 0.065, 0.035, 0.12)
+                    : 0.0;
+            digPursuitPrimarySplit = HumanRhythmEngine.softBound(0.68 + RNG.nextDouble() * 0.08, 0.64, 0.78);
             springZeta = pursuit.zeta();
             springOmega = HumanRhythmEngine.softBound(
                     pursuit.omega() * (0.94 + 0.12 * HumanRhythmEngine.getHeadSpringOmegaScale()), 0.24, 1.42);
@@ -255,24 +269,43 @@ public final class HumanLookController {
         springOffsetYaw = 0.0;
         springOffsetPitch = 0.0;
         if (digSweep && sweepCarry) {
-            double srcVy = Math.hypot(prevSpringVelYaw, prevSpringVelPitch) > 0.35 ? prevSpringVelYaw : lastTickDeltaYaw;
-            double srcVp = Math.hypot(prevSpringVelYaw, prevSpringVelPitch) > 0.35 ? prevSpringVelPitch : lastTickDeltaPitch;
+            double srcVy = Math.hypot(prevSpringVelYaw, prevSpringVelPitch) > 0.30 ? prevSpringVelYaw : lastTickDeltaYaw;
+            double srcVp = Math.hypot(prevSpringVelYaw, prevSpringVelPitch) > 0.30 ? prevSpringVelPitch : lastTickDeltaPitch;
             double srcMag = Math.hypot(srcVy, srcVp);
-            if (srcMag > 0.25 && angularDist > 0.5f) {
+            if (srcMag > 0.20 && angularDist > 0.5f) {
                 double alignDot = (srcVy * yawDiff + srcVp * pitchDiff) / (srcMag * angularDist);
-                double carryFactor = alignDot >= 0.0 ? (0.58 + 0.22 * alignDot) : 0.24;
+                double carryFactor = alignDot >= 0.0 ? (0.62 + 0.24 * alignDot) : 0.20;
                 springVelYaw = HumanRhythmEngine.softBound(srcVy * carryFactor, -7.2, 7.2);
                 springVelPitch = HumanRhythmEngine.softBound(srcVp * carryFactor, -5.2, 5.2);
             } else {
                 springVelYaw = 0.0;
                 springVelPitch = 0.0;
             }
+            digPursuitInitVelYaw = springVelYaw;
+            digPursuitInitVelPitch = springVelPitch;
+        } else if (digSweep) {
+            double srcMag = Math.hypot(lastTickDeltaYaw, lastTickDeltaPitch);
+            if (srcMag > 0.35 && angularDist > 1.0f) {
+                double alignDot = (lastTickDeltaYaw * yawDiff + lastTickDeltaPitch * pitchDiff) / (srcMag * angularDist);
+                double carryFactor = alignDot >= 0.0 ? (0.35 + 0.20 * alignDot) : 0.12;
+                springVelYaw = HumanRhythmEngine.softBound(lastTickDeltaYaw * carryFactor, -4.0, 4.0);
+                springVelPitch = HumanRhythmEngine.softBound(lastTickDeltaPitch * carryFactor, -2.8, 2.8);
+            } else {
+                springVelYaw = 0.0;
+                springVelPitch = 0.0;
+            }
+            digPursuitInitVelYaw = springVelYaw;
+            digPursuitInitVelPitch = springVelPitch;
         } else if (SleekConfig.get().vanillaParity.unwrapYawTurns && Math.hypot(lastTickDeltaYaw, lastTickDeltaPitch) > 0.6f) {
             springVelYaw = HumanRhythmEngine.softBound(lastTickDeltaYaw * 0.52, -4.5, 4.5);
             springVelPitch = HumanRhythmEngine.softBound(lastTickDeltaPitch * 0.46, -2.8, 2.8);
+            digPursuitInitVelYaw = 0.0;
+            digPursuitInitVelPitch = 0.0;
         } else {
             springVelYaw = 0.0;
             springVelPitch = 0.0;
+            digPursuitInitVelYaw = 0.0;
+            digPursuitInitVelPitch = 0.0;
         }
 
         springPassedTarget = false;
@@ -317,6 +350,11 @@ public final class HumanLookController {
         springVelPitch = 0.0;
         digPursuitMode = false;
         digPursuitOvershoot = false;
+        digPursuitDuration = 5.0;
+        digPursuitSkew = 0.92;
+        digPursuitInitVelYaw = 0.0;
+        digPursuitInitVelPitch = 0.0;
+        digPursuitOvershootFrac = 0.0;
     }
 
     /**
@@ -438,15 +476,17 @@ public final class HumanLookController {
             float toNextYaw = Mth.wrapDegrees(nextIdeal[0] - player.getYRot());
             float toNextPitch = nextIdeal[1] - player.getXRot();
             double toNextMag = Math.hypot(toNextYaw, toNextPitch);
-            if (toNextMag > 1.8) {
-                double maxFaceLeadDeg = Math.max(gcd * 2.4, 1.40);
-                double stepDeg = (0.28 + 0.92 * leadWeight) * Math.exp(RNG.nextGaussian() * 0.14);
+            if (toNextMag > 2.0) {
+                // Smooth pre-break drift across the current block face toward the next block (up to ~3.6 deg
+                // from face anchor, always staying safely inside the block so break progress never resets).
+                double maxFaceLeadDeg = Math.max(gcd * 3.0, 3.60);
+                double stepDeg = (0.42 + 1.35 * leadWeight) * Math.exp(RNG.nextGaussian() * 0.14);
                 double ux = toNextYaw / toNextMag;
                 double uy = toNextPitch / toNextMag;
-                double rawDx = (ux * stepDeg + RNG.nextGaussian() * 0.06) / gcd;
-                double rawDy = (uy * stepDeg + RNG.nextGaussian() * 0.05) / gcd;
-                long dx = Math.clamp(Math.round(rawDx), -3L, 3L);
-                long dy = Math.clamp(Math.round(rawDy), -3L, 3L);
+                double rawDx = (ux * stepDeg + RNG.nextGaussian() * 0.07) / gcd;
+                double rawDy = (uy * stepDeg + RNG.nextGaussian() * 0.06) / gcd;
+                long dx = Math.clamp(Math.round(rawDx), -5L, 5L);
+                long dy = Math.clamp(Math.round(rawDy), -5L, 5L);
                 if (dx != 0L || dy != 0L) {
                     double candYaw = (double) player.getYRot() + dx * (double) gcd;
                     double candPitch = Math.clamp((double) player.getXRot() + dy * (double) gcd, -90.0, 90.0);
@@ -454,30 +494,31 @@ public final class HumanLookController {
                     double offAnchorPitch = candPitch - anchorPitch;
                     if (Math.hypot(offAnchorYaw, offAnchorPitch) <= maxFaceLeadDeg) {
                         queueExactMouseCounts(player, dx, dy);
+                        springVelYaw = dx * gcd;
+                        springVelPitch = dy * gcd;
                         return;
                     }
                 }
             }
         }
 
-        // Mid-break steadiness: real VPT human miners hold completely still (<0.05 deg/tick) on 65.7% of ticks
-        double stillProb = Math.max(0.45, Math.min(0.82,
+        // Mid-break steadiness: real VPT human miners hold completely still (<0.05 deg/tick) on 65.7% of ticks.
+        // On the remaining ~34% of ticks, let physiological hand sway meander gently within a natural
+        // ~1.6 deg radius inside the face instead of ping-ponging +/-1 count back to an exact fixed pixel.
+        double stillProb = Math.max(0.50, Math.min(0.80,
                 DigPlannerMath.VPT_MID_BREAK_STILL_PROB / Math.max(0.75, HumanRhythmEngine.getJitterScale())));
         if (RNG.nextDouble() < stillProb) return;
 
-        float errYaw = Mth.wrapDegrees(anchorYaw - player.getYRot());
-        float errPitch = anchorPitch - player.getXRot();
-        float wave = HumanRhythmEngine.nextPosturalWave(0.16f);
-        double wantX = (errYaw * 0.14 + (wave * 0.26 + HumanRhythmEngine.getRecoilBiasCountsX() * 0.18) * gcd) / gcd;
-        double wantY = (errPitch * 0.14 + (wave * 0.22 + HumanRhythmEngine.getRecoilBiasCountsY() * 0.15) * gcd) / gcd;
-        long dx = HumanRhythmEngine.sampleTruncatedGaussianLong(wantX, 0.48, -1L, 1L);
-        long dy = HumanRhythmEngine.sampleTruncatedGaussianLong(wantY, 0.44, -1L, 1L);
+        float wave = HumanRhythmEngine.nextPosturalWave(0.18f);
+        double wantX = (wave * 0.32 + HumanRhythmEngine.getRecoilBiasCountsX() * 0.14) + RNG.nextGaussian() * 0.42;
+        double wantY = (wave * 0.24 + HumanRhythmEngine.getRecoilBiasCountsY() * 0.12) + RNG.nextGaussian() * 0.38;
+        long dx = HumanRhythmEngine.sampleTruncatedGaussianLong(wantX, 0.55, -1L, 1L);
+        long dy = HumanRhythmEngine.sampleTruncatedGaussianLong(wantY, 0.50, -1L, 1L);
         if (dx == 0L && dy == 0L) return;
         double candYaw = (double) player.getYRot() + dx * (double) gcd;
         double candPitch = Math.clamp((double) player.getXRot() + dy * (double) gcd, -90.0, 90.0);
-        double maxDrift = Math.max(gcd * 1.6, 0.52);
-        if (Math.abs(wrapDegreesDouble(anchorYaw - candYaw)) <= maxDrift
-                && Math.abs(anchorPitch - candPitch) <= maxDrift) {
+        double maxDrift = Math.max(gcd * 2.5, 1.55);
+        if (Math.hypot(wrapDegreesDouble(anchorYaw - candYaw), anchorPitch - candPitch) <= maxDrift) {
             queueExactMouseCounts(player, dx, dy);
         }
     }
@@ -756,15 +797,16 @@ public final class HumanLookController {
             double velMag = Math.hypot(springVelYaw, springVelPitch);
             SleekConfig cfg = SleekConfig.get();
             boolean freezeRot = cfg.vanillaParity == null || cfg.vanillaParity.freezeRotationOnClick;
-            boolean decelPhase = springCorrectivePhase || (digPursuitMode && !digPursuitOvershoot);
+            double tau = digPursuitMode ? Math.min(1.0, elapsedTicks / Math.max(1.0, digPursuitDuration)) : 0.0;
+            boolean decelPhase = springCorrectivePhase || (digPursuitMode && tau >= 0.80);
             if (freezeRot) {
-                if (!springSettled && (!decelPhase || velMag > 1.35)) {
+                if (!springSettled && (!decelPhase || velMag > 1.15)) {
                     return false;
                 }
                 if (Math.abs(pendingCountsX) + Math.abs(pendingCountsY) > 1L) {
                     return false;
                 }
-            } else if (!springSettled && velMag > 2.4 && !decelPhase) {
+            } else if (!springSettled && velMag > 2.2 && !decelPhase) {
                 return false;
             }
         }
@@ -1005,81 +1047,150 @@ public final class HumanLookController {
             double goalRelYaw = plannedDeltaYaw + HumanRhythmEngine.softBound(liveDrift, -35.0, 35.0);
             double goalRelPitch = targetPitch - startPitch;
 
-            if (springCorrectDwellTicks > 0) {
-                // Brief visual-feedback dwell at peak 1-2 deg overshoot before corrective pullback
-                springCorrectDwellTicks--;
-                springVelYaw *= 0.35;
-                springVelPitch *= 0.35;
-            } else {
-                double activeZeta = springCorrectivePhase ? springCorrectZeta : springZeta;
-                double activeOmega = springCorrectivePhase ? springCorrectOmega : springOmega;
-                stepUnderdampedSpring(goalRelYaw, goalRelPitch, activeZeta, activeOmega);
-
-                // Detect crossing target along primary saccade axis -> transition at peak overshoot to corrective phase
-                if (!springCorrectivePhase && plannedDistDeg >= 6.0f) {
-                    double ux = plannedDeltaYaw / Math.max(1.0e-4, plannedDistDeg);
-                    double uz = plannedDeltaPitch / Math.max(1.0e-4, plannedDistDeg);
-                    double alongErr = (springOffsetYaw - goalRelYaw) * ux + (springOffsetPitch - goalRelPitch) * uz;
-                    double alongVel = springVelYaw * ux + springVelPitch * uz;
-                    if (alongErr > 0.25) {
-                        springPassedTarget = true;
-                    }
-                    if (springPassedTarget && alongVel <= 0.0) {
+            if (digPursuitMode) {
+                // True Flash & Hogan minimum-jerk Hermite quintic bell curve for mining sweeps:
+                // zero Tick-1 acceleration cliff, natural bell peak around ticks +3..+4, finite-time
+                // zero-velocity arrival with ZERO exponential decay tail.
+                double dur = Math.max(1.5, digPursuitDuration);
+                double tau = Math.min(1.0, elapsedTicks / dur);
+                double bowEnv;
+                if (digPursuitOvershoot && digPursuitOvershootFrac > 1.0e-3) {
+                    double split = digPursuitPrimarySplit;
+                    double peakYaw = goalRelYaw * (1.0 + digPursuitOvershootFrac);
+                    double peakPitch = goalRelPitch * (1.0 + digPursuitOvershootFrac);
+                    if (tau <= split) {
+                        double t1 = tau / split;
+                        double d1 = dur * split;
+                        springOffsetYaw = LookTrajectoryMath.hermiteQuinticPosition(
+                                t1, digPursuitSkew, 0.0, peakYaw, digPursuitInitVelYaw, d1);
+                        springOffsetPitch = LookTrajectoryMath.hermiteQuinticPosition(
+                                t1, digPursuitSkew, 0.0, peakPitch, digPursuitInitVelPitch, d1);
+                        springVelYaw = LookTrajectoryMath.hermiteQuinticVelocity(
+                                t1, digPursuitSkew, 0.0, peakYaw, digPursuitInitVelYaw, d1);
+                        springVelPitch = LookTrajectoryMath.hermiteQuinticVelocity(
+                                t1, digPursuitSkew, 0.0, peakPitch, digPursuitInitVelPitch, d1);
+                        bowEnv = Math.sin(t1 * Math.PI);
+                        lastPrimaryBowEnv = bowEnv;
+                    } else {
                         springCorrectivePhase = true;
-                        bowEnvAtCorrectiveStart = lastPrimaryBowEnv;
-                        errMagAtCorrectiveStart = Math.max(0.5, Math.hypot(goalRelYaw - springOffsetYaw, goalRelPitch - springOffsetPitch));
-                        springCorrectDwellTicks = (!digPursuitMode && plannedDistDeg >= 16.0f && RNG.nextFloat() < 0.55f)
-                                ? HumanRhythmEngine.pinkLogNormalTicks(0.75, 0.45, 0, 2)
-                                : 0;
+                        double t2 = (tau - split) / Math.max(0.08, 1.0 - split);
+                        double d2 = dur * Math.max(0.08, 1.0 - split);
+                        springOffsetYaw = LookTrajectoryMath.hermiteQuinticPosition(
+                                t2, 1.0, peakYaw, goalRelYaw, 0.0, d2);
+                        springOffsetPitch = LookTrajectoryMath.hermiteQuinticPosition(
+                                t2, 1.0, peakPitch, goalRelPitch, 0.0, d2);
+                        springVelYaw = LookTrajectoryMath.hermiteQuinticVelocity(
+                                t2, 1.0, peakYaw, goalRelYaw, 0.0, d2);
+                        springVelPitch = LookTrajectoryMath.hermiteQuinticVelocity(
+                                t2, 1.0, peakPitch, goalRelPitch, 0.0, d2);
+                        bowEnv = lastPrimaryBowEnv * (1.0 - LookTrajectoryMath.minJerkPosition(t2, 1.0));
+                    }
+                } else {
+                    springOffsetYaw = LookTrajectoryMath.hermiteQuinticPosition(
+                            tau, digPursuitSkew, 0.0, goalRelYaw, digPursuitInitVelYaw, dur);
+                    springOffsetPitch = LookTrajectoryMath.hermiteQuinticPosition(
+                            tau, digPursuitSkew, 0.0, goalRelPitch, digPursuitInitVelPitch, dur);
+                    springVelYaw = LookTrajectoryMath.hermiteQuinticVelocity(
+                            tau, digPursuitSkew, 0.0, goalRelYaw, digPursuitInitVelYaw, dur);
+                    springVelPitch = LookTrajectoryMath.hermiteQuinticVelocity(
+                            tau, digPursuitSkew, 0.0, goalRelPitch, digPursuitInitVelPitch, dur);
+                    bowEnv = Math.sin(tau * Math.PI);
+                }
+
+                double velMag = Math.hypot(springVelYaw, springVelPitch);
+                double bowX = arcYawBow * bowEnv;
+                double bowY = arcPitchBow * bowEnv;
+
+                // Signal-dependent motor noise scaled strictly by bell progress & velocity (fades cleanly to 0 at tau=1)
+                double tremorEnv = Math.sin(tau * Math.PI) * (plannedDistDeg > 4.0f ? 0.62 : 0.0);
+                double velNoiseBoost = HumanRhythmEngine.softBound(0.45 + velMag * 0.055, 0.45, 1.45);
+                ouYawVel = ouYawVel * ouDecay + (float) (RNG.nextGaussian() * 0.14 * velNoiseBoost) - ouYaw * ouRestore;
+                ouPitchVel = ouPitchVel * ouDecay + (float) (RNG.nextGaussian() * 0.12 * velNoiseBoost) - ouPitch * ouRestore;
+                ouYaw = HumanRhythmEngine.softBoundFloat(ouYaw + ouYawVel, -0.65f, 0.65f);
+                ouPitch = HumanRhythmEngine.softBoundFloat(ouPitch + ouPitchVel, -0.48f, 0.48f);
+
+                float postural = HumanRhythmEngine.nextPosturalWave(0.20f) * 0.12f * (float) tremorEnv;
+                float nextYaw = (float) (startYaw + springOffsetYaw + bowX + (ouYaw + postural) * tremorEnv);
+                float nextPitch = Mth.clamp((float) (startPitch + springOffsetPitch + bowY + (ouPitch + postural * 0.7f) * tremorEnv),
+                        -90.0f, 90.0f);
+
+                applyQuantizedRotation(player, nextYaw, nextPitch);
+
+                if (tau >= 1.0 || elapsedTicks >= maxSpringTicks) {
+                    springSettled = true;
+                    springVelYaw = 0.0;
+                    springVelPitch = 0.0;
+                }
+            } else {
+                if (springCorrectDwellTicks > 0) {
+                    // Brief visual-feedback dwell at peak 1-2 deg overshoot before corrective pullback
+                    springCorrectDwellTicks--;
+                    springVelYaw *= 0.35;
+                    springVelPitch *= 0.35;
+                } else {
+                    double activeZeta = springCorrectivePhase ? springCorrectZeta : springZeta;
+                    double activeOmega = springCorrectivePhase ? springCorrectOmega : springOmega;
+                    stepUnderdampedSpring(goalRelYaw, goalRelPitch, activeZeta, activeOmega);
+
+                    // Detect crossing target along primary saccade axis -> transition at peak overshoot to corrective phase
+                    if (!springCorrectivePhase && plannedDistDeg >= 6.0f) {
+                        double ux = plannedDeltaYaw / Math.max(1.0e-4, plannedDistDeg);
+                        double uz = plannedDeltaPitch / Math.max(1.0e-4, plannedDistDeg);
+                        double alongErr = (springOffsetYaw - goalRelYaw) * ux + (springOffsetPitch - goalRelPitch) * uz;
+                        double alongVel = springVelYaw * ux + springVelPitch * uz;
+                        if (alongErr > 0.25) {
+                            springPassedTarget = true;
+                        }
+                        if (springPassedTarget && alongVel <= 0.0) {
+                            springCorrectivePhase = true;
+                            bowEnvAtCorrectiveStart = lastPrimaryBowEnv;
+                            errMagAtCorrectiveStart = Math.max(0.5, Math.hypot(goalRelYaw - springOffsetYaw, goalRelPitch - springOffsetPitch));
+                            springCorrectDwellTicks = (plannedDistDeg >= 16.0f && RNG.nextFloat() < 0.55f)
+                                    ? HumanRhythmEngine.pinkLogNormalTicks(0.75, 0.45, 0, 2)
+                                    : 0;
+                        }
                     }
                 }
-            }
 
-            double errYaw = goalRelYaw - springOffsetYaw;
-            double errPitch = goalRelPitch - springOffsetPitch;
-            double errMag = Math.hypot(errYaw, errPitch);
-            double velMag = Math.hypot(springVelYaw, springVelPitch);
+                double errYaw = goalRelYaw - springOffsetYaw;
+                double errPitch = goalRelPitch - springOffsetPitch;
+                double errMag = Math.hypot(errYaw, errPitch);
+                double velMag = Math.hypot(springVelYaw, springVelPitch);
 
-            // C0-continuous bell-shaped wrist bow that starts at zero and transitions smoothly across peak overshoot
-            double progress = LookTrajectoryMath.computeBowProgress(errMag, plannedDistDeg);
-            double bowEnv = LookTrajectoryMath.computeBowEnvelope(
-                    springCorrectivePhase, progress, errMag, bowEnvAtCorrectiveStart, errMagAtCorrectiveStart);
-            if (!springCorrectivePhase) {
-                lastPrimaryBowEnv = bowEnv;
-            }
-            double bowX = arcYawBow * bowEnv;
-            double bowY = arcPitchBow * bowEnv;
+                // C0-continuous bell-shaped wrist bow that starts at zero and transitions smoothly across peak overshoot
+                double progress = LookTrajectoryMath.computeBowProgress(errMag, plannedDistDeg);
+                double bowEnv = LookTrajectoryMath.computeBowEnvelope(
+                        springCorrectivePhase, progress, errMag, bowEnvAtCorrectiveStart, errMagAtCorrectiveStart);
+                if (!springCorrectivePhase) {
+                    lastPrimaryBowEnv = bowEnv;
+                }
+                double bowX = arcYawBow * bowEnv;
+                double bowY = arcPitchBow * bowEnv;
 
-            // Signal-dependent motor noise (Harris & Wolpert) + non-absorbing soft-bounded OU tremor
-            double velNoiseBoost = HumanRhythmEngine.softBound(0.55 + velMag * 0.065, 0.52, 1.72);
-            double tremorScale = (plannedDistDeg > 4.5f)
-                    ? Math.min(1.0, (errMag + velMag * 0.35) / Math.max(2.5, plannedDistDeg * 0.40))
-                    : 0.0;
-            if (digPursuitMode) {
-                tremorScale *= 0.65;
-            }
-            ouYawVel = ouYawVel * ouDecay + (float) (RNG.nextGaussian() * 0.16 * velNoiseBoost) - ouYaw * ouRestore;
-            ouPitchVel = ouPitchVel * ouDecay + (float) (RNG.nextGaussian() * 0.13 * velNoiseBoost) - ouPitch * ouRestore;
-            ouYaw = HumanRhythmEngine.softBoundFloat(ouYaw + ouYawVel, -0.78f, 0.78f);
-            ouPitch = HumanRhythmEngine.softBoundFloat(ouPitch + ouPitchVel, -0.58f, 0.58f);
+                // Signal-dependent motor noise (Harris & Wolpert) + non-absorbing soft-bounded OU tremor
+                double velNoiseBoost = HumanRhythmEngine.softBound(0.55 + velMag * 0.065, 0.52, 1.72);
+                double tremorScale = (plannedDistDeg > 4.5f)
+                        ? Math.min(1.0, (errMag + velMag * 0.35) / Math.max(2.5, plannedDistDeg * 0.40))
+                        : 0.0;
+                ouYawVel = ouYawVel * ouDecay + (float) (RNG.nextGaussian() * 0.16 * velNoiseBoost) - ouYaw * ouRestore;
+                ouPitchVel = ouPitchVel * ouDecay + (float) (RNG.nextGaussian() * 0.13 * velNoiseBoost) - ouPitch * ouRestore;
+                ouYaw = HumanRhythmEngine.softBoundFloat(ouYaw + ouYawVel, -0.78f, 0.78f);
+                ouPitch = HumanRhythmEngine.softBoundFloat(ouPitch + ouPitchVel, -0.58f, 0.58f);
 
-            float postural = HumanRhythmEngine.nextPosturalWave(0.24f) * 0.14f * (float) tremorScale;
-            float nextYaw = (float) (startYaw + springOffsetYaw + bowX + (ouYaw + postural) * tremorScale);
-            float nextPitch = Mth.clamp((float) (startPitch + springOffsetPitch + bowY + (ouPitch + postural * 0.7f) * tremorScale),
-                    -90.0f, 90.0f);
+                float postural = HumanRhythmEngine.nextPosturalWave(0.24f) * 0.14f * (float) tremorScale;
+                float nextYaw = (float) (startYaw + springOffsetYaw + bowX + (ouYaw + postural) * tremorScale);
+                float nextPitch = Mth.clamp((float) (startPitch + springOffsetPitch + bowY + (ouPitch + postural * 0.7f) * tremorScale),
+                        -90.0f, 90.0f);
 
-            applyQuantizedRotation(player, nextYaw, nextPitch);
+                applyQuantizedRotation(player, nextYaw, nextPitch);
 
-            double gcd = getMouseGcd();
-            double settleTol = Math.max(0.32, gcd * 1.45);
-            boolean reachedGoal = digPursuitMode
-                    ? (errMag < Math.max(settleTol, 0.48)
-                            && velMag < (digPursuitOvershoot ? 0.55 : 0.72)
-                            && (springCorrectivePhase || !digPursuitOvershoot || plannedDistDeg < 10.0f || elapsedTicks >= totalTicks))
-                    : (errMag < settleTol && velMag < 0.38
-                            && (springCorrectivePhase || plannedDistDeg < 10.0f || elapsedTicks >= totalTicks));
-            if ((elapsedTicks >= minSpringTicks && reachedGoal) || elapsedTicks >= maxSpringTicks) {
-                springSettled = true;
+                double gcd = getMouseGcd();
+                double settleTol = Math.max(0.32, gcd * 1.45);
+                boolean reachedGoal = errMag < settleTol && velMag < 0.38
+                        && (springCorrectivePhase || plannedDistDeg < 10.0f || elapsedTicks >= totalTicks);
+                if ((elapsedTicks >= minSpringTicks && reachedGoal) || elapsedTicks >= maxSpringTicks) {
+                    springSettled = true;
+                }
             }
         } else {
             // Soft S-curve micro-tracking + session-biased physiological hold drift
@@ -1088,12 +1199,15 @@ public final class HumanLookController {
             float gcd = getMouseGcd();
             boolean movingHoriz = Math.hypot(player.getDeltaMovement().x, player.getDeltaMovement().z) > 0.065;
             if (digPursuitMode) {
-                // During active mining hold, respect VPT 65.7% zero-motion steadiness & anticipatory pre-break lead:
-                // only re-track when player footing shifts or error drifts past the face deadband (~1.55 deg).
+                // During active mining hold, NEVER pixel-lock a moving 3D point every tick while stepping:
+                // allow natural face-width crosshair drift (~3.6° planted / ~5.2° moving) so VPT 65.7%
+                // zero-motion steadiness and anticipatory pre-break lead operate cleanly without fighting.
                 double errMag = Math.hypot(dy, dp);
-                double trackThresh = (movingHoriz || !player.onGround()) ? Math.max(0.45, gcd * 1.15) : 1.55;
+                double trackThresh = (!player.onGround() || player.isInWater())
+                        ? 2.2
+                        : (movingHoriz ? 5.2 : 3.6);
                 if (errMag >= trackThresh) {
-                    float maxStep = (!player.onGround() || player.isInWater()) ? 9.5f : (movingHoriz ? 7.8f : 3.6f);
+                    float maxStep = (!player.onGround() || player.isInWater()) ? 7.5f : (movingHoriz ? 4.4f : 2.8f);
                     steerSmoothInternal(player, targetYaw, targetPitch, maxStep, maxStep * 0.85f);
                 }
             } else if (Math.abs(dy) >= gcd * 0.65f || Math.abs(dp) >= gcd * 0.65f) {

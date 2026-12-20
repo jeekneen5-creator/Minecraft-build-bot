@@ -104,6 +104,84 @@ public final class LookTrajectoryMath {
     }
 
     /**
+     * Evaluates a skewed Flash &amp; Hogan minimum-jerk S-curve position in [0, 1] for normalized
+     * progress {@code tau} in [0, 1]. Unlike a critically-damped 2nd-order spring, minimum-jerk
+     * starts at zero acceleration/velocity, peaks smoothly in mid-arc (shifted by {@code skew}),
+     * and reaches exact 1.0 with zero velocity in finite time — eliminating aimbot-like
+     * exponential decay tails.
+     *
+     * @param tau  normalized time in [0, 1]
+     * @param skew time-warp exponent in [0.72, 1.28] (&lt; 1 peaks slightly earlier ~38–44%, &gt; 1 later)
+     */
+    public static double minJerkPosition(double tau, double skew) {
+        if (tau <= 0.0) return 0.0;
+        if (tau >= 1.0) return 1.0;
+        double gamma = Math.max(0.72, Math.min(1.28, skew));
+        double u = Math.pow(tau, gamma);
+        double u2 = u * u;
+        double u3 = u2 * u;
+        return u3 * (10.0 + u * (-15.0 + 6.0 * u));
+    }
+
+    /**
+     * Evaluates a 1D quintic Hermite minimum-jerk curve with live initial velocity carry
+     * ({@code startPos -> endPos} over {@code durationTicks}, starting with {@code startVel}
+     * deg/tick and ending smoothly at zero velocity and zero acceleration at {@code tau = 1}).
+     * Produces C2-continuous bell-shaped human sweeps with zero Tick-1 acceleration cliff and
+     * zero asymptotic exponential tail.
+     */
+    public static double hermiteQuinticPosition(double tau, double skew,
+                                                double startPos, double endPos,
+                                                double startVelPerTick, double durationTicks) {
+        if (tau <= 0.0) return startPos;
+        if (tau >= 1.0) return endPos;
+        double gamma = Math.max(0.72, Math.min(1.28, skew));
+        double u = Math.pow(tau, gamma);
+        double d = endPos - startPos;
+        double dur = Math.max(1.0, durationTicks);
+        // Scale carried velocity safely so extreme opposing/aligned carry never whips past the arc
+        double rawV0 = startVelPerTick * dur / gamma;
+        double maxCarry = Math.max(1.5, Math.abs(d) * 1.45);
+        double v0 = Math.max(-maxCarry, Math.min(maxCarry, rawV0));
+
+        // Quintic polynomial p(u) satisfying p(0)=0, p'(0)=v0, p''(0)=0, p(1)=d, p'(1)=0, p''(1)=0
+        double c1 = v0;
+        double c3 = 10.0 * d - 6.0 * v0;
+        double c4 = -15.0 * d + 8.0 * v0;
+        double c5 = 6.0 * d - 3.0 * v0;
+        double u2 = u * u;
+        double u3 = u2 * u;
+        return startPos + c1 * u + c3 * u3 + c4 * u3 * u + c5 * u3 * u2;
+    }
+
+    /**
+     * Evaluates the instantaneous velocity (deg/tick) of {@link #hermiteQuinticPosition} at
+     * normalized time {@code tau} in [0, 1].
+     */
+    public static double hermiteQuinticVelocity(double tau, double skew,
+                                                double startPos, double endPos,
+                                                double startVelPerTick, double durationTicks) {
+        if (tau <= 0.0) return startVelPerTick;
+        if (tau >= 1.0) return 0.0;
+        double gamma = Math.max(0.72, Math.min(1.28, skew));
+        double u = Math.pow(tau, gamma);
+        double d = endPos - startPos;
+        double dur = Math.max(1.0, durationTicks);
+        double rawV0 = startVelPerTick * dur / gamma;
+        double maxCarry = Math.max(1.5, Math.abs(d) * 1.45);
+        double v0 = Math.max(-maxCarry, Math.min(maxCarry, rawV0));
+
+        double c1 = v0;
+        double c3 = 10.0 * d - 6.0 * v0;
+        double c4 = -15.0 * d + 8.0 * v0;
+        double c5 = 6.0 * d - 3.0 * v0;
+        double u2 = u * u;
+        double dpDu = c1 + 3.0 * c3 * u2 + 4.0 * c4 * u2 * u + 5.0 * c5 * u2 * u2;
+        double duDt = (gamma * Math.pow(Math.max(1.0e-4, tau), gamma - 1.0)) / dur;
+        return dpDu * duDt;
+    }
+
+    /**
      * Accumulates total traveled mouse-count magnitude within a tick so opposing sign flips
      * inside the same tick never cancel out and bypass per-tick biomechanical speed ceilings.
      */
