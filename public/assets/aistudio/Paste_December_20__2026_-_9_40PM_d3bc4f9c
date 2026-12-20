@@ -1,0 +1,697 @@
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.792 t=6907] OUT ServerboundPongPacket
+[21:39:20] [Render thread/INFO]: [ClickArbiter t=6908] GRANTED AUTO_DIG (p=6) (attack:33212, -12, 171706)
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.817 t=6908] OUT ServerboundPlayerActionPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.817 t=6908] OUT ServerboundPunchPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.817 t=6908] OUT ServerboundPunchPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.817 t=6908] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[430.670,27.827],ground=true)
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.817 t=6908] OUT ServerboundClientTickEndPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.866 t=6909] OUT ServerboundPunchPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.866 t=6909] OUT ServerboundClientTickEndPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.891 t=6909] IN  ClientboundPingPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.891 t=6909] IN  ClientboundSectionBlocksUpdatePacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.891 t=6909] IN  ClientboundLevelEventPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.891 t=6909] IN  ClientboundBlockChangedAckPacket(seq=367)
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.891 t=6909] IN  ClientboundTakeItemEntityPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.891 t=6909] IN  ClientboundContainerSetSlotPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.891 t=6909] IN  ClientboundRemoveEntitiesPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.891 t=6909] IN  ClientboundPingPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.892 t=6909] OUT ServerboundPongPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.900 t=6909] OUT ServerboundPongPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.917 t=6910] OUT ServerboundPunchPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.917 t=6910] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[430.791,27.220],ground=true)
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.918 t=6910] OUT ServerboundClientTickEndPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.941 t=6910] IN  ClientboundPingPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.942 t=6910] IN  ClientboundLevelEventPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.950 t=6910] OUT ServerboundPongPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.967 t=6911] OUT ServerboundPunchPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.967 t=6911] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[430.872,26.612],ground=true)
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.967 t=6911] OUT ServerboundClientTickEndPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.990 t=6911] IN  ClientboundPingPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.990 t=6911] IN  ClientboundLevelEventPacket
+[21:39:20] [Netty NIO IO #8/INFO]: [Trace 21:39:20.992 t=6911] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.017 t=6912] OUT ServerboundPunchPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.017 t=6912] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[431.034,25.843],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.017 t=6912] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.033 t=6912] IN  ClientboundTabListPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.040 t=6912] IN  ClientboundLevelEventPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.040 t=6912] IN  ClientboundKeepAlivePacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.040 t=6912] OUT ServerboundKeepAlivePacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.067 t=6913] OUT ServerboundPunchPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.067 t=6913] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[431.196,25.074],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.068 t=6913] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.068 t=6913] IN  ClientboundPingPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.068 t=6913] IN  ClientboundSetPlayerTeamPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.075 t=6913] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.092 t=6913] IN  ClientboundLevelEventPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.118 t=6914] OUT ServerboundPlayerActionPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.118 t=6914] OUT ServerboundPunchPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.118 t=6914] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[431.399,24.345],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.118 t=6914] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.145 t=6914] IN  ClientboundLevelEventPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.145 t=6914] IN  ClientboundBundlePacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.151 t=6914] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.168 t=6915] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[431.520,24.062],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.168 t=6915] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.194 t=6915] IN  ClientboundSectionBlocksUpdatePacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.194 t=6915] IN  ClientboundBlockUpdatePacket(pos=33212, -13, 171706,state=Block{minecraft:deepslate_lapis_ore})
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.194 t=6915] IN  ClientboundEntityPositionSyncPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.194 t=6915] IN  ClientboundBlockChangedAckPacket(seq=368)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.218 t=6916] OUT ServerboundPunchPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.218 t=6916] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.240 t=6916] IN  ClientboundPingPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.243 t=6916] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.268 t=6917] OUT ServerboundPunchPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.268 t=6917] OUT PosRot(hasPos=true,hasRot=true,pos=[33213.3874,-12.0000,171706.1633],rot=[431.723,25.114],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.268 t=6917] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.297 t=6917] IN  ClientboundPingPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.301 t=6917] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.319 t=6918] OUT ServerboundPunchPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.319 t=6918] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[433.869,29.042],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.319 t=6918] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.369 t=6919] OUT ServerboundPunchPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.369 t=6919] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[437.634,34.225],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.369 t=6919] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.391 t=6919] IN  ClientboundPingPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.394 t=6919] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.418 t=6920] OUT ServerboundPunchPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.419 t=6920] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[441.035,38.152],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.419 t=6920] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.468 t=6921] OUT ServerboundPlayerActionPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.468 t=6921] OUT ServerboundPunchPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.470 t=6921] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[442.574,39.569],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.470 t=6921] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.489 t=6921] IN  ClientboundPingPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.493 t=6921] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.518 t=6922] OUT ServerboundPunchPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.519 t=6922] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[442.614,39.610],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.519 t=6922] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.541 t=6922] IN  ClientboundTabListPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.541 t=6922] IN  ClientboundSectionBlocksUpdatePacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.541 t=6922] IN  ClientboundLevelEventPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.541 t=6922] IN  ClientboundBlockChangedAckPacket(seq=369)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.569 t=6923] IN  ClientboundPingPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.569 t=6923] IN  ClientboundPingPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.569 t=6923] IN  ClientboundSetPlayerTeamPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.569 t=6923] OUT ServerboundPunchPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.569 t=6923] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[443.303,39.569],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.569 t=6923] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.577 t=6923] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.578 t=6923] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.591 t=6923] IN  ClientboundSetTimePacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.591 t=6923] IN  ClientboundLevelEventPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.591 t=6923] IN  ClientboundPingPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.595 t=6923] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.620 t=6924] OUT ServerboundPlayerActionPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.620 t=6924] OUT ServerboundPunchPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.620 t=6924] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[443.910,39.569],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.620 t=6924] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.642 t=6924] IN  ClientboundLevelEventPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.642 t=6924] IN  ClientboundTakeItemEntityPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.642 t=6924] IN  ClientboundContainerSetSlotPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.642 t=6924] IN  ClientboundRemoveEntitiesPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.645 t=6924] IN  ClientboundPingPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.646 t=6924] IN  ClientboundBlockUpdatePacket(pos=33211, -12, 171706,state=Block{minecraft:deepslate})
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.646 t=6924] IN  ClientboundBlockChangedAckPacket(seq=370)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.654 t=6924] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.670 t=6925] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[444.396,39.569],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.670 t=6925] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.690 t=6925] IN  ClientboundPingPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.695 t=6925] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.720 t=6926] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.740 t=6926] IN  ClientboundPingPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.745 t=6926] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.771 t=6927] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[444.963,33.941],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.771 t=6927] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.790 t=6927] IN  ClientboundKeepAlivePacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.792 t=6927] OUT ServerboundKeepAlivePacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.821 t=6928] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[445.246,22.401],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.821 t=6928] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.841 t=6928] IN  ClientboundPingPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.845 t=6928] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.871 t=6929] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[446.218,10.012],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.871 t=6929] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.921 t=6930] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.028,-0.070],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.921 t=6930] OUT ServerboundClientTickEndPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.940 t=6930] IN  ClientboundPingPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.945 t=6930] OUT ServerboundPongPacket
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.971 t=6931] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.554,-6.670],ground=true)
+[21:39:21] [Netty NIO IO #8/INFO]: [Trace 21:39:21.971 t=6931] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.021 t=6932] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.838,-10.112],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.021 t=6932] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.040 t=6932] IN  ClientboundPingPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.041 t=6932] IN  ClientboundTabListPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.041 t=6932] IN  ClientboundKeepAlivePacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.041 t=6932] OUT ServerboundKeepAlivePacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.045 t=6932] OUT ServerboundPongPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.068 t=6932] IN  ClientboundPingPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.069 t=6932] IN  ClientboundSetPlayerTeamPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.071 t=6932] OUT ServerboundPongPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.071 t=6933] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.919,-11.084],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.071 t=6933] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.122 t=6934] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.838,-10.517],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.122 t=6934] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.172 t=6935] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.757,-9.302],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.172 t=6935] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.191 t=6935] IN  ClientboundPingPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.197 t=6935] OUT ServerboundPongPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.222 t=6936] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.676,-8.128],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.222 t=6936] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.272 t=6937] OUT PosRot(hasPos=true,hasRot=true,pos=[33213.3874,-12.0000,171706.1633],rot=[447.595,-7.278],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.272 t=6937] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.290 t=6937] IN  ClientboundPingPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.297 t=6937] OUT ServerboundPongPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.322 t=6938] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.554,-6.792],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.322 t=6938] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.372 t=6939] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.514,-6.508],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.372 t=6939] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.390 t=6939] IN  ClientboundPingPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.396 t=6939] OUT ServerboundPongPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.422 t=6940] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.595,-6.427],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.422 t=6940] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.472 t=6941] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.595,-6.387],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.472 t=6941] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.490 t=6941] IN  ClientboundPingPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.497 t=6941] OUT ServerboundPongPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.522 t=6942] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.540 t=6942] IN  ClientboundTabListPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.568 t=6942] IN  ClientboundPingPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.568 t=6942] IN  ClientboundSetPlayerTeamPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.572 t=6942] OUT ServerboundPongPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.572 t=6943] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.676,-6.346],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.573 t=6943] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.591 t=6943] IN  ClientboundSetTimePacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.622 t=6944] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.716,-6.346],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.622 t=6944] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.640 t=6944] IN  ClientboundPingPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.647 t=6944] OUT ServerboundPongPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.661 t=6944] IN  ClientboundSetTimePacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.661 t=6944] IN  ClientboundSetTimePacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.674 t=6945] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.716,-6.306],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.674 t=6945] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.690 t=6945] IN  ClientboundPingPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.690 t=6945] IN  ClientboundPingPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.698 t=6945] OUT ServerboundPongPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.698 t=6945] OUT ServerboundPongPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.724 t=6946] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.676,-6.306],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.724 t=6946] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.774 t=6947] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.635,-6.306],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.774 t=6947] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.789 t=6947] IN  ClientboundPingPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.790 t=6947] IN  ClientboundKeepAlivePacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.790 t=6947] OUT ServerboundKeepAlivePacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.790 t=6947] OUT ServerboundPongPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.824 t=6948] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.874 t=6949] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.894 t=6949] IN  ClientboundPingPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.898 t=6949] OUT ServerboundPongPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.923 t=6950] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.595,-6.306],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.923 t=6950] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.974 t=6951] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.514,-6.306],ground=true)
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.974 t=6951] OUT ServerboundClientTickEndPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.988 t=6951] IN  ClientboundPingPacket
+[21:39:22] [Netty NIO IO #8/INFO]: [Trace 21:39:22.990 t=6951] OUT ServerboundPongPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.027 t=6952] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[447.433,-6.306],ground=true)
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.028 t=6952] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.041 t=6952] IN  ClientboundTabListPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.071 t=6952] IN  ClientboundPingPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.071 t=6952] IN  ClientboundSetPlayerTeamPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.075 t=6952] OUT ServerboundPongPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.075 t=6953] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.090 t=6953] IN  ClientboundKeepAlivePacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.090 t=6953] OUT ServerboundKeepAlivePacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.117 t=6954] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.168 t=6955] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.190 t=6955] IN  ClientboundPingPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.192 t=6955] OUT ServerboundPongPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.218 t=6956] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.268 t=6957] OUT Pos(hasPos=true,hasRot=false,pos=[33213.3874,-12.0000,171706.1633],rot=[0.000,0.000],ground=true)
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.269 t=6957] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.290 t=6957] IN  ClientboundPingPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.294 t=6957] OUT ServerboundPongPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.319 t=6958] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.369 t=6959] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.391 t=6959] IN  ClientboundPingPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.393 t=6959] OUT ServerboundPongPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.419 t=6960] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.470 t=6961] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.489 t=6961] IN  ClientboundPingPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.495 t=6961] OUT ServerboundPongPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.520 t=6962] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.542 t=6962] IN  ClientboundTabListPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.569 t=6962] IN  ClientboundPingPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.569 t=6962] IN  ClientboundSetPlayerTeamPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.570 t=6962] OUT ServerboundPongPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.570 t=6963] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.590 t=6963] IN  ClientboundSetTimePacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.590 t=6963] IN  ClientboundPingPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.595 t=6963] OUT ServerboundPongPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.621 t=6964] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.672 t=6965] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.690 t=6965] IN  ClientboundPingPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.695 t=6965] OUT ServerboundPongPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.722 t=6966] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.772 t=6967] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.790 t=6967] IN  ClientboundPingPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.790 t=6967] IN  ClientboundKeepAlivePacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.790 t=6967] OUT ServerboundKeepAlivePacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.796 t=6967] OUT ServerboundPongPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.822 t=6968] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.874 t=6969] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.897 t=6969] IN  ClientboundPingPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.898 t=6969] OUT ServerboundPongPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.925 t=6970] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.975 t=6971] OUT ServerboundClientTickEndPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.990 t=6971] IN  ClientboundPingPacket
+[21:39:23] [Netty NIO IO #8/INFO]: [Trace 21:39:23.991 t=6971] OUT ServerboundPongPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.017 t=6972] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.043 t=6972] IN  ClientboundTabListPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.066 t=6973] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.068 t=6973] IN  ClientboundPingPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.068 t=6973] IN  ClientboundSetPlayerTeamPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.075 t=6973] OUT ServerboundPongPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.095 t=6973] IN  ClientboundKeepAlivePacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.095 t=6973] OUT ServerboundKeepAlivePacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.117 t=6974] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.166 t=6975] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[448.931,-5.010],ground=true)
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.166 t=6975] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.200 t=6975] IN  ClientboundPingPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.209 t=6975] OUT ServerboundPongPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.218 t=6976] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[456.017,-1.285],ground=true)
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.218 t=6976] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.267 t=6977] OUT PosRot(hasPos=true,hasRot=true,pos=[33213.3874,-12.0000,171706.1633],rot=[464.034,2.035],ground=true)
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.267 t=6977] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.290 t=6977] IN  ClientboundPingPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.292 t=6977] OUT ServerboundPongPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.317 t=6978] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[470.715,4.586],ground=true)
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.317 t=6978] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.368 t=6979] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.390 t=6979] IN  ClientboundPingPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.393 t=6979] OUT ServerboundPongPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.418 t=6980] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.469 t=6981] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.492 t=6981] IN  ClientboundPingPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.494 t=6981] OUT ServerboundPongPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.519 t=6982] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.544 t=6982] IN  ClientboundTabListPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.568 t=6982] IN  ClientboundPingPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.568 t=6982] IN  ClientboundSetPlayerTeamPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.568 t=6982] OUT ServerboundPongPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.568 t=6983] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.591 t=6983] IN  ClientboundSetTimePacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.591 t=6983] IN  ClientboundPingPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.594 t=6983] OUT ServerboundPongPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.620 t=6984] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.670 t=6985] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.690 t=6985] IN  ClientboundPingPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.690 t=6985] IN  ClientboundRemoveEntitiesPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.695 t=6985] OUT ServerboundPongPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.721 t=6986] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.770 t=6987] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.790 t=6987] IN  ClientboundPingPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.790 t=6987] IN  ClientboundKeepAlivePacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.790 t=6987] OUT ServerboundKeepAlivePacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.795 t=6987] OUT ServerboundPongPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.821 t=6988] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.872 t=6989] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.890 t=6989] IN  ClientboundPingPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.896 t=6989] OUT ServerboundPongPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.923 t=6990] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.972 t=6991] OUT ServerboundClientTickEndPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.990 t=6991] IN  ClientboundPingPacket
+[21:39:24] [Netty NIO IO #8/INFO]: [Trace 21:39:24.997 t=6991] OUT ServerboundPongPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.023 t=6992] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.046 t=6992] IN  ClientboundTabListPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.067 t=6992] IN  ClientboundPingPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.067 t=6992] IN  ClientboundSetPlayerTeamPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.072 t=6992] OUT ServerboundPongPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.073 t=6993] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.091 t=6993] IN  ClientboundKeepAlivePacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.091 t=6993] OUT ServerboundKeepAlivePacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.124 t=6994] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.174 t=6995] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.189 t=6995] IN  ClientboundPingPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.190 t=6995] OUT ServerboundPongPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.223 t=6996] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.273 t=6997] OUT Pos(hasPos=true,hasRot=false,pos=[33213.3874,-12.0000,171706.1633],rot=[0.000,0.000],ground=true)
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.273 t=6997] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.290 t=6997] IN  ClientboundPingPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.290 t=6997] OUT ServerboundPongPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.324 t=6998] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.374 t=6999] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.390 t=6999] IN  ClientboundPingPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.390 t=6999] OUT ServerboundPongPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.425 t=7000] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.468 t=7001] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.489 t=7001] IN  ClientboundPingPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.492 t=7001] OUT ServerboundPongPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.517 t=7002] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.547 t=7002] IN  ClientboundTabListPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.568 t=7003] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.568 t=7003] IN  ClientboundPingPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.568 t=7003] IN  ClientboundSetPlayerTeamPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.576 t=7003] OUT ServerboundPongPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.589 t=7003] IN  ClientboundSetTimePacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.589 t=7003] IN  ClientboundPingPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.593 t=7003] OUT ServerboundPongPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.619 t=7004] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.670 t=7005] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.690 t=7005] IN  ClientboundPingPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.693 t=7005] OUT ServerboundPongPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.721 t=7006] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.770 t=7007] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.791 t=7007] IN  ClientboundPingPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.792 t=7007] IN  ClientboundKeepAlivePacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.792 t=7007] OUT ServerboundKeepAlivePacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.795 t=7007] OUT ServerboundPongPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.821 t=7008] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.871 t=7009] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.890 t=7009] IN  ClientboundPingPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.896 t=7009] OUT ServerboundPongPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.920 t=7010] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.971 t=7011] OUT ServerboundClientTickEndPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.991 t=7011] IN  ClientboundPingPacket
+[21:39:25] [Netty NIO IO #8/INFO]: [Trace 21:39:25.997 t=7011] OUT ServerboundPongPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.022 t=7012] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.048 t=7012] IN  ClientboundTabListPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.069 t=7012] IN  ClientboundPingPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.069 t=7012] IN  ClientboundSetPlayerTeamPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.072 t=7012] OUT ServerboundPongPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.073 t=7013] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.124 t=7014] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.140 t=7014] IN  ClientboundKeepAlivePacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.142 t=7014] OUT ServerboundKeepAlivePacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.174 t=7015] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.191 t=7015] IN  ClientboundPingPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.198 t=7015] OUT ServerboundPongPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.224 t=7016] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.273 t=7017] OUT Pos(hasPos=true,hasRot=false,pos=[33213.3874,-12.0000,171706.1633],rot=[0.000,0.000],ground=true)
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.273 t=7017] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.296 t=7017] IN  ClientboundPingPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.298 t=7017] OUT ServerboundPongPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.323 t=7018] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.373 t=7019] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.393 t=7019] IN  ClientboundPingPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.399 t=7019] OUT ServerboundPongPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.424 t=7020] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.475 t=7021] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.490 t=7021] IN  ClientboundPingPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.492 t=7021] OUT ServerboundPongPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.516 t=7022] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.551 t=7022] IN  ClientboundTabListPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.567 t=7023] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.569 t=7023] IN  ClientboundPingPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.569 t=7023] IN  ClientboundSetPlayerTeamPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.575 t=7023] OUT ServerboundPongPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.595 t=7023] IN  ClientboundSetTimePacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.618 t=7024] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.649 t=7024] IN  ClientboundPingPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.652 t=7024] OUT ServerboundPongPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.670 t=7025] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.690 t=7025] IN  ClientboundPingPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.693 t=7025] OUT ServerboundPongPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.719 t=7026] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.771 t=7027] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.790 t=7027] IN  ClientboundPingPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.790 t=7027] IN  ClientboundKeepAlivePacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.790 t=7027] OUT ServerboundKeepAlivePacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.795 t=7027] OUT ServerboundPongPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.821 t=7028] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.871 t=7029] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.894 t=7029] IN  ClientboundPingPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.895 t=7029] OUT ServerboundPongPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.921 t=7030] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.971 t=7031] OUT ServerboundClientTickEndPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.990 t=7031] IN  ClientboundPingPacket
+[21:39:26] [Netty NIO IO #8/INFO]: [Trace 21:39:26.995 t=7031] OUT ServerboundPongPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.021 t=7032] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.053 t=7032] IN  ClientboundTabListPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.068 t=7032] IN  ClientboundPingPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.069 t=7032] IN  ClientboundSetPlayerTeamPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.071 t=7032] OUT ServerboundPongPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.071 t=7033] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.120 t=7034] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.150 t=7034] IN  ClientboundKeepAlivePacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.150 t=7034] OUT ServerboundKeepAlivePacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.170 t=7035] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.190 t=7035] IN  ClientboundPingPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.195 t=7035] OUT ServerboundPongPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.222 t=7036] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.272 t=7037] OUT Pos(hasPos=true,hasRot=false,pos=[33213.3874,-12.0000,171706.1633],rot=[0.000,0.000],ground=true)
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.272 t=7037] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.291 t=7037] IN  ClientboundPingPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.297 t=7037] OUT ServerboundPongPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.322 t=7038] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.372 t=7039] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.390 t=7039] IN  ClientboundPingPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.397 t=7039] OUT ServerboundPongPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.422 t=7040] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.472 t=7041] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[470.715,4.505],ground=true)
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.473 t=7041] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.491 t=7041] IN  ClientboundPingPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.497 t=7041] OUT ServerboundPongPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.522 t=7042] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.555 t=7042] IN  ClientboundTabListPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.568 t=7042] IN  ClientboundPingPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.568 t=7042] IN  ClientboundSetPlayerTeamPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.572 t=7042] OUT ServerboundPongPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.572 t=7043] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.590 t=7043] IN  ClientboundSetTimePacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.590 t=7043] IN  ClientboundPingPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.597 t=7043] OUT ServerboundPongPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.623 t=7044] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.692 t=7044] IN  ClientboundPingPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.783 t=7044] OUT ServerboundPongPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.785 t=7045] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[470.876,4.505],ground=true)
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.785 t=7045] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.785 t=7046] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.786 t=7047] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.792 t=7047] IN  ClientboundPingPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.792 t=7047] IN  ClientboundKeepAlivePacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.792 t=7047] OUT ServerboundKeepAlivePacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.801 t=7047] OUT ServerboundPongPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.818 t=7048] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.869 t=7049] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.899 t=7049] IN  ClientboundPingPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.902 t=7049] OUT ServerboundPongPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.918 t=7050] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.969 t=7051] OUT ServerboundClientTickEndPacket
+[21:39:27] [Netty NIO IO #8/INFO]: [Trace 21:39:27.995 t=7051] IN  ClientboundPingPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.001 t=7051] OUT ServerboundPongPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.018 t=7052] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.064 t=7052] IN  ClientboundTabListPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.069 t=7052] IN  ClientboundPingPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.069 t=7052] IN  ClientboundSetPlayerTeamPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.069 t=7053] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.078 t=7053] OUT ServerboundPongPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.120 t=7054] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.170 t=7055] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.194 t=7055] IN  ClientboundPingPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.194 t=7055] IN  ClientboundKeepAlivePacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.194 t=7055] OUT ServerboundKeepAlivePacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.202 t=7055] OUT ServerboundPongPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.220 t=7056] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.270 t=7057] OUT Pos(hasPos=true,hasRot=false,pos=[33213.3874,-12.0000,171706.1633],rot=[0.000,0.000],ground=true)
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.270 t=7057] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.305 t=7057] IN  ClientboundPingPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.311 t=7057] OUT ServerboundPongPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.321 t=7058] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.370 t=7059] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.391 t=7059] IN  ClientboundPingPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.395 t=7059] OUT ServerboundPongPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.421 t=7060] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.470 t=7061] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.492 t=7061] IN  ClientboundPingPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.495 t=7061] OUT ServerboundPongPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.521 t=7062] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.570 t=7063] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.572 t=7063] IN  ClientboundTabListPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.572 t=7063] IN  ClientboundPingPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.572 t=7063] IN  ClientboundSetPlayerTeamPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.579 t=7063] OUT ServerboundPongPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.600 t=7063] IN  ClientboundSetTimePacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.600 t=7063] IN  ClientboundPingPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.604 t=7063] OUT ServerboundPongPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.621 t=7064] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.671 t=7065] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.690 t=7065] IN  ClientboundPingPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.695 t=7065] OUT ServerboundPongPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.721 t=7066] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.771 t=7067] OUT ServerboundClientTickEndPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.790 t=7067] IN  ClientboundPingPacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.791 t=7067] IN  ClientboundKeepAlivePacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.791 t=7067] OUT ServerboundKeepAlivePacket
+[21:39:28] [Netty NIO IO #8/INFO]: [Trace 21:39:28.796 t=7067] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]: ========== [Sleek ProtocolTrace DISCONNECT t=7067 @ 21:39:28.821] ==========
+[21:39:28] [Render thread/WARN]: Reason: Connection.disconnect: Quitting
+[21:39:28] [Render thread/WARN]: Packet immediately preceding kick: t=7067 ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.475 t=7021] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.490 t=7021] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.492 t=7021] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.516 t=7022] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.551 t=7022] IN  ClientboundTabListPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.567 t=7023] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.569 t=7023] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.569 t=7023] IN  ClientboundSetPlayerTeamPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.575 t=7023] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.595 t=7023] IN  ClientboundSetTimePacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.618 t=7024] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.649 t=7024] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.652 t=7024] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.670 t=7025] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.690 t=7025] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.693 t=7025] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.719 t=7026] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.771 t=7027] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.790 t=7027] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.790 t=7027] IN  ClientboundKeepAlivePacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.790 t=7027] OUT ServerboundKeepAlivePacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.795 t=7027] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.821 t=7028] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.871 t=7029] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.894 t=7029] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.895 t=7029] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.921 t=7030] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.971 t=7031] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.990 t=7031] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:26.995 t=7031] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.021 t=7032] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.053 t=7032] IN  ClientboundTabListPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.068 t=7032] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.069 t=7032] IN  ClientboundSetPlayerTeamPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.071 t=7032] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.071 t=7033] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.120 t=7034] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.150 t=7034] IN  ClientboundKeepAlivePacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.150 t=7034] OUT ServerboundKeepAlivePacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.170 t=7035] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.190 t=7035] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.195 t=7035] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.222 t=7036] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.272 t=7037] OUT Pos(hasPos=true,hasRot=false,pos=[33213.3874,-12.0000,171706.1633],rot=[0.000,0.000],ground=true)
+[21:39:28] [Render thread/WARN]:   [21:39:27.272 t=7037] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.291 t=7037] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.297 t=7037] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.322 t=7038] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.372 t=7039] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.390 t=7039] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.397 t=7039] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.422 t=7040] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.472 t=7041] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[470.715,4.505],ground=true)
+[21:39:28] [Render thread/WARN]:   [21:39:27.473 t=7041] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.491 t=7041] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.497 t=7041] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.522 t=7042] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.555 t=7042] IN  ClientboundTabListPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.568 t=7042] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.568 t=7042] IN  ClientboundSetPlayerTeamPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.572 t=7042] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.572 t=7043] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.590 t=7043] IN  ClientboundSetTimePacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.590 t=7043] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.597 t=7043] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.623 t=7044] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.692 t=7044] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.783 t=7044] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.785 t=7045] OUT Rot(hasPos=false,hasRot=true,pos=[0.0000,0.0000,0.0000],rot=[470.876,4.505],ground=true)
+[21:39:28] [Render thread/WARN]:   [21:39:27.785 t=7045] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.785 t=7046] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.786 t=7047] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.792 t=7047] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.792 t=7047] IN  ClientboundKeepAlivePacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.792 t=7047] OUT ServerboundKeepAlivePacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.801 t=7047] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.818 t=7048] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.869 t=7049] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.899 t=7049] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.902 t=7049] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.918 t=7050] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.969 t=7051] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:27.995 t=7051] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.001 t=7051] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.018 t=7052] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.064 t=7052] IN  ClientboundTabListPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.069 t=7052] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.069 t=7052] IN  ClientboundSetPlayerTeamPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.069 t=7053] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.078 t=7053] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.120 t=7054] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.170 t=7055] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.194 t=7055] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.194 t=7055] IN  ClientboundKeepAlivePacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.194 t=7055] OUT ServerboundKeepAlivePacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.202 t=7055] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.220 t=7056] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.270 t=7057] OUT Pos(hasPos=true,hasRot=false,pos=[33213.3874,-12.0000,171706.1633],rot=[0.000,0.000],ground=true)
+[21:39:28] [Render thread/WARN]:   [21:39:28.270 t=7057] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.305 t=7057] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.311 t=7057] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.321 t=7058] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.370 t=7059] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.391 t=7059] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.395 t=7059] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.421 t=7060] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.470 t=7061] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.492 t=7061] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.495 t=7061] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.521 t=7062] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.570 t=7063] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.572 t=7063] IN  ClientboundTabListPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.572 t=7063] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.572 t=7063] IN  ClientboundSetPlayerTeamPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.579 t=7063] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.600 t=7063] IN  ClientboundSetTimePacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.600 t=7063] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.604 t=7063] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.621 t=7064] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.671 t=7065] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.690 t=7065] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.695 t=7065] OUT ServerboundPongPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.721 t=7066] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.771 t=7067] OUT ServerboundClientTickEndPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.790 t=7067] IN  ClientboundPingPacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.791 t=7067] IN  ClientboundKeepAlivePacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.791 t=7067] OUT ServerboundKeepAlivePacket
+[21:39:28] [Render thread/WARN]:   [21:39:28.796 t=7067] OUT ServerboundPongPacket  <<< PRECEDING KICK
+[21:39:28] [Render thread/WARN]: ==================================================================
+[21:39:28] [Render thread/INFO]: [voicechat] Clearing audio channels
+[21:39:28] [Render thread/INFO]: Stopping worker threads
+[21:39:28] [Netty NIO IO #12/INFO]: [Trace 21:39:28.927 t=7070] OUT ClientIntentionPacket
+[21:39:28] [Netty NIO IO #12/INFO]: [Trace 21:39:28.928 t=7070] OUT ServerboundStatusRequestPacket
+[21:39:28] [Netty NIO IO #12/INFO]: [Trace 21:39:28.942 t=7070] IN  ClientboundStatusResponsePacket
+[21:39:28] [Netty NIO IO #12/INFO]: [Trace 21:39:28.943 t=7070] OUT ServerboundPingRequestPacket
+[21:39:28] [Netty NIO IO #12/INFO]: [Trace 21:39:28.951 t=7070] IN  ClientboundPongResponsePacket
+[21:39:28] [Netty NIO IO #11/INFO]: [Trace 21:39:28.967 t=7071] OUT ClientIntentionPacket
+[21:39:28] [Netty NIO IO #11/INFO]: [Trace 21:39:28.969 t=7071] OUT ServerboundStatusRequestPacket
+[21:39:28] [Netty NIO IO #13/INFO]: [Trace 21:39:28.969 t=7071] OUT ClientIntentionPacket
+[21:39:28] [Netty NIO IO #13/INFO]: [Trace 21:39:28.969 t=7071] OUT ServerboundStatusRequestPacket
+[21:39:28] [Netty NIO IO #14/INFO]: [Trace 21:39:28.969 t=7071] OUT ClientIntentionPacket
+[21:39:28] [Netty NIO IO #14/INFO]: [Trace 21:39:28.970 t=7071] OUT ServerboundStatusRequestPacket
+[21:39:28] [Netty NIO IO #15/INFO]: [Trace 21:39:28.970 t=7071] OUT ClientIntentionPacket
+[21:39:28] [Netty NIO IO #15/INFO]: [Trace 21:39:28.970 t=7071] OUT ServerboundStatusRequestPacket
+[21:39:28] [Netty NIO IO #16/INFO]: [Trace 21:39:28.970 t=7071] OUT ClientIntentionPacket
+[21:39:28] [Netty NIO IO #16/INFO]: [Trace 21:39:28.970 t=7071] OUT ServerboundStatusRequestPacket
+[21:39:28] [Netty NIO IO #11/INFO]: [Trace 21:39:28.977 t=7071] IN  ClientboundStatusResponsePacket
+[21:39:28] [Netty NIO IO #11/INFO]: [Trace 21:39:28.977 t=7071] OUT ServerboundPingRequestPacket
+[21:39:28] [Netty NIO IO #13/INFO]: [Trace 21:39:28.978 t=7071] IN  ClientboundStatusResponsePacket
+[21:39:28] [Netty NIO IO #13/INFO]: [Trace 21:39:28.978 t=7071] OUT ServerboundPingRequestPacket
+[21:39:28] [Netty NIO IO #15/INFO]: [Trace 21:39:28.978 t=7071] IN  ClientboundStatusResponsePacket
+[21:39:28] [Netty NIO IO #15/INFO]: [Trace 21:39:28.978 t=7071] OUT ServerboundPingRequestPacket
+[21:39:28] [Netty NIO IO #13/INFO]: [Trace 21:39:28.985 t=7071] IN  ClientboundPongResponsePacket
+[21:39:28] [Netty NIO IO #11/INFO]: [Trace 21:39:28.985 t=7071] IN  ClientboundPongResponsePacket
+[21:39:28] [Netty NIO IO #15/INFO]: [Trace 21:39:28.991 t=7071] IN  ClientboundPongResponsePacket
+[21:39:29] [Netty NIO IO #10/INFO]: [Trace 21:39:29.018 t=7072] OUT ClientIntentionPacket
+[21:39:29] [Netty NIO IO #10/INFO]: [Trace 21:39:29.018 t=7072] OUT ServerboundStatusRequestPacket
+[21:39:29] [Netty NIO IO #10/INFO]: [Trace 21:39:29.101 t=7073] IN  ClientboundStatusResponsePacket
+[21:39:29] [Netty NIO IO #10/INFO]: [Trace 21:39:29.102 t=7073] OUT ServerboundPingRequestPacket
+[21:39:29] [Netty NIO IO #10/INFO]: [Trace 21:39:29.182 t=7075] IN  ClientboundPongResponsePacket
+[21:39:29] [Netty NIO IO #14/INFO]: [Trace 21:39:29.201 t=7075] IN  ClientboundStatusResponsePacket
+[21:39:29] [Netty NIO IO #14/INFO]: [Trace 21:39:29.201 t=7075] OUT ServerboundPingRequestPacket
+[21:39:29] [Netty NIO IO #16/INFO]: [Trace 21:39:29.207 t=7075] IN  ClientboundStatusResponsePacket
+[21:39:29] [Netty NIO IO #16/INFO]: [Trace 21:39:29.207 t=7075] OUT ServerboundPingRequestPacket
+[21:39:29] [Netty NIO IO #16/INFO]: [Trace 21:39:29.290 t=7077] IN  ClientboundPongResponsePacket
+[21:39:29] [Netty NIO IO #14/INFO]: [Trace 21:39:29.293 t=7077] IN  ClientboundPongResponsePacket
+[21:39:30] [Render thread/INFO]: Stopping [2] Placement Manager Daemon threads
+[21:39:31] [WebSocketConnectReadThread-200/INFO]: [LC IPC] Connection closed (1000, "")
+[21:39:31] [WebSocketConnectReadThread-230/INFO]: [LC Assets] Connection closed (1000, "AssetServer manager shutdown")
+[21:39:31] [Render thread/WARN]: [LC] Took longer than 100ms to shut down background scheduler!
+[21:39:31] [Render thread/INFO]: Stopping!

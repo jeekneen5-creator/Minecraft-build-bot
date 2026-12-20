@@ -110,6 +110,7 @@ public final class HumanLookController {
     private static double wristOuY = 0.0;
     private static double degreeOuX = 0.0;
     private static double degreeOuY = 0.0;
+    private static double tickSpeedCapMult = 1.0;
     private static int idleGazeCooldown = 12;
     private static float idleYawTarget = 0f;
     private static float idlePitchTarget = 0f;
@@ -764,15 +765,15 @@ public final class HumanLookController {
                         cfg.buildSpeed, cfg.aimSmoothness,
                         HumanRhythmEngine.getHandednessMultiplier(toNextYaw),
                         HumanRhythmEngine.getPaceMultiplier());
-                double stepDeg = baseStepDeg * Math.exp(RNG.nextGaussian() * 0.16);
+                double stepDeg = baseStepDeg * Math.exp(RNG.nextGaussian() * 0.24);
                 double ux = toNextYaw / toNextMag;
                 double uy = toNextPitch / toNextMag;
-                LookTrajectoryMath.CorrelatedDriftStep leadDrift = stepDegreeWristDrift(0.075, 0.042);
+                LookTrajectoryMath.CorrelatedDriftStep leadDrift = stepDegreeWristDrift(0.085, 0.048);
                 double leadStepXDeg = ux * stepDeg + leadDrift.x();
                 double leadStepYDeg = uy * stepDeg + leadDrift.y();
                 double rawLeadMagDeg = Math.hypot(leadStepXDeg, leadStepYDeg);
-                double maxLeadDeg = Math.max(gcd * 4.5, 0.58 * Math.exp(RNG.nextGaussian() * 0.14));
-                double softLeadMagDeg = LookTrajectoryMath.softCapSpeed(rawLeadMagDeg, maxLeadDeg * 0.62, maxLeadDeg * 1.15);
+                double maxLeadDeg = Math.max(gcd * 3.5, 0.34 * Math.exp(RNG.nextGaussian() * 0.24));
+                double softLeadMagDeg = LookTrajectoryMath.softCapSpeed(rawLeadMagDeg, maxLeadDeg * 0.58, maxLeadDeg * 1.18);
                 if (rawLeadMagDeg > 1.0e-6 && softLeadMagDeg < rawLeadMagDeg) {
                     double leadScale = softLeadMagDeg / rawLeadMagDeg;
                     leadStepXDeg *= leadScale;
@@ -781,7 +782,7 @@ public final class HumanLookController {
                 long dx = Math.round(leadStepXDeg / gcd);
                 long dy = Math.round(leadStepYDeg / gcd);
                 LookTrajectoryMath.LeadCountStep proj = LookTrajectoryMath.projectLeadCountsWithinCap(
-                        curOffYaw, curOffPitch, dx, dy, gcd, maxFaceLeadDeg);
+                        curOffYaw, curOffPitch, dx, dy, gcd, maxFaceLeadDeg * 0.85);
                 if (proj.dx() != 0L || proj.dy() != 0L) {
                     queueExactMouseCounts(player, proj.dx(), proj.dy());
                     springVelYaw = proj.dx() * (double) gcd;
@@ -877,6 +878,7 @@ public final class HumanLookController {
         wristOuY = 0.0;
         degreeOuX = 0.0;
         degreeOuY = 0.0;
+        tickSpeedCapMult = 1.0;
         deferredClickRecoilPending = false;
         deferredRecoilDelayTicks = 0;
         deferredReleaseLiftPending = false;
@@ -1275,8 +1277,9 @@ public final class HumanLookController {
         }
         boolean turned = false;
         double pendingL2 = Math.hypot(pendingCountsX, pendingCountsY);
+        tickSpeedCapMult = Math.clamp(Math.exp(RNG.nextGaussian() * 0.13), 0.78, 1.30);
         if (player != null && (mc == null || mc.gui.screen() == null) && pendingL2 > 0.0) {
-            double rawMaxTickDeg = Mth.lerp(SleekConfig.get().aimSmoothness, 26.0f, 15.5f);
+            double rawMaxTickDeg = Mth.lerp(SleekConfig.get().aimSmoothness, 26.0f, 15.5f) * tickSpeedCapMult;
             double pendingDeg = pendingL2 * degPerCount;
             double maxTickDeg = LookTrajectoryMath.softCapSpeed(pendingDeg, rawMaxTickDeg * 0.72, rawMaxTickDeg);
             double maxFlushCounts = degPerCount > 1.0e-7
@@ -1714,9 +1717,9 @@ public final class HumanLookController {
 
         // Global per-tick biomechanical speed ceiling with C1 tanh soft-knee (never flat-top clips)
         // using cumulative traveled magnitude (never cancels on sign flips).
-        double hardMaxTickStep = urgent
+        double hardMaxTickStep = (urgent
                 ? Mth.lerp(SleekConfig.get().aimSmoothness, 28.0f, 22.0f)
-                : Mth.lerp(SleekConfig.get().aimSmoothness, 26.0f, 15.5f);
+                : Mth.lerp(SleekConfig.get().aimSmoothness, 26.0f, 15.5f)) * tickSpeedCapMult;
         double alreadyTraveledDeg = tickTraveledCountsMag * degPerCount;
         double desiredTotalDeg = alreadyTraveledDeg + Math.hypot(dYaw, dPitch);
         double maxTickStep = LookTrajectoryMath.softCapSpeed(
