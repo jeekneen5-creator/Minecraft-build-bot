@@ -185,6 +185,8 @@ public final class AutoDigController {
     private static boolean turnHoldW = true;
     private static int turnCornerStrafeDir = 0; // -1 A (on CW turn), +1 D (on CCW turn)
     private static int turnCornerStrafeTicks = 0;
+    private static boolean turnIsSpiralCorner = false;
+    private static double turnBrakeThreshold = 0.06;
 
     // Drop-down state
     private static int dropTargetFloorY = Integer.MIN_VALUE;
@@ -1039,7 +1041,7 @@ public final class AutoDigController {
         legBasePitch = sampleHumanLanePitch(leg);
         currentTargetPitch = legBasePitch;
         laneCrossBias = (RNG.nextDouble() - 0.5) * 0.22; // subtle ±0.11 block drift off centerline
-        legCornerLead = 0.38 + RNG.nextDouble() * 0.30;  // turn right as we enter the corner cell (0.38..0.68)
+        legCornerLead = 0.62 + RNG.nextDouble() * 0.20;  // start turning as soon as corner block breaks (0.62..0.82 like recording!)
         yawDriftDeg = (float) ((RNG.nextDouble() - 0.5) * 1.5);
         pitchDriftDeg = (float) ((RNG.nextDouble() - 0.5) * 1.4);
         nextDriftChangeTick = (int) (localTick + randomRange(16, 48));
@@ -1310,6 +1312,8 @@ public final class AutoDigController {
         // Corner-hugging A/D strafe during 90° spiral turns (matches recorded k=3 W+A on CW corners!)
         // On a CW (+90° right) turn, holding A (-1) keeps sliding into the corner cell while turning!
         // On a CCW (-90° left) turn, holding D (+1) keeps sliding into the corner cell while turning!
+        turnIsSpiralCorner = isSpiralCorner;
+        turnBrakeThreshold = 0.02 + RNG.nextDouble() * 0.12;
         if (isSpiralCorner && keepW && mag >= 55.0f) {
             turnCornerStrafeDir = turnDeltaYaw > 0 ? -1 : 1;
             turnCornerStrafeTicks = randomRange(2, 4);
@@ -1333,7 +1337,9 @@ public final class AutoDigController {
             releaseLmb(mc);
         }
 
-        // Keep W held right through the corner (just like recording k=1/k=3 on every corner!)
+        // On outer Ring 1 (solid wall beyond corner), keep W+A/D held right into the wall like the recording.
+        // On open inner rings (Ring 2+, where Ring 1 beyond the corner is already air!), release W once coast
+        // momentum will carry us onto the new leg's centerline (matching k=- on every inner turn in the recording!)
         boolean safeForward = false;
         if (turnHoldW) {
             double rad = Math.toRadians(player.getYRot());
@@ -1344,20 +1350,63 @@ public final class AutoDigController {
                 safeForward = isSafeStepAhead(level, player, activeLeg.dirX(), activeLeg.dirZ());
             }
         }
-        if (safeForward) {
-            mc.options.keyUp.setDown(true);
+
+        boolean holdWNow = safeForward;
+        boolean holdLeftNow = false;
+        boolean holdRightNow = false;
+
+        if (safeForward && turnIsSpiralCorner && activeLeg != null) {
+            double turnSign = turnDeltaYaw >= 0.0f ? 1.0 : -1.0; // +1 CW, -1 CCW
+            double rx = -activeLeg.dirZ();
+            double rz = activeLeg.dirX();
+            double signedCross = signedCrossTrackError(player.getX(), player.getZ(), activeLeg);
+            double distBeforeCenter = signedCross * turnSign; // >0 approaching center, <0 overshot into outer ring
+
+            Vec3 vel = player.getDeltaMovement();
+            double velTowardOvershoot = -(vel.x * rx + vel.z * rz) * turnSign;
+            double predictedRemaining = distBeforeCenter - Math.max(0.0, velTowardOvershoot) * 1.45;
+
+            int oldDirX = (int) Math.round(-rx * turnSign);
+            int oldDirZ = (int) Math.round(-rz * turnSign);
+            BlockPos beyondCorner = new BlockPos(
+                    activeLeg.startX() - activeLeg.dirX() + oldDirX,
+                    activeLeg.floorY(),
+                    activeLeg.startZ() - activeLeg.dirZ() + oldDirZ);
+            boolean hasOuterWall = level.isLoaded(beyondCorner) && !HumanNavigator.isPassableBlock(level, beyondCorner);
+            float yawToNew = Math.abs(Mth.wrapDegrees(activeLeg.cardinalYaw() - player.getYRot()));
+
+            if (hasOuterWall) {
+                // Ring 1 outer wall physically stops overshoot — keep W + brief corner-hugging A/D
+                boolean doCornerStrafe = turnCornerStrafeDir != 0
+                        && turnElapsedTicks >= 1 && turnElapsedTicks <= turnCornerStrafeTicks
+                        && distBeforeCenter > 0.05;
+                holdLeftNow = doCornerStrafe && turnCornerStrafeDir < 0;
+                holdRightNow = doCornerStrafe && turnCornerStrafeDir > 0;
+            } else {
+                // Open inner-ring corner (no wall behind!) — brake W smoothly so we land dead-center on Ring 2/3/4!
+                if (yawToNew > 22.0f) {
+                    if (predictedRemaining <= turnBrakeThreshold) {
+                        holdWNow = false;
+                    } else if (turnCornerStrafeDir != 0 && turnElapsedTicks >= 1
+                            && turnElapsedTicks <= turnCornerStrafeTicks && predictedRemaining > 0.24) {
+                        holdLeftNow = turnCornerStrafeDir < 0;
+                        holdRightNow = turnCornerStrafeDir > 0;
+                    }
+                } else if (distBeforeCenter < -0.22) {
+                    // Already facing down the new lane, but slightly past center into outer ring — pull back in!
+                    holdWNow = false;
+                    holdLeftNow = turnSign < 0;  // CCW overshoot is to the right -> strafe A (left)
+                    holdRightNow = turnSign > 0; // CW overshoot is to the left -> strafe D (right)
+                }
+            }
+        }
+
+        if (holdWNow || holdLeftNow || holdRightNow) {
+            mc.options.keyUp.setDown(holdWNow);
             mc.options.keyDown.setDown(false);
             mc.options.keySprint.setDown(false);
-            boolean doCornerStrafe = turnCornerStrafeDir != 0
-                    && turnElapsedTicks >= 1 && turnElapsedTicks <= turnCornerStrafeTicks;
-            if (doCornerStrafe && activeLeg != null) {
-                // Never overshoot past the new leg's centerline on inner rings (where Ring 1 behind us is open air!)
-                double nextCross = signedCrossTrackError(player.getX(), player.getZ(), activeLeg);
-                if (turnCornerStrafeDir < 0 && nextCross <= 0.05) doCornerStrafe = false;
-                if (turnCornerStrafeDir > 0 && nextCross >= -0.05) doCornerStrafe = false;
-            }
-            mc.options.keyLeft.setDown(doCornerStrafe && turnCornerStrafeDir < 0);
-            mc.options.keyRight.setDown(doCornerStrafe && turnCornerStrafeDir > 0);
+            mc.options.keyLeft.setDown(holdLeftNow);
+            mc.options.keyRight.setDown(holdRightNow);
         } else {
             mc.options.keyUp.setDown(false);
             mc.options.keyLeft.setDown(false);
@@ -1496,7 +1545,8 @@ public final class AutoDigController {
         }
 
         // Gentle centerline steering (crossErr > 0 = player is RIGHT of center -> steer LEFT = -yaw / A)
-        double crossErr = signedCrossTrackError(player.getX(), player.getZ(), activeLeg) - laneCrossBias;
+        double rawCrossErr = signedCrossTrackError(player.getX(), player.getZ(), activeLeg);
+        double crossErr = rawCrossErr - laneCrossBias;
         float steerYaw = (float) Mth.clamp(-crossErr * 10.5, -11.0, 11.0);
         float desiredYaw = activeLeg.cardinalYaw() + yawDriftDeg + steerYaw;
         boolean forceImmediateAim = false;
@@ -1505,6 +1555,12 @@ public final class AutoDigController {
         boolean reachablePastUnbreakable = blockedByUnbreakable && activeTargetPos != null
                 && player.getEyePosition().distanceTo(Vec3.atCenterOf(activeTargetPos)) <= ReachCheck.getPlaceReach(4.2);
 
+        // If drifted off-lane (>0.48 blocks) and the lane cell directly beside us is solid, clear it so strafe can re-enter!
+        int sideStepIdx = Mth.clamp(curIdx, 0, activeLeg.length());
+        boolean sideFeetSolid = Math.abs(rawCrossErr) > 0.48 && isLaneCellDiggable(level, b, activeLeg, sideStepIdx, activeFloorY);
+        boolean sideHeadSolid = Math.abs(rawCrossErr) > 0.48 && activeTopY > activeFloorY
+                && isLaneCellDiggable(level, b, activeLeg, sideStepIdx, activeFloorY + 1);
+
         // If pressed right against our lane's next block (or aiming past an unbreakable block) and crosshair isn't
         // hitting a valid layer block, steer directly onto that target block so we never stall!
         if (reachablePastUnbreakable && !isLiveCrosshairSafeToBreak(mc, player, level)) {
@@ -1512,6 +1568,18 @@ public final class AutoDigController {
             desiredYaw = ang[0];
             wantedPitch = Mth.clamp(ang[1], -60.0f, 65.0f);
             forceImmediateAim = true;
+        } else if ((sideFeetSolid || sideHeadSolid) && !isLiveCrosshairSafeToBreak(mc, player, level)) {
+            int aimY = sideHeadSolid ? (activeFloorY + 1) : activeFloorY;
+            BlockPos sideBlk = new BlockPos(
+                    activeLeg.startX() + activeLeg.dirX() * sideStepIdx,
+                    aimY,
+                    activeLeg.startZ() + activeLeg.dirZ() * sideStepIdx);
+            if (isInsideBounds(b, sideBlk) && needsExcavation(level, sideBlk, level.getBlockState(sideBlk))) {
+                float[] ang = computeAngles(player.getEyePosition(), Vec3.atCenterOf(sideBlk));
+                desiredYaw = ang[0];
+                wantedPitch = Mth.clamp(ang[1], 6.0f, 56.0f);
+                forceImmediateAim = true;
+            }
         } else if ((blockedFeetRightHere || blockedHeadRightHere) && !isLiveCrosshairSafeToBreak(mc, player, level)) {
             int aimY = blockedHeadRightHere ? (activeFloorY + 1) : activeFloorY;
             BlockPos immediate = new BlockPos(
@@ -1559,23 +1627,32 @@ public final class AutoDigController {
         boolean safeForward = !blockedByUnbreakable && isSafeStepAhead(level, player, activeLeg.dirX(), activeLeg.dirZ());
         boolean ledgeNear = isNearDeepDrop(level, player, activeLeg.dirX(), activeLeg.dirZ());
         if (safeForward) {
-            mc.options.keyUp.setDown(true);
             mc.options.keyDown.setDown(false);
             mc.options.keySprint.setDown(false);
             mc.options.keyShift.setDown(ledgeNear);
             mc.options.keyJump.setDown(player.isInWater() && player.isUnderWater());
-            if (strafeNudgeTicks > 0) {
-                strafeNudgeTicks--;
-                mc.options.keyLeft.setDown(strafeNudgeDir < 0);
-                mc.options.keyRight.setDown(strafeNudgeDir > 0);
-            } else if (Math.abs(crossErr) > 0.36 && RNG.nextDouble() < 0.28) {
-                strafeNudgeDir = crossErr > 0 ? -1 : 1;
-                strafeNudgeTicks = randomRange(1, 3);
-                mc.options.keyLeft.setDown(strafeNudgeDir < 0);
-                mc.options.keyRight.setDown(strafeNudgeDir > 0);
+            if (Math.abs(rawCrossErr) > 0.38) {
+                // Firmly step back onto this ring's lane centerline so we never drift into the previous ring!
+                int recoverDir = rawCrossErr > 0 ? -1 : 1;
+                mc.options.keyLeft.setDown(recoverDir < 0);
+                mc.options.keyRight.setDown(recoverDir > 0);
+                // If >0.55 blocks off-center (in the previous ring's lane), pause W until back on this lane!
+                mc.options.keyUp.setDown(Math.abs(rawCrossErr) <= 0.55);
             } else {
-                mc.options.keyLeft.setDown(false);
-                mc.options.keyRight.setDown(false);
+                mc.options.keyUp.setDown(true);
+                if (strafeNudgeTicks > 0) {
+                    strafeNudgeTicks--;
+                    mc.options.keyLeft.setDown(strafeNudgeDir < 0);
+                    mc.options.keyRight.setDown(strafeNudgeDir > 0);
+                } else if (Math.abs(crossErr) > 0.30 && RNG.nextDouble() < 0.32) {
+                    strafeNudgeDir = crossErr > 0 ? -1 : 1;
+                    strafeNudgeTicks = randomRange(1, 3);
+                    mc.options.keyLeft.setDown(strafeNudgeDir < 0);
+                    mc.options.keyRight.setDown(strafeNudgeDir > 0);
+                } else {
+                    mc.options.keyLeft.setDown(false);
+                    mc.options.keyRight.setDown(false);
+                }
             }
         } else {
             releaseMoveKeys(mc);
