@@ -54,16 +54,16 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Clean, recording-calibrated inward perimeter-spiral excavator.
  *
- * <p>Models natural continuous human excavation:
+ * <p>Follows real recorded human excavation behavior:
  * <ul>
- *   <li>Unbroken shrinking-box inward perimeter spiral (each leg starts 1 block past the previous corner)</li>
- *   <li>Continuous {@code W + LMB} straight-lane mining with steady dead-still mouse stretches (~55% still ticks)</li>
- *   <li>Fluid 90 deg bell-curve corner turns (5-13 ticks, asymmetric peaks, natural overshoot/settle) while holding W+LMB</li>
- *   <li>Diagonal floor walk to a varied corner + straight-down (82-89 deg) corner drop-down with mid-fall pitch recovery</li>
- *   <li>Terrain &amp; hazard handling: lava plugging, water blocking/surfacing, cave-air crossing, hole bridging,
- *       deep-drop safety, and falling gravel/sand handling</li>
- *   <li>Unbreakable / server-rejected block recovery: detects failed or snapped-back breaks, immediately moves on to
- *       the next block(s), and loops back later to retry before marking truly unbreakable blocks</li>
+ *   <li>Unbroken shrinking-box inward perimeter spiral going around and around toward the center</li>
+ *   <li>Continuous {@code W + LMB} straight-lane mining with dead-still mouse stretches (~55% zero-delta ticks)</li>
+ *   <li>Variable 5-13 tick bell-curve 90 deg corner turns with natural overshoot/settle while holding W+LMB
+ *       (plus brief corner-hugging A/D strafe just like real recorded turns)</li>
+ *   <li>Diagonal floor walk to a varied corner + steep straight-down corner drop-down + mid-fall pitch lift</li>
+ *   <li>Cave, hole, lava, water, and falling gravel/sand handling</li>
+ *   <li>Unbreakable / server-rejected block recovery: detects failed or snapped-back breaks, immediately moves on
+ *       to the next blocks, and returns later to retry before permanently skipping truly unbreakable blocks</li>
  * </ul>
  */
 public final class AutoDigController {
@@ -127,6 +127,7 @@ public final class AutoDigController {
     private static LaneLeg activeLeg = null;
     private static int activeFloorY = Integer.MIN_VALUE;
     private static int activeTopY = Integer.MIN_VALUE;
+    private static boolean activeLayerSpiralBuilt = false;
     private static boolean spiralClockwise = true;
     private static int layersCompleted = 0;
     private static int legsCompleted = 0;
@@ -138,6 +139,7 @@ public final class AutoDigController {
     private static BlockPos cornerWalkGoal = null;
     private static boolean cornerWalkShouldDrop = false;
     private static int cornerWalkDropFloorY = Integer.MIN_VALUE;
+    private static int cornerWalkDropTopY = Integer.MIN_VALUE;
     private static int cornerWalkTicks = 0;
     private static int cornerWalkStuckTicks = 0;
     private static Vec3 cornerWalkLastPos = null;
@@ -148,16 +150,17 @@ public final class AutoDigController {
     private static int strafeNudgeTicks = 0;
     private static int strafeNudgeDir = 0; // -1 left (A), +1 right (D)
     private static int blocksBrokenInRun = 0;
-    private static int nextPauseAtBlocks = 55;
+    private static int nextPauseAtBlocks = 60;
     private static int nextDriftChangeTick = 0;
     private static float legBasePitch = 32.0f;
     private static float currentTargetPitch = 32.0f;
     private static double laneCrossBias = 0.0;
-    private static double legCornerLead = 0.80;
+    private static double legCornerLead = 0.50;
     private static float yawDriftDeg = 0.0f;
     private static float pitchDriftDeg = 0.0f;
     private static int tickStillCooldown = 0;
-    private static int legZeroWorkTicks = 0;
+    private static int legStuckTicks = 0;
+    private static double lastLegAlong = -999.0;
     private static boolean holdingLmb = false;
     private static int toolSwapWaitTicks = 0;
     private static int pendingToolSlot = -1;
@@ -180,12 +183,14 @@ public final class AutoDigController {
     private static State turnNextState = State.STRAIGHT_LANE;
     private static boolean turnHoldLmb = true;
     private static boolean turnHoldW = true;
-    private static int turnStrafeHint = 0; // occasional brief A/D tap like recorded k=3
+    private static int turnCornerStrafeDir = 0; // -1 A (on CW turn), +1 D (on CCW turn)
+    private static int turnCornerStrafeTicks = 0;
 
     // Drop-down state
     private static int dropTargetFloorY = Integer.MIN_VALUE;
+    private static int dropTargetTopY = Integer.MIN_VALUE;
     private static int dropTicks = 0;
-    private static float dropLookPitch = 85.0f;
+    private static float dropLookPitch = 87.5f;
     private static boolean dropLiftStarted = false;
     private static int dropCornerX = 0;
     private static int dropCornerZ = 0;
@@ -379,7 +384,7 @@ public final class AutoDigController {
     }
 
     public static void notifyServerBlockUpdate(BlockPos pos, boolean solidOrNonAir) {
-        // Called from Netty IO thread — keep strictly lock-free and thread-safe
+        // Called from Netty IO thread — strictly lock-free & thread-safe
         statsDirty = true;
         if (running && solidOrNonAir && pos != null) {
             serverRestoredBlocksMs.put(pos.immutable(), System.currentTimeMillis());
@@ -443,6 +448,7 @@ public final class AutoDigController {
         activeLeg = null;
         activeFloorY = Integer.MIN_VALUE;
         activeTopY = Integer.MIN_VALUE;
+        activeLayerSpiralBuilt = false;
         activeTargetPos = null;
         walkingForTarget = null;
         thoughtPathTargets.clear();
@@ -455,8 +461,8 @@ public final class AutoDigController {
         layersCompleted = 0;
         legsCompleted = 0;
         blocksBrokenInRun = 0;
-        nextPauseAtBlocks = randomRange(42, 96);
-        pauseTicks = randomRange(1, 4);
+        nextPauseAtBlocks = randomRange(48, 105);
+        pauseTicks = randomRange(1, 3);
         strafeNudgeTicks = 0;
         strafeNudgeDir = 0;
         sneakHoldTicks = 0;
@@ -495,6 +501,9 @@ public final class AutoDigController {
         statusText = "IDLE";
         laneQueue.clear();
         activeLeg = null;
+        activeFloorY = Integer.MIN_VALUE;
+        activeTopY = Integer.MIN_VALUE;
+        activeLayerSpiralBuilt = false;
         activeTargetPos = null;
         walkingForTarget = null;
         thoughtPathTargets.clear();
@@ -635,7 +644,7 @@ public final class AutoDigController {
             return;
         }
 
-        // Check for server-rejected / snapped-back blocks every tick
+        // Check for server-rejected / snapped-back / unbreakable blocks every tick
         if (checkMiningFailureAndSnapback(mc, player, level)) {
             return;
         }
@@ -644,8 +653,6 @@ public final class AutoDigController {
         if (statsDirty && (localTick - lastStatsScanTick) >= 12L) {
             recomputeStats(level, false);
             if (cachedRemainingDigBlocks < lastRemainingSnapshot) {
-                int gained = lastRemainingSnapshot - cachedRemainingDigBlocks;
-                blocksBrokenInRun += gained;
                 lastRemainingSnapshot = cachedRemainingDigBlocks;
                 lastProgressTick = localTick;
                 lastProgressPos = player.position();
@@ -745,7 +752,7 @@ public final class AutoDigController {
             return;
         }
 
-        // If player is in lava right now, immediately try to jump/back out and pause
+        // If player is in lava right now, immediately back out and pause
         if (player.isInLava()) {
             releaseLmb(mc);
             releaseMoveKeys(mc);
@@ -765,18 +772,19 @@ public final class AutoDigController {
             recentlyBrokenByBot.entrySet().removeIf(e -> (localTick - e.getValue()) > 35L);
         }
 
-        // If we previously deferred an unbreakable/failed block and have moved on to break other blocks,
-        // go back and retry it cleanly!
+        // If we deferred an unbreakable/failed block and have moved on to break other blocks, go back to retry it!
         if ((state == State.STRAIGHT_LANE || state == State.PLAN_LAYER)
                 && !deferredRetryQueue.isEmpty()
                 && tryStartDeferredRetry(mc, player, level, false)) {
             return;
         }
 
-        // Anti-stall guard (progress tracked by position OR remaining blocks)
-        if (state != State.HAZARD_PATCH && state != State.WALK_TO_POINT
+        // Anti-stall guard (only when genuinely idle/stuck — never while actively mining a hard block)
+        if (holdingLmb && miningBlockPos != null) {
+            lastProgressTick = localTick;
+        } else if (state != State.HAZARD_PATCH && state != State.WALK_TO_POINT
                 && state != State.WALK_TO_CORNER && state != State.RETRY_DEFERRED
-                && localTick - lastProgressTick >= 85L) {
+                && localTick - lastProgressTick >= 110L) {
             if (lastProgressPos != null && player.position().distanceToSqr(lastProgressPos) < 0.14) {
                 handleStall(mc, player, level);
                 return;
@@ -791,8 +799,8 @@ public final class AutoDigController {
 
         switch (state) {
             case PLAN_LAYER -> tickPlanLayer(mc, player, level, cfg);
-            case WALK_TO_CORNER -> tickWalkToCorner(mc, player, level);
-            case WALK_TO_POINT -> tickWalkToPoint(mc, player, level);
+            case WALK_TO_CORNER -> tickWalkToCorner(mc, player, level, cfg);
+            case WALK_TO_POINT -> tickWalkToPoint(mc, player, level, cfg);
             case CORNER_TURN -> tickCornerTurn(mc, player, level);
             case STRAIGHT_LANE -> tickStraightLane(mc, player, level, cfg);
             case DROP_LAYER -> tickDropLayer(mc, player, level, cfg);
@@ -813,35 +821,36 @@ public final class AutoDigController {
             return;
         }
 
-        // Drain next non-empty leg if current layer still has queued legs
+        // 1. Drain next non-empty leg if the current layer spiral still has queued legs
         while (!laneQueue.isEmpty()) {
             LaneLeg next = laneQueue.pollFirst();
             if (legHasRemainingBlocks(level, b, next)) {
-                beginLeg(mc, player, level, next, false);
+                beginLeg(mc, player, level, next, false, false);
                 return;
             }
         }
 
-        // If any deferred failed-break blocks are waiting on the current band, retry them before dropping!
+        // 2. If any deferred failed-break blocks are waiting, retry them before leaving this band
         if (!deferredRetryQueue.isEmpty() && tryStartDeferredRetry(mc, player, level, true)) {
             return;
         }
 
-        // Check if current band still has any isolated remaining blocks (e.g. cave pockets / behind obstacles)
-        if (activeFloorY != Integer.MIN_VALUE && activeTopY != Integer.MIN_VALUE) {
-            BlockPos straggler = findNearestRemainingBlock(level, b, player.position(), true);
-            if (straggler != null) {
-                // Build a short 1-block cleanup leg or walk straight to it
-                if (player.position().distanceToSqr(straggler.getX() + 0.5, player.getY(), straggler.getZ() + 0.5) <= 3.2 * 3.2) {
+        // 3. ONLY after a full layer spiral has actually run & completed, clean up a handful of leftover stragglers
+        //    (e.g. pockets across a cave or behind lava). Never hijack before the spiral has even run!
+        if (activeLayerSpiralBuilt && activeFloorY != Integer.MIN_VALUE && activeTopY != Integer.MIN_VALUE) {
+            int remInBand = countRemainingInBand(level, b, activeFloorY, activeTopY, 15);
+            if (remInBand > 0 && remInBand <= 14) {
+                BlockPos straggler = findNearestRemainingBlock(level, b, player.position(), true);
+                if (straggler != null) {
                     beginRetryOrCleanupBlock(mc, player, level, straggler, false);
-                } else {
-                    navigateToBlock(mc, player, level, straggler);
+                    return;
                 }
-                return;
             }
+            // Band done (or many blocks still left — rebuild a fresh spiral below!)
+            activeLayerSpiralBuilt = false;
         }
 
-        // Locate highest remaining Y inside bounds
+        // 4. Find highest remaining Y inside bounds
         int topY = findHighestRemainingY(level, b);
         if (topY == Integer.MIN_VALUE) {
             if (!deferredRetryQueue.isEmpty() && tryStartDeferredRetry(mc, player, level, true)) {
@@ -850,72 +859,93 @@ public final class AutoDigController {
             recomputeStats(level, false);
             if (cachedRemainingDigBlocks <= 0) {
                 finishDigging(mc);
+            } else if (layerSkipCount++ < 3) {
+                skippedUntilTick.clear();
+                pauseTicks = randomRange(4, 9);
             } else {
-                if (layerSkipCount++ < 3) {
-                    skippedUntilTick.clear();
-                    pauseTicks = randomRange(4, 9);
-                } else {
-                    pauseWithNotice(mc, "§e[Sleek] Digger paused — remaining blocks unreachable");
-                }
+                pauseWithNotice(mc, "§e[Sleek] Digger paused — remaining blocks unreachable");
             }
             return;
         }
 
-        // 2-high layer band (matching real recording: feetY + headY cleared together),
-        // or 1-high if only 1 Y remains at the bottom (or rare natural variation like user's Y=107!)
+        // 5. Choose a 2-high horizontal layer band (matching real recording: feetY + headY cleared together!)
         int bandFloorY = Math.max(b[1], topY - 1);
         int bandTopY = topY;
         int feetY = player.getBlockY();
 
-        // If player is ALREADY standing at topY (1-high layer like user's Y=107 when stepping down 1 block)
-        if (feetY == topY && topY > b[1] && hasSolidFloorUnderBand(level, b, topY)) {
-            // Keep 2-high unless we are specifically standing right at topY with solid ground beneath
-            if (layersCompleted > 0 && RNG.nextDouble() < 0.22) {
-                bandFloorY = topY;
-            }
+        // Occasionally do a 1-high layer if standing right at topY with solid ground beneath (just like user's Y=107)
+        if (feetY == topY && topY > b[1] && layersCompleted > 0 && hasSolidFloorUnderBand(level, b, topY)
+                && RNG.nextDouble() < 0.22) {
+            bandFloorY = topY;
         }
 
-        // If player is ABOVE this band, walk diagonally to a safe corner and drop down cleanly!
+        // 6. If player is ABOVE bandFloorY, walk diagonally to a safe corner and drop down cleanly!
         if (feetY > bandFloorY) {
-            BlockPos dropCorner = pickDropCorner(level, player, b, feetY, bandFloorY);
+            BlockPos dropCorner = pickDropCorner(level, player, b, bandTopY, bandFloorY);
             if (dropCorner != null) {
                 double horizDist = Math.hypot(
                         player.getX() - (dropCorner.getX() + 0.5),
                         player.getZ() - (dropCorner.getZ() + 0.5));
-                if (horizDist <= 0.55 && canSafelyDropAt(level, dropCorner.getX(), feetY, dropCorner.getZ(), bandFloorY)) {
-                    activeFloorY = bandFloorY;
-                    activeTopY = bandTopY;
-                    beginDropLayer(mc, player, dropCorner.getX(), dropCorner.getZ(), bandFloorY);
+                if (horizDist <= 0.30 && Math.abs(player.getBlockY() - dropCorner.getY()) <= 1
+                        && canSafelyDropAt(level, dropCorner.getX(), player.getBlockY(), dropCorner.getZ(), bandFloorY)) {
+                    beginDropLayer(mc, player, dropCorner.getX(), dropCorner.getZ(), bandFloorY, bandTopY);
                     return;
                 }
-                // Walk straight diagonally across the flat cleared floor to the drop corner (just like recording t=2012..2038!)
-                activeFloorY = bandFloorY;
-                activeTopY = bandTopY;
-                startWalkToCorner(mc, player, level, dropCorner, true, bandFloorY);
+                startWalkToCorner(mc, player, level, dropCorner, true, bandFloorY, bandTopY);
                 return;
             }
-            // Fallback: drop right where we stand if safe
             if (canSafelyDropAt(level, player.getBlockX(), feetY, player.getBlockZ(), bandFloorY)) {
-                activeFloorY = bandFloorY;
-                activeTopY = bandTopY;
-                beginDropLayer(mc, player, player.getBlockX(), player.getBlockZ(), bandFloorY);
+                beginDropLayer(mc, player, player.getBlockX(), player.getBlockZ(), bandFloorY, bandTopY);
                 return;
             }
+            // Last resort: clamp bandFloorY to feetY - 1
             bandFloorY = Math.max(b[1], Math.min(bandFloorY, feetY - 1));
+        } else if (feetY < bandFloorY - 1) {
+            // Player is below the highest hill/pocket (e.g. cave or slope): climb back up to top band or target nearest block
+            BlockPos climbCorner = pickDropCorner(level, player, b, bandTopY, bandFloorY);
+            if (climbCorner != null && HumanNavigator.navigateToPrecise(level, player, climbCorner)) {
+                walkingForTarget = climbCorner;
+                cornerWalkGoal = climbCorner;
+                cornerWalkShouldDrop = true;
+                cornerWalkDropFloorY = bandFloorY;
+                cornerWalkDropTopY = bandTopY;
+                state = State.WALK_TO_POINT;
+                statusText = "CLIMBING UP";
+                return;
+            }
+            // If top pocket is unreachable from below, work at player's reachable elevation band
+            bandFloorY = Math.max(b[1], feetY);
+            bandTopY = Math.min(b[4], Math.max(bandFloorY, feetY + 1));
         }
 
-        // Occasionally flip CW/CCW across layers so movement isn't robotic
+        // 7. Build and launch the unbroken shrinking-box inward perimeter spiral!
+        launchSpiralForBand(mc, player, level, b, bandFloorY, bandTopY,
+                pickNearestCornerIndex(b, player.getX(), player.getZ()), cfg.dig3x3Mode, false);
+    }
+
+    private static void launchSpiralForBand(Minecraft mc, LocalPlayer player, ClientLevel level,
+                                            int[] b, int floorY, int topY,
+                                            int startCorner, boolean use3x3, boolean fromDrop) {
         if (layersCompleted > 0 && RNG.nextDouble() < 0.35) {
             spiralClockwise = !spiralClockwise;
         }
-        activeFloorY = bandFloorY;
-        activeTopY = bandTopY;
-        int startCorner = pickNearestCornerIndex(b, player.getX(), player.getZ());
-        buildContinuousInwardSpiral(b, bandFloorY, bandTopY, startCorner, spiralClockwise, cfg.dig3x3Mode);
+        activeFloorY = floorY;
+        activeTopY = topY;
+        activeLayerSpiralBuilt = true;
+        buildContinuousInwardSpiral(b, floorY, topY, startCorner, spiralClockwise, use3x3);
         layersCompleted++;
         updateThoughtPreview();
 
-        if (laneQueue.isEmpty()) {
+        LaneLeg first = null;
+        while (!laneQueue.isEmpty()) {
+            LaneLeg cand = laneQueue.pollFirst();
+            if (legHasRemainingBlocks(level, b, cand)) {
+                first = cand;
+                break;
+            }
+        }
+        if (first == null) {
+            activeLayerSpiralBuilt = false;
             BlockPos fallback = findNearestRemainingBlock(level, b, player.position(), false);
             if (fallback != null) {
                 navigateToBlock(mc, player, level, fallback);
@@ -924,21 +954,12 @@ public final class AutoDigController {
             }
             return;
         }
-
-        while (!laneQueue.isEmpty()) {
-            LaneLeg first = laneQueue.pollFirst();
-            if (legHasRemainingBlocks(level, b, first)) {
-                beginLeg(mc, player, level, first, false);
-                return;
-            }
-        }
-        statusText = "PLANNING LAYER";
+        beginLeg(mc, player, level, first, fromDrop, fromDrop);
     }
 
     /**
-     * Builds a TRUE unbroken shrinking-box inward perimeter spiral where each leg ends at the corner
-     * and the next leg starts 1 block forward in the new direction — zero overlapping 4th legs,
-     * zero gaps, zero A* jumps between rings!
+     * Unbroken shrinking-box inward perimeter spiral: each leg ends at the corner cell and the
+     * next leg begins 1 block forward in the new direction — zero overlapping 4th legs and zero gaps.
      */
     private static void buildContinuousInwardSpiral(int[] b, int floorY, int topY,
                                                     int startCorner, boolean clockwise, boolean use3x3) {
@@ -949,7 +970,6 @@ public final class AutoDigController {
         int z0 = b[2];
         int z1 = b[5];
 
-        // For 3x3 area pickaxes, inset 1 block when region >= 3 wide so we don't mine outside bounds
         if (use3x3) {
             if (x1 - x0 >= 2) { x0++; x1--; }
             if (z1 - z0 >= 2) { z0++; z1--; }
@@ -962,19 +982,19 @@ public final class AutoDigController {
             int sx, sz, ex, ez, dx, dz;
             if (clockwise) {
                 switch (corner) {
-                    case 0 -> { // NW -> NE (East along z0), then shrink z0
+                    case 0 -> { // NW -> NE (East along z0), shrink z0
                         sx = x0; sz = z0; ex = x1; ez = z0; dx = 1; dz = 0;
                         z0 += step;
                     }
-                    case 1 -> { // NE -> SE (South along x1), then shrink x1
+                    case 1 -> { // NE -> SE (South along x1), shrink x1
                         sx = x1; sz = z0; ex = x1; ez = z1; dx = 0; dz = 1;
                         x1 -= step;
                     }
-                    case 2 -> { // SE -> SW (West along z1), then shrink z1
+                    case 2 -> { // SE -> SW (West along z1), shrink z1
                         sx = x1; sz = z1; ex = x0; ez = z1; dx = -1; dz = 0;
                         z1 -= step;
                     }
-                    default -> { // SW -> NW (North along x0), then shrink x0
+                    default -> { // SW -> NW (North along x0), shrink x0
                         sx = x0; sz = z1; ex = x0; ez = z0; dx = 0; dz = -1;
                         x0 += step;
                     }
@@ -982,19 +1002,19 @@ public final class AutoDigController {
                 corner = (corner + 1) & 3;
             } else {
                 switch (corner) {
-                    case 0 -> { // NW -> SW (South along x0), then shrink x0
+                    case 0 -> { // NW -> SW (South along x0), shrink x0
                         sx = x0; sz = z0; ex = x0; ez = z1; dx = 0; dz = 1;
                         x0 += step;
                     }
-                    case 3 -> { // SW -> SE (East along z1), then shrink z1
+                    case 3 -> { // SW -> SE (East along z1), shrink z1
                         sx = x0; sz = z1; ex = x1; ez = z1; dx = 1; dz = 0;
                         z1 -= step;
                     }
-                    case 2 -> { // SE -> NE (North along x1), then shrink x1
+                    case 2 -> { // SE -> NE (North along x1), shrink x1
                         sx = x1; sz = z1; ex = x1; ez = z0; dx = 0; dz = -1;
                         x1 -= step;
                     }
-                    default -> { // NE -> NW (West along z0), then shrink z0
+                    default -> { // NE -> NW (West along z0), shrink z0
                         sx = x1; sz = z0; ex = x0; ez = z0; dx = -1; dz = 0;
                         z0 += step;
                     }
@@ -1006,43 +1026,54 @@ public final class AutoDigController {
     }
 
     private static void beginLeg(Minecraft mc, LocalPlayer player, ClientLevel level,
-                                 LaneLeg leg, boolean seamlessFromPrevCorner) {
+                                 LaneLeg leg, boolean seamlessFromCorner, boolean fromDrop) {
         activeLeg = leg;
         legsCompleted++;
-        legZeroWorkTicks = 0;
+        legStuckTicks = 0;
+        lastLegAlong = alongProgress(player.getX(), player.getZ(), leg);
         caveAirTicks = 0;
         activeTargetPos = findNextBlockOnLeg(level, leg, player);
         updateThoughtPreview();
 
-        // Re-sample natural human variation per leg (never mechanical or identical)
+        // Re-sample natural human variation per leg
         legBasePitch = sampleHumanLanePitch(leg);
         currentTargetPitch = legBasePitch;
-        laneCrossBias = (RNG.nextDouble() - 0.5) * 0.24; // subtle ±0.12 block drift off centerline
-        legCornerLead = 0.58 + RNG.nextDouble() * 0.42;  // natural variation in when we lean into corners
-        yawDriftDeg = (float) ((RNG.nextDouble() - 0.5) * 1.6);
+        laneCrossBias = (RNG.nextDouble() - 0.5) * 0.22; // subtle ±0.11 block drift off centerline
+        legCornerLead = 0.38 + RNG.nextDouble() * 0.30;  // turn right as we enter the corner cell (0.38..0.68)
+        yawDriftDeg = (float) ((RNG.nextDouble() - 0.5) * 1.5);
         pitchDriftDeg = (float) ((RNG.nextDouble() - 0.5) * 1.4);
         nextDriftChangeTick = (int) (localTick + randomRange(16, 48));
 
-        // Only walk to lane start when NOT seamlessly flowing from the previous spiral corner
-        if (!seamlessFromPrevCorner) {
+        // Only walk to lane start when NOT flowing directly from a corner or drop
+        if (!seamlessFromCorner) {
             double crossErr = Math.abs(signedCrossTrackError(player.getX(), player.getZ(), leg));
             double along = alongProgress(player.getX(), player.getZ(), leg);
-            boolean alignedOnLane = crossErr <= 1.35 && along >= -1.8 && along <= leg.length() + 1.0;
+            boolean alignedOnLane = crossErr <= 1.25 && along >= -1.8 && along <= leg.length() + 1.0;
             if (!alignedOnLane) {
-                BlockPos approach = new BlockPos(leg.startX(), leg.floorY(), leg.startZ());
-                startWalkToCorner(mc, player, level, approach, false, leg.floorY());
-                return;
+                BlockPos approach = findStandableApproachPos(level, leg);
+                if (approach != null) {
+                    boolean shouldDrop = approach.getY() > leg.floorY()
+                            && canSafelyDropAt(level, approach.getX(), approach.getY(), approach.getZ(), leg.floorY());
+                    startWalkToCorner(mc, player, level, approach, shouldDrop, leg.floorY(), leg.topY());
+                    return;
+                } else if (activeTargetPos != null) {
+                    navigateToBlock(mc, player, level, activeTargetPos);
+                    return;
+                }
             }
         }
 
         // Smooth variable ~7-tick bell-curve turn toward this leg's cardinal direction —
-        // KEEP HOLDING W + LMB RIGHT THROUGH THE CORNER just like the recording!
+        // KEEP HOLDING W + LMB RIGHT THROUGH THE CORNER (with brief corner-hugging A/D like recording k=3!)
         float targetYaw = leg.cardinalYaw() + yawDriftDeg;
         float yawDiff = Math.abs(Mth.wrapDegrees(targetYaw - player.getYRot()));
-        if (yawDiff > 9.0f) {
-            boolean keepDigging = seamlessFromPrevCorner || holdingLmb;
+        float pitchDiff = Math.abs(currentTargetPitch - player.getXRot());
+        if (yawDiff > 9.0f || pitchDiff > 12.0f) {
+            boolean keepDigging = seamlessFromCorner || holdingLmb;
             boolean keepW = isSafeStepAhead(level, player, leg.dirX(), leg.dirZ());
-            startCornerTurn(player, targetYaw, currentTargetPitch, State.STRAIGHT_LANE, keepDigging, keepW);
+            boolean horizontalSpiralCorner = seamlessFromCorner && !fromDrop;
+            startCornerTurn(player, targetYaw, currentTargetPitch, State.STRAIGHT_LANE,
+                    keepDigging, keepW, horizontalSpiralCorner);
         } else {
             state = State.STRAIGHT_LANE;
             statusText = "MINING LANE";
@@ -1052,11 +1083,12 @@ public final class AutoDigController {
     // ---------------- State: WALK_TO_CORNER (smooth diagonal floor walk between layers!) ----------------
 
     private static void startWalkToCorner(Minecraft mc, LocalPlayer player, ClientLevel level,
-                                          BlockPos goal, boolean dropOnArrive, int dropFloor) {
+                                          BlockPos goal, boolean dropOnArrive, int dropFloor, int dropTop) {
         releaseLmb(mc);
         cornerWalkGoal = goal.immutable();
         cornerWalkShouldDrop = dropOnArrive;
         cornerWalkDropFloorY = dropFloor;
+        cornerWalkDropTopY = dropTop;
         cornerWalkTicks = 0;
         cornerWalkStuckTicks = 0;
         cornerWalkLastPos = player.position();
@@ -1064,17 +1096,16 @@ public final class AutoDigController {
         state = State.WALK_TO_CORNER;
         statusText = dropOnArrive ? "TO DROP CORNER" : "TO LANE START";
 
-        // Smooth quick turn toward corner before walking straight across the cleared floor
         double dx = (goal.getX() + 0.5) - player.getX();
         double dz = (goal.getZ() + 0.5) - player.getZ();
         float yawToGoal = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         float walkPitch = (float) (24.0 + RNG.nextDouble() * 10.0);
         if (Math.abs(Mth.wrapDegrees(yawToGoal - player.getYRot())) > 16.0f) {
-            startCornerTurn(player, yawToGoal, walkPitch, State.WALK_TO_CORNER, false, false);
+            startCornerTurn(player, yawToGoal, walkPitch, State.WALK_TO_CORNER, false, false, false);
         }
     }
 
-    private static void tickWalkToCorner(Minecraft mc, LocalPlayer player, ClientLevel level) {
+    private static void tickWalkToCorner(Minecraft mc, LocalPlayer player, ClientLevel level, SleekConfig cfg) {
         releaseLmb(mc);
         if (cornerWalkGoal == null) {
             state = State.PLAN_LAYER;
@@ -1088,23 +1119,31 @@ public final class AutoDigController {
         double dz = gz - player.getZ();
         double dist = Math.hypot(dx, dz);
 
-        // Arrived at corner!
-        if (dist <= 0.45) {
+        // Center tightly on drop corners (<= 0.25 blocks) so straight-down aim ALWAYS hits the corner block underfoot!
+        double arriveTol = cornerWalkShouldDrop ? 0.25 : 0.48;
+        if (dist <= arriveTol) {
             releaseMoveKeys(mc);
             BlockPos reached = cornerWalkGoal;
             boolean doDrop = cornerWalkShouldDrop;
             int dropY = cornerWalkDropFloorY;
+            int dropTop = cornerWalkDropTopY;
             clearCornerWalkState();
             if (doDrop && player.getBlockY() > dropY) {
                 if (canSafelyDropAt(level, reached.getX(), player.getBlockY(), reached.getZ(), dropY)) {
-                    beginDropLayer(mc, player, reached.getX(), reached.getZ(), dropY);
+                    beginDropLayer(mc, player, reached.getX(), reached.getZ(), dropY, dropTop);
                 } else {
-                    state = State.PLAN_LAYER;
+                    int[] b = getDigBounds();
+                    if (b != null) {
+                        launchSpiralForBand(mc, player, level, b, dropY, dropTop,
+                                pickNearestCornerIndex(b, player.getX(), player.getZ()), cfg.dig3x3Mode, false);
+                    } else {
+                        state = State.PLAN_LAYER;
+                    }
                 }
             } else if (activeLeg != null) {
                 float targetYaw = activeLeg.cardinalYaw() + yawDriftDeg;
                 if (Math.abs(Mth.wrapDegrees(targetYaw - player.getYRot())) > 10.0f) {
-                    startCornerTurn(player, targetYaw, legBasePitch, State.STRAIGHT_LANE, false, false);
+                    startCornerTurn(player, targetYaw, legBasePitch, State.STRAIGHT_LANE, false, false, false);
                 } else {
                     state = State.STRAIGHT_LANE;
                 }
@@ -1114,10 +1153,11 @@ public final class AutoDigController {
             return;
         }
 
-        // Check if path ahead is blocked by a solid wall, hole, lava, or water -> fallback to A* navigator!
+        // Fall back to A* navigator ONLY if straight line is genuinely blocked by walls/holes/lava/height step
         double ndx = dx / dist;
         double ndz = dz / dist;
         boolean straightBlocked = isDirectWalkBlocked(level, player, ndx, ndz)
+                || Math.abs(player.getBlockY() - cornerWalkGoal.getY()) > 1
                 || cornerWalkTicks > 95
                 || cornerWalkStuckTicks > 12;
 
@@ -1125,46 +1165,61 @@ public final class AutoDigController {
             BlockPos fallbackGoal = cornerWalkGoal;
             boolean doDrop = cornerWalkShouldDrop;
             int dropY = cornerWalkDropFloorY;
+            int dropTop = cornerWalkDropTopY;
             releaseMoveKeys(mc);
             clearCornerWalkState();
-            if (HumanNavigator.navigateTo(level, player, fallbackGoal)) {
+            boolean navStarted = doDrop
+                    ? HumanNavigator.navigateToPrecise(level, player, fallbackGoal)
+                    : HumanNavigator.navigateTo(level, player, fallbackGoal);
+            if (navStarted) {
                 walkingForTarget = fallbackGoal;
                 cornerWalkShouldDrop = doDrop;
                 cornerWalkDropFloorY = dropY;
+                cornerWalkDropTopY = dropTop;
                 cornerWalkGoal = fallbackGoal;
                 state = State.WALK_TO_POINT;
                 statusText = "NAVIGATING";
+            } else if (doDrop) {
+                // If that corner wasn't reachable, drop right where we stand if safe, or start spiral directly!
+                int[] b = getDigBounds();
+                if (canSafelyDropAt(level, player.getBlockX(), player.getBlockY(), player.getBlockZ(), dropY)) {
+                    beginDropLayer(mc, player, player.getBlockX(), player.getBlockZ(), dropY, dropTop);
+                } else if (b != null) {
+                    launchSpiralForBand(mc, player, level, b, Math.max(b[1], Math.min(dropY, player.getBlockY() - 1)),
+                            dropTop, pickNearestCornerIndex(b, player.getX(), player.getZ()), cfg.dig3x3Mode, false);
+                } else {
+                    state = State.PLAN_LAYER;
+                }
+            } else if (activeLeg != null && activeTargetPos != null) {
+                navigateToBlock(mc, player, level, activeTargetPos);
             } else {
                 state = State.PLAN_LAYER;
             }
             return;
         }
 
-        // Track stuckness
-        if (cornerWalkLastPos != null && player.position().distanceToSqr(cornerWalkLastPos) < 0.0025) {
+        if (cornerWalkLastPos != null && player.position().distanceToSqr(cornerWalkLastPos) < 0.0020) {
             cornerWalkStuckTicks++;
         } else {
             cornerWalkStuckTicks = 0;
         }
         cornerWalkLastPos = player.position();
 
-        // Smooth human gaze toward corner (and start pitching down smoothly over the last 2.2 blocks if dropping,
-        // just like the recording t=2030..2044!)
+        // Smooth gaze toward corner (and glide pitch downward over the last 2 blocks when dropping!)
         float desiredYaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         float desiredPitch;
-        if (cornerWalkShouldDrop && dist < 2.2) {
-            double f = 1.0 - Mth.clamp((dist - 0.45) / 1.75, 0.0, 1.0);
-            desiredPitch = (float) Mth.lerp(f, 28.0, 74.0);
+        if (cornerWalkShouldDrop && dist < 2.0) {
+            double f = 1.0 - Mth.clamp((dist - 0.25) / 1.75, 0.0, 1.0);
+            desiredPitch = (float) Mth.lerp(f, 28.0, 78.0);
         } else {
             desiredPitch = (float) (25.0 + pitchDriftDeg);
         }
 
         float dYaw = Mth.wrapDegrees(desiredYaw - player.getYRot());
         float dPitch = desiredPitch - player.getXRot();
-        // Keep mouse dead-still during mid-walk straight stretches (matches t=2022..2027 dy=0, dp=0!)
-        if (Math.abs(dYaw) > 3.0f || Math.abs(dPitch) > 3.0f) {
-            float nextYaw = player.getYRot() + Mth.clamp(dYaw * 0.35f, -9.0f, 9.0f);
-            float nextPitch = Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.32f, -6.0f, 6.0f), -89.0f, 89.0f);
+        if (Math.abs(dYaw) > 2.8f || Math.abs(dPitch) > 2.8f) {
+            float nextYaw = player.getYRot() + Mth.clamp(dYaw * 0.38f, -10.0f, 10.0f);
+            float nextPitch = Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.34f, -7.0f, 7.0f), -89.5f, 89.5f);
             HumanLookController.applyQuantizedRotation(player, nextYaw, nextPitch, false);
         }
 
@@ -1173,7 +1228,8 @@ public final class AutoDigController {
         mc.options.keyLeft.setDown(false);
         mc.options.keyRight.setDown(false);
         mc.options.keySprint.setDown(false);
-        mc.options.keyShift.setDown(dist < 0.85 && cornerWalkShouldDrop);
+        // Sneak on final approach to drop corner so we don't overshoot past the corner block center!
+        mc.options.keyShift.setDown(cornerWalkShouldDrop && dist < 0.75);
         mc.options.keyJump.setDown(player.isInWater() && player.isUnderWater());
     }
 
@@ -1187,11 +1243,9 @@ public final class AutoDigController {
             if (HumanNavigator.isUnsafeFluid(level, p) || HumanNavigator.isUnsafeFluid(level, p.below())) return true;
             if (!player.isInWater() && HumanNavigator.isWaterFluid(level, p)) return true;
             if (p.equals(player.blockPosition())) continue;
-            // Blocked by wall at feet or head
             if (!HumanNavigator.isPassableBlock(level, p) || !HumanNavigator.isPassableBlock(level, p.above())) {
                 return true;
             }
-            // Blocked by a >= 2 block drop hole
             if (HumanNavigator.isPassableBlock(level, p.below()) && HumanNavigator.isPassableBlock(level, p.below(2))) {
                 return true;
             }
@@ -1203,6 +1257,7 @@ public final class AutoDigController {
         cornerWalkGoal = null;
         cornerWalkShouldDrop = false;
         cornerWalkDropFloorY = Integer.MIN_VALUE;
+        cornerWalkDropTopY = Integer.MIN_VALUE;
         cornerWalkTicks = 0;
         cornerWalkStuckTicks = 0;
         cornerWalkLastPos = null;
@@ -1211,11 +1266,11 @@ public final class AutoDigController {
     // ---------------- State: CORNER_TURN (variable ~7-tick bell curve + overshoot, W+LMB held!) ----------------
 
     private static void startCornerTurn(LocalPlayer player, float goalYaw, float goalPitch,
-                                        State nextState, boolean keepLmb, boolean keepW) {
+                                        State nextState, boolean keepLmb, boolean keepW, boolean isSpiralCorner) {
         turnStartYaw = player.getYRot();
         turnStartPitch = player.getXRot();
         turnGoalYaw = goalYaw;
-        turnGoalPitch = Mth.clamp(goalPitch, -89.0f, 89.0f);
+        turnGoalPitch = Mth.clamp(goalPitch, -89.5f, 89.5f);
         turnDeltaYaw = Mth.wrapDegrees(turnGoalYaw - turnStartYaw);
         turnDeltaPitch = turnGoalPitch - turnStartPitch;
         turnElapsedTicks = 0;
@@ -1224,12 +1279,12 @@ public final class AutoDigController {
         turnHoldW = keepW;
 
         float mag = Math.abs(turnDeltaYaw);
-        // Skewed duration around user's real 48-turn median (7 ticks, range 5..13)
+        // Skewed duration around real recorded 48-turn median (7 ticks, range 5..13)
         int baseDur;
         double r = RNG.nextDouble();
         if (r < 0.18) baseDur = randomRange(5, 6);        // snappy flick
         else if (r < 0.78) baseDur = randomRange(6, 9);   // typical human 90° turn
-        else baseDur = randomRange(9, 13);                // wider relaxed turn
+        else baseDur = randomRange(9, 13);                // relaxed/wider turn
         if (mag < 35.0f && Math.abs(turnDeltaPitch) < 30.0f) baseDur = Math.max(4, baseDur - 2);
         else if (mag > 125.0f) baseDur = Math.min(15, baseDur + 2);
         turnDurationTicks = baseDur;
@@ -1241,22 +1296,26 @@ public final class AutoDigController {
         if (mag >= 40.0f && RNG.nextDouble() < 0.62) {
             float sign = Math.signum(turnDeltaYaw);
             float scale = Math.min(1.25f, mag / 90.0f);
-            turnOvershootDeg = sign * (float) ((2.0 + RNG.nextDouble() * 7.5) * scale);
+            turnOvershootDeg = sign * (float) ((2.0 + RNG.nextDouble() * 7.2) * scale);
             turnSettleTicks = randomRange(2, 5);
-        } else if (mag >= 40.0f && RNG.nextDouble() < 0.30) {
+        } else if (mag >= 40.0f && RNG.nextDouble() < 0.28) {
             float sign = Math.signum(turnDeltaYaw);
-            turnOvershootDeg = -sign * (float) (1.5 + RNG.nextDouble() * 3.8);
+            turnOvershootDeg = -sign * (float) (1.5 + RNG.nextDouble() * 3.5);
             turnSettleTicks = randomRange(2, 4);
         } else {
             turnOvershootDeg = 0.0f;
             turnSettleTicks = 0;
         }
 
-        // Occasional brief A/D corner-hugging tap (~22% of 90° corners, like recorded k=3!)
-        if (keepW && mag >= 60.0f && RNG.nextDouble() < 0.22) {
-            turnStrafeHint = turnDeltaYaw > 0 ? -1 : 1;
+        // Corner-hugging A/D strafe during 90° spiral turns (matches recorded k=3 W+A on CW corners!)
+        // On a CW (+90° right) turn, holding A (-1) keeps sliding into the corner cell while turning!
+        // On a CCW (-90° left) turn, holding D (+1) keeps sliding into the corner cell while turning!
+        if (isSpiralCorner && keepW && mag >= 55.0f) {
+            turnCornerStrafeDir = turnDeltaYaw > 0 ? -1 : 1;
+            turnCornerStrafeTicks = randomRange(2, 4);
         } else {
-            turnStrafeHint = 0;
+            turnCornerStrafeDir = 0;
+            turnCornerStrafeTicks = 0;
         }
 
         state = State.CORNER_TURN;
@@ -1266,15 +1325,15 @@ public final class AutoDigController {
     private static void tickCornerTurn(Minecraft mc, LocalPlayer player, ClientLevel level) {
         turnElapsedTicks++;
 
-        // Keep LMB held seamlessly across corners whenever crosshair is on a safe target inside our layer!
-        // (Strictly NEVER digs below activeFloorY!)
+        // Keep LMB held seamlessly across corners ONLY when crosshair is safe inside our active layer
         if (turnHoldLmb && isLiveCrosshairSafeToBreak(mc, player, level)) {
             pressLmb(mc);
+            trackActiveMiningBlock(mc, player, level);
         } else {
             releaseLmb(mc);
         }
 
-        // Keep W held right through the corner (just like recording k=1 on every corner!) as long as footing is safe
+        // Keep W held right through the corner (just like recording k=1/k=3 on every corner!)
         boolean safeForward = false;
         if (turnHoldW) {
             double rad = Math.toRadians(player.getYRot());
@@ -1289,9 +1348,16 @@ public final class AutoDigController {
             mc.options.keyUp.setDown(true);
             mc.options.keyDown.setDown(false);
             mc.options.keySprint.setDown(false);
-            boolean briefStrafe = turnStrafeHint != 0 && turnElapsedTicks >= 2 && turnElapsedTicks <= 4;
-            mc.options.keyLeft.setDown(briefStrafe && turnStrafeHint < 0);
-            mc.options.keyRight.setDown(briefStrafe && turnStrafeHint > 0);
+            boolean doCornerStrafe = turnCornerStrafeDir != 0
+                    && turnElapsedTicks >= 1 && turnElapsedTicks <= turnCornerStrafeTicks;
+            if (doCornerStrafe && activeLeg != null) {
+                // Never overshoot past the new leg's centerline on inner rings (where Ring 1 behind us is open air!)
+                double nextCross = signedCrossTrackError(player.getX(), player.getZ(), activeLeg);
+                if (turnCornerStrafeDir < 0 && nextCross <= 0.05) doCornerStrafe = false;
+                if (turnCornerStrafeDir > 0 && nextCross >= -0.05) doCornerStrafe = false;
+            }
+            mc.options.keyLeft.setDown(doCornerStrafe && turnCornerStrafeDir < 0);
+            mc.options.keyRight.setDown(doCornerStrafe && turnCornerStrafeDir > 0);
         } else {
             mc.options.keyUp.setDown(false);
             mc.options.keyLeft.setDown(false);
@@ -1303,27 +1369,24 @@ public final class AutoDigController {
         if (turnElapsedTicks <= turnDurationTicks) {
             double u = Math.min(1.0, (double) turnElapsedTicks / Math.max(1, turnDurationTicks));
             double t = Math.pow(u, turnSkewExp);
-            // Smooth quintic bell curve (zero snap at start/end, brisk peak in middle)
             double s = t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
             float peakTargetYaw = turnDeltaYaw + turnOvershootDeg;
             double bow = Math.sin(u * Math.PI) * ((RNG.nextDouble() - 0.5) * 1.4);
             desiredYaw = turnStartYaw + (float) (peakTargetYaw * s);
-            desiredPitch = Mth.clamp(turnStartPitch + (float) (turnDeltaPitch * s + bow), -89.0f, 89.0f);
+            desiredPitch = Mth.clamp(turnStartPitch + (float) (turnDeltaPitch * s + bow), -89.5f, 89.5f);
         } else if (turnSettleTicks > 0 && turnElapsedTicks <= turnDurationTicks + turnSettleTicks) {
             double u = (double) (turnElapsedTicks - turnDurationTicks) / Math.max(1, turnSettleTicks);
             double s = u * u * (3.0 - 2.0 * u);
             float fromYaw = turnStartYaw + turnDeltaYaw + turnOvershootDeg;
             desiredYaw = fromYaw + (float) (-turnOvershootDeg * s);
-            desiredPitch = Mth.clamp(turnGoalPitch + (float) ((RNG.nextDouble() - 0.5) * 0.25), -89.0f, 89.0f);
+            desiredPitch = Mth.clamp(turnGoalPitch + (float) ((RNG.nextDouble() - 0.5) * 0.25), -89.5f, 89.5f);
         } else {
             mc.options.keyLeft.setDown(false);
             mc.options.keyRight.setDown(false);
             state = turnNextState;
-            // Flow straight into STRAIGHT_LANE with zero pause (matches real recording!)
             return;
         }
 
-        // urgent=true lets the bell curve hit realistic 15-26 deg/tick peak speeds smoothly across render frames
         HumanLookController.applyQuantizedRotation(player, desiredYaw, desiredPitch, true);
     }
 
@@ -1341,15 +1404,13 @@ public final class AutoDigController {
             return;
         }
 
-        // Check if we unexpectedly fell below the active floor (into a cave/pit)
+        // Check if we unexpectedly fell below the active floor (into a deep cave/pit)
         if (player.getBlockY() < activeFloorY - 1 && !player.isInWater()) {
             releaseLmb(mc);
             releaseMoveKeys(mc);
-            BlockPos recoveryTarget = findNearestRemainingBlock(level, b, player.position(), false);
-            if (recoveryTarget != null) {
-                navigateToBlock(mc, player, level, recoveryTarget);
-                return;
-            }
+            activeLeg = null;
+            activeLayerSpiralBuilt = false;
+            laneQueue.clear();
             state = State.PLAN_LAYER;
             return;
         }
@@ -1359,26 +1420,41 @@ public final class AutoDigController {
             return;
         }
 
-        // 2. Check if this leg is finished -> flow SEAMLESSLY into the next corner turn while holding W+LMB!
+        // 2. Check if this leg is finished -> flow SEAMLESSLY into the next 90° corner turn while holding W+LMB!
         double along = alongProgress(player.getX(), player.getZ(), activeLeg);
+        int curIdx = Mth.clamp((int) Math.floor(along + 0.5), -1, activeLeg.length());
         activeTargetPos = findNextBlockOnLeg(level, activeLeg, player);
         boolean endColumnClear = !columnHasDiggableBlock(level, b, activeLeg.endX(), activeLeg.endZ(),
                 activeLeg.floorY(), activeLeg.topY());
-        boolean atTurnWindow = (along >= activeLeg.length() - legCornerLead && endColumnClear && activeTargetPos == null)
-                || (along >= activeLeg.length() - 0.12 && endColumnClear);
-        if (atTurnWindow || (activeTargetPos == null && along >= activeLeg.length() - 0.35) || legZeroWorkTicks > 50) {
+        double remDist = activeLeg.length() - along;
+
+        boolean atTurnWindow = endColumnClear
+                && ((remDist <= legCornerLead && activeTargetPos == null) || remDist <= 0.16);
+        if (atTurnWindow || (activeTargetPos == null && remDist <= 0.25)) {
             finishCurrentLeg(mc, player, level, b);
             return;
         }
 
-        // 3. Rare natural micro-breath only after long continuous stretches (never mid-corner)
+        // Track forward progress along the lane (only count stuck ticks if neither moving nor mining!)
+        if (along > lastLegAlong + 0.08 || holdingLmb) {
+            lastLegAlong = Math.max(lastLegAlong, along);
+            legStuckTicks = 0;
+        } else {
+            legStuckTicks++;
+            if (legStuckTicks > 65) {
+                finishCurrentLeg(mc, player, level, b);
+                return;
+            }
+        }
+
+        // 3. Rare natural micro-breath only after long continuous stretches (never near corners!)
         if (cfg.pauseChance > 0.02f && blocksBrokenInRun >= nextPauseAtBlocks
-                && along > 1.2 && along < activeLeg.length() - 1.5) {
-            nextPauseAtBlocks = blocksBrokenInRun + randomRange(45, 110);
+                && along > 1.5 && remDist > 1.8) {
+            nextPauseAtBlocks = blocksBrokenInRun + randomRange(50, 115);
             releaseLmb(mc);
-            if (RNG.nextDouble() < 0.30) {
+            if (RNG.nextDouble() < 0.28) {
                 releaseMoveKeys(mc);
-                pauseTicks = randomRange(5, 16);
+                pauseTicks = randomRange(5, 15);
             } else {
                 pauseTicks = randomRange(1, 3);
             }
@@ -1390,77 +1466,86 @@ public final class AutoDigController {
             nextDriftChangeTick = (int) (localTick + randomRange(16, 48));
             yawDriftDeg = (float) ((RNG.nextDouble() - 0.5) * 1.5);
             pitchDriftDeg = (float) ((RNG.nextDouble() - 0.5) * 2.0);
-            laneCrossBias = (RNG.nextDouble() - 0.5) * 0.24;
+            laneCrossBias = (RNG.nextDouble() - 0.5) * 0.22;
         }
 
-        // 5. Smart adaptive pitch (holds your steady ~32 deg seam pitch on walls; lifts over open air;
-        //    gently corrects if pressed against a block while crosshair is hitting floor or missing it!)
-        boolean hasFeetNext = hasSolidAtDist(level, b, player, activeLeg.dirX(), activeLeg.dirZ(), activeFloorY, 1)
-                || hasSolidAtDist(level, b, player, activeLeg.dirX(), activeLeg.dirZ(), activeFloorY, 2);
-        boolean hasHeadNext = activeTopY > activeFloorY
-                && (hasSolidAtDist(level, b, player, activeLeg.dirX(), activeLeg.dirZ(), activeFloorY + 1, 1)
-                || hasSolidAtDist(level, b, player, activeLeg.dirX(), activeLeg.dirZ(), activeFloorY + 1, 2));
-
-        boolean blockedFeetRightHere = hasSolidAtDist(level, b, player, activeLeg.dirX(), activeLeg.dirZ(), activeFloorY, 1);
+        // 5. Inspect the ACTUAL lane coordinates ahead (NOT player.getBlockX/Z, so slight side drift never aims off-lane!)
+        int next1 = Math.min(activeLeg.length(), Math.max(0, curIdx + 1));
+        int next2 = Math.min(activeLeg.length(), Math.max(0, curIdx + 2));
+        boolean blockedFeetRightHere = isLaneCellDiggable(level, b, activeLeg, next1, activeFloorY);
         boolean blockedHeadRightHere = activeTopY > activeFloorY
-                && hasSolidAtDist(level, b, player, activeLeg.dirX(), activeLeg.dirZ(), activeFloorY + 1, 1);
+                && isLaneCellDiggable(level, b, activeLeg, next1, activeFloorY + 1);
+        boolean hasFeetNext = blockedFeetRightHere || isLaneCellDiggable(level, b, activeLeg, next2, activeFloorY);
+        boolean hasHeadNext = blockedHeadRightHere
+                || (activeTopY > activeFloorY && isLaneCellDiggable(level, b, activeLeg, next2, activeFloorY + 1));
 
         float wantedPitch;
         if (!hasFeetNext && !hasHeadNext) {
             caveAirTicks++;
-            wantedPitch = Mth.clamp(20.0f + pitchDriftDeg, 14.0f, 27.0f);
+            wantedPitch = Mth.clamp(19.0f + pitchDriftDeg, 13.0f, 26.0f);
         } else {
             caveAirTicks = 0;
             if (hasFeetNext && !hasHeadNext) {
                 wantedPitch = Mth.clamp(Math.max(legBasePitch, 35.0f) + pitchDriftDeg, 31.0f, 42.0f);
             } else if (!hasFeetNext) {
-                wantedPitch = Mth.clamp(Math.min(legBasePitch, 22.0f) + pitchDriftDeg, 14.0f, 27.0f);
+                wantedPitch = Mth.clamp(Math.min(legBasePitch, 21.0f) + pitchDriftDeg, 13.0f, 26.0f);
             } else {
-                // Both feet + head blocks ahead — hold steady 28..36 deg seam pitch so one sweep clears both!
-                wantedPitch = Mth.clamp(legBasePitch + pitchDriftDeg, 26.5f, 38.5f);
+                // Both feet + head blocks ahead — hold steady ~28..36° seam pitch!
+                wantedPitch = Mth.clamp(legBasePitch + pitchDriftDeg, 26.5f, 38.0f);
             }
         }
 
-        // If pressed right against a block directly ahead and crosshair is hitting floor (< activeFloorY)
-        // or missing our immediate obstacle, gently bias pitch directly onto that blocking block!
-        if ((blockedFeetRightHere || blockedHeadRightHere) && !isLiveCrosshairSafeToBreak(mc, player, level)) {
+        // Gentle centerline steering (crossErr > 0 = player is RIGHT of center -> steer LEFT = -yaw / A)
+        double crossErr = signedCrossTrackError(player.getX(), player.getZ(), activeLeg) - laneCrossBias;
+        float steerYaw = (float) Mth.clamp(-crossErr * 10.5, -11.0, 11.0);
+        float desiredYaw = activeLeg.cardinalYaw() + yawDriftDeg + steerYaw;
+        boolean forceImmediateAim = false;
+
+        boolean blockedByUnbreakable = isSkippedOrUnbreakableBlockingAhead(level, player, activeLeg);
+        boolean reachablePastUnbreakable = blockedByUnbreakable && activeTargetPos != null
+                && player.getEyePosition().distanceTo(Vec3.atCenterOf(activeTargetPos)) <= ReachCheck.getPlaceReach(4.2);
+
+        // If pressed right against our lane's next block (or aiming past an unbreakable block) and crosshair isn't
+        // hitting a valid layer block, steer directly onto that target block so we never stall!
+        if (reachablePastUnbreakable && !isLiveCrosshairSafeToBreak(mc, player, level)) {
+            float[] ang = computeAngles(player.getEyePosition(), Vec3.atCenterOf(activeTargetPos));
+            desiredYaw = ang[0];
+            wantedPitch = Mth.clamp(ang[1], -60.0f, 65.0f);
+            forceImmediateAim = true;
+        } else if ((blockedFeetRightHere || blockedHeadRightHere) && !isLiveCrosshairSafeToBreak(mc, player, level)) {
             int aimY = blockedHeadRightHere ? (activeFloorY + 1) : activeFloorY;
             BlockPos immediate = new BlockPos(
-                    player.getBlockX() + activeLeg.dirX(),
+                    activeLeg.startX() + activeLeg.dirX() * next1,
                     aimY,
-                    player.getBlockZ() + activeLeg.dirZ());
+                    activeLeg.startZ() + activeLeg.dirZ() * next1);
             if (isInsideBounds(b, immediate) && needsExcavation(level, immediate, level.getBlockState(immediate))) {
                 float[] ang = computeAngles(player.getEyePosition(), Vec3.atCenterOf(immediate));
-                wantedPitch = Mth.clamp(ang[1], 8.0f, 52.0f);
+                desiredYaw = ang[0];
+                wantedPitch = Mth.clamp(ang[1], 6.0f, 56.0f);
+                forceImmediateAim = true;
             }
         }
-        currentTargetPitch = Mth.lerp(0.22f, currentTargetPitch, wantedPitch);
+        currentTargetPitch = forceImmediateAim ? wantedPitch : Mth.lerp(0.24f, currentTargetPitch, wantedPitch);
 
-        // 6. Gentle centerline steering (crossErr > 0 = player is RIGHT of center -> steer LEFT = -yaw / A)
-        double crossErr = signedCrossTrackError(player.getX(), player.getZ(), activeLeg) - laneCrossBias;
-        float steerYaw = (float) Mth.clamp(-crossErr * 9.5, -8.5, 8.5);
-        float desiredYaw = activeLeg.cardinalYaw() + yawDriftDeg + steerYaw;
         float dYaw = Mth.wrapDegrees(desiredYaw - player.getYRot());
         float dPitch = currentTargetPitch - player.getXRot();
 
-        // Keep mouse completely dead-still on most straightaway ticks (matches recording's 55.1% zero-delta ticks!)
-        boolean bigErr = Math.abs(dYaw) > 2.4f || Math.abs(dPitch) > 2.6f;
+        // Keep mouse completely dead-still on most straightaway ticks (~55% still ticks like recording!)
+        boolean bigErr = forceImmediateAim || Math.abs(dYaw) > 2.4f || Math.abs(dPitch) > 2.6f;
         if (tickStillCooldown > 0 && !bigErr) {
             tickStillCooldown--;
         } else if (Math.abs(dYaw) >= 0.22f || Math.abs(dPitch) >= 0.28f) {
-            float stepScale = bigErr ? (0.36f + RNG.nextFloat() * 0.22f) : (0.16f + RNG.nextFloat() * 0.20f);
-            float nextYaw = player.getYRot() + Mth.clamp(dYaw * stepScale, -6.5f, 6.5f);
-            float nextPitch = Mth.clamp(player.getXRot() + Mth.clamp(dPitch * stepScale, -4.5f, 4.5f), -89.0f, 89.0f);
-            HumanLookController.applyQuantizedRotation(player, nextYaw, nextPitch, false);
+            float stepScale = bigErr ? (0.42f + RNG.nextFloat() * 0.20f) : (0.16f + RNG.nextFloat() * 0.20f);
+            float nextYaw = player.getYRot() + Mth.clamp(dYaw * stepScale, -7.5f, 7.5f);
+            float nextPitch = Mth.clamp(player.getXRot() + Mth.clamp(dPitch * stepScale, -5.5f, 5.5f), -89.5f, 89.5f);
+            HumanLookController.applyQuantizedRotation(player, nextYaw, nextPitch, forceImmediateAim);
             if (!bigErr && RNG.nextDouble() < 0.65) {
                 tickStillCooldown = randomRange(2, 8);
             }
         }
 
-        // 7. Continuous safe W movement (drop/hole/lava/water checked every tick)
-        boolean blockedByUnbreakableAhead = isSkippedOrUnbreakableBlockingAhead(level, player, activeLeg);
-        if (blockedByUnbreakableAhead) {
-            // An unbreakable/failed block is physically blocking our lane — detour around it onto the next block!
+        // 7. Continuous safe W movement (if blocked by a failed/unbreakable block, mine past it or step around!)
+        if (blockedByUnbreakable && !reachablePastUnbreakable) {
             releaseLmb(mc);
             releaseMoveKeys(mc);
             if (activeTargetPos != null) {
@@ -1471,7 +1556,7 @@ public final class AutoDigController {
             return;
         }
 
-        boolean safeForward = isSafeStepAhead(level, player, activeLeg.dirX(), activeLeg.dirZ());
+        boolean safeForward = !blockedByUnbreakable && isSafeStepAhead(level, player, activeLeg.dirX(), activeLeg.dirZ());
         boolean ledgeNear = isNearDeepDrop(level, player, activeLeg.dirX(), activeLeg.dirZ());
         if (safeForward) {
             mc.options.keyUp.setDown(true);
@@ -1479,12 +1564,11 @@ public final class AutoDigController {
             mc.options.keySprint.setDown(false);
             mc.options.keyShift.setDown(ledgeNear);
             mc.options.keyJump.setDown(player.isInWater() && player.isUnderWater());
-            // Rare tiny A/D correction only if noticeably off-lane
             if (strafeNudgeTicks > 0) {
                 strafeNudgeTicks--;
                 mc.options.keyLeft.setDown(strafeNudgeDir < 0);
                 mc.options.keyRight.setDown(strafeNudgeDir > 0);
-            } else if (Math.abs(crossErr) > 0.44 && RNG.nextDouble() < 0.22) {
+            } else if (Math.abs(crossErr) > 0.36 && RNG.nextDouble() < 0.28) {
                 strafeNudgeDir = crossErr > 0 ? -1 : 1;
                 strafeNudgeTicks = randomRange(1, 3);
                 mc.options.keyLeft.setDown(strafeNudgeDir < 0);
@@ -1501,7 +1585,7 @@ public final class AutoDigController {
             }
         }
 
-        // 8. Select best tool cleanly (with slight human delay on isolated soft pockets)
+        // 8. Select best tool cleanly
         if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
             BlockPos hp = bhr.getBlockPos();
             BlockState hs = level.getBlockState(hp);
@@ -1529,7 +1613,6 @@ public final class AutoDigController {
         if (safeAttack) {
             pressLmb(mc);
             trackActiveMiningBlock(mc, player, level);
-            legZeroWorkTicks = 0;
             statusText = caveAirTicks > 4 ? "CROSSING CAVE" : "MINING LANE";
         } else if (mc.hitResult == null || mc.hitResult.getType() == HitResult.Type.MISS) {
             if (activeTargetPos != null && holdingLmb && !crossingOpenCave) {
@@ -1537,19 +1620,10 @@ public final class AutoDigController {
             } else {
                 releaseLmb(mc);
             }
-            if (!crossingOpenCave) {
-                legZeroWorkTicks++;
-            } else {
-                statusText = "CROSSING CAVE";
-            }
+            if (crossingOpenCave) statusText = "CROSSING CAVE";
         } else {
-            // Crosshair is on floor below activeFloorY, out-of-bounds, skipped/unbreakable, or lava -> release LMB!
             releaseLmb(mc);
-            if (!crossingOpenCave) {
-                legZeroWorkTicks++;
-            } else {
-                statusText = "CROSSING CAVE";
-            }
+            if (crossingOpenCave) statusText = "CROSSING CAVE";
         }
     }
 
@@ -1570,30 +1644,31 @@ public final class AutoDigController {
             state = State.PLAN_LAYER;
             return;
         }
-        // Seamless corner flow if this leg immediately follows the previous corner!
         boolean seamless = !skippedEmptyLeg && prevLeg != null
                 && Math.abs(nextLeg.startX() - (prevLeg.endX() + nextLeg.dirX())) <= 1
                 && Math.abs(nextLeg.startZ() - (prevLeg.endZ() + nextLeg.dirZ())) <= 1;
-        beginLeg(mc, player, level, nextLeg, seamless);
+        beginLeg(mc, player, level, nextLeg, seamless, false);
     }
 
-    // ---------------- State: DROP_LAYER (straight-down 82-89 deg corner drop + fluid recovery) ----------------
+    // ---------------- State: DROP_LAYER (steep 86-89.5 deg corner drop + mid-fall spiral launch) ----------------
 
-    private static void beginDropLayer(Minecraft mc, LocalPlayer player, int cx, int cz, int targetFloorY) {
+    private static void beginDropLayer(Minecraft mc, LocalPlayer player, int cx, int cz,
+                                       int targetFloorY, int targetTopY) {
         releaseLmb(mc);
         releaseMoveKeys(mc);
         dropCornerX = cx;
         dropCornerZ = cz;
         dropTargetFloorY = targetFloorY;
+        dropTargetTopY = targetTopY;
         dropTicks = 0;
         dropLiftStarted = false;
-        // Steep reliable downward pitch (82..89 deg — matches recording's 83..90 deg drops so ray ALWAYS hits underfoot!)
-        dropLookPitch = (float) (82.5 + RNG.nextDouble() * 6.5);
+        // Steep reliable downward pitch (86..89.5 deg -> <= 0.11 block ray offset, ALWAYS hits directly underfoot!)
+        dropLookPitch = (float) (86.0 + RNG.nextDouble() * 3.5);
         dropLiftMidAir = RNG.nextDouble() < 0.72;
-        float targetYaw = player.getYRot() + (float) ((RNG.nextDouble() - 0.5) * 14.0);
+        float targetYaw = player.getYRot() + (float) ((RNG.nextDouble() - 0.5) * 12.0);
         state = State.DROP_LAYER;
         statusText = "DROPPING LAYER";
-        startCornerTurn(player, targetYaw, dropLookPitch, State.DROP_LAYER, false, false);
+        startCornerTurn(player, targetYaw, dropLookPitch, State.DROP_LAYER, false, false, false);
     }
 
     private static void tickDropLayer(Minecraft mc, LocalPlayer player, ClientLevel level, SleekConfig cfg) {
@@ -1603,7 +1678,7 @@ public final class AutoDigController {
         BlockPos feet = player.blockPosition();
         BlockPos below = feet.below();
 
-        // Safety abort if lava/water suddenly appears below
+        // Safety abort if lava suddenly appears below
         if (HumanNavigator.isUnsafeFluid(level, below) || HumanNavigator.isAdjacentToLava(level, below)) {
             releaseLmb(mc);
             skippedUntilTick.put(below, localTick + 200L);
@@ -1611,9 +1686,9 @@ public final class AutoDigController {
             return;
         }
 
-        // Done dropping once player reaches (or is falling into the last half-block of) dropTargetFloorY!
+        // Done dropping once player reaches (or is falling into the last 0.6 blocks of) dropTargetFloorY!
         boolean reachedFloor = (player.getBlockY() <= dropTargetFloorY && player.onGround())
-                || (dropLiftMidAir && player.getY() <= dropTargetFloorY + 0.65 && !player.onGround()
+                || (dropLiftMidAir && player.getY() <= dropTargetFloorY + 0.60 && !player.onGround()
                     && player.getDeltaMovement().y < -0.05);
         if (reachedFloor) {
             releaseLmb(mc);
@@ -1621,41 +1696,11 @@ public final class AutoDigController {
                 dropLiftStarted = true;
                 int[] b = getDigBounds();
                 if (b != null) {
-                    // Immediately build next layer's spiral from THIS corner and swing yaw+pitch together
-                    // just like the recording (t=2049..2055)!
-                    if (layersCompleted > 0 && RNG.nextDouble() < 0.35) {
-                        spiralClockwise = !spiralClockwise;
-                    }
                     int startCorner = pickNearestCornerIndex(b, dropCornerX + 0.5, dropCornerZ + 0.5);
-                    buildContinuousInwardSpiral(b, activeFloorY, activeTopY, startCorner, spiralClockwise, cfg.dig3x3Mode);
-                    layersCompleted++;
-                    updateThoughtPreview();
-                    LaneLeg firstLeg = null;
-                    while (!laneQueue.isEmpty()) {
-                        LaneLeg cand = laneQueue.pollFirst();
-                        if (legHasRemainingBlocks(level, b, cand)) {
-                            firstLeg = cand;
-                            break;
-                        }
-                    }
-                    if (firstLeg != null) {
-                        activeLeg = firstLeg;
-                        legsCompleted++;
-                        legZeroWorkTicks = 0;
-                        legBasePitch = sampleHumanLanePitch(firstLeg);
-                        currentTargetPitch = legBasePitch;
-                        laneCrossBias = (RNG.nextDouble() - 0.5) * 0.24;
-                        legCornerLead = 0.58 + RNG.nextDouble() * 0.42;
-                        yawDriftDeg = (float) ((RNG.nextDouble() - 0.5) * 1.6);
-                        pitchDriftDeg = (float) ((RNG.nextDouble() - 0.5) * 1.4);
-                        startCornerTurn(player, firstLeg.cardinalYaw() + yawDriftDeg, legBasePitch,
-                                State.STRAIGHT_LANE, true, true);
-                        return;
-                    }
+                    launchSpiralForBand(mc, player, level, b, dropTargetFloorY, dropTargetTopY,
+                            startCorner, cfg.dig3x3Mode, true);
+                    return;
                 }
-                float liftPitch = (float) (28.0 + RNG.nextDouble() * 9.0);
-                startCornerTurn(player, player.getYRot(), liftPitch, State.PLAN_LAYER, false, false);
-                return;
             }
             state = State.PLAN_LAYER;
             return;
@@ -1667,8 +1712,8 @@ public final class AutoDigController {
             return;
         }
 
-        // Keep gaze aimed squarely at the block directly underfoot
-        if (Math.abs(player.getXRot() - dropLookPitch) > 3.5f) {
+        // Keep gaze aimed straight down at the block directly underfoot
+        if (Math.abs(player.getXRot() - dropLookPitch) > 2.5f) {
             HumanLookController.applyQuantizedRotation(player, player.getYRot(), dropLookPitch, true);
         }
 
@@ -1712,7 +1757,6 @@ public final class AutoDigController {
             if (!level.isLoaded(cand)) continue;
             BlockState st = level.getBlockState(cand);
             if (!needsExcavation(level, cand, st)) {
-                // Already broken (e.g. lag finally caught up!)
                 it.remove();
                 failedBreakAttempts.remove(cand);
                 deferredAtBlockCount.remove(cand);
@@ -1744,7 +1788,6 @@ public final class AutoDigController {
         double dist = player.getEyePosition().distanceTo(Vec3.atCenterOf(retryTargetPos));
         if (dist > ReachCheck.getPlaceReach(4.2)) {
             navigateToBlock(mc, player, level, retryTargetPos);
-            // Keep retryTargetPos so WALK_TO_POINT returns straight into RETRY_DEFERRED
         } else {
             HumanLookController.aimAt(Vec3.atCenterOf(retryTargetPos), 0.36);
         }
@@ -1754,29 +1797,23 @@ public final class AutoDigController {
         retryTicks++;
         releaseMoveKeys(mc);
 
-        if (retryTargetPos == null || retryTicks > 90) {
-            finishRetry(mc, false);
-            return;
-        }
-        if (!level.isLoaded(retryTargetPos)) {
-            finishRetry(mc, false);
+        if (retryTargetPos == null || retryTicks > 90 || !level.isLoaded(retryTargetPos)) {
+            finishRetry(mc);
             return;
         }
 
         BlockState st = level.getBlockState(retryTargetPos);
         if (!needsExcavation(level, retryTargetPos, st)) {
-            // Confirm it stays broken for a few ticks (doesn't snap back from server!)
             releaseLmb(mc);
             if (++retryVerifyBrokenTicks >= 6) {
                 failedBreakAttempts.remove(retryTargetPos);
                 deferredAtBlockCount.remove(retryTargetPos);
-                finishRetry(mc, true);
+                finishRetry(mc);
             }
             return;
         }
         retryVerifyBrokenTicks = 0;
 
-        // If out of reach, walk closer
         double dist = player.getEyePosition().distanceTo(Vec3.atCenterOf(retryTargetPos));
         if (dist > ReachCheck.getPlaceReach(4.3)) {
             releaseLmb(mc);
@@ -1784,7 +1821,6 @@ public final class AutoDigController {
             return;
         }
 
-        // Select best tool for this block
         int bestSlot = HumanPlacer.findBestToolHotbarSlot(level, retryTargetPos, player.getInventory(), st);
         if (bestSlot != player.getInventory().getSelectedSlot()) {
             releaseLmb(mc);
@@ -1792,7 +1828,6 @@ public final class AutoDigController {
             return;
         }
 
-        // Aim smoothly at the retry block
         if (!HumanLookController.isActive()) {
             HumanLookController.aimAt(Vec3.atCenterOf(retryTargetPos), 0.36);
         }
@@ -1808,7 +1843,7 @@ public final class AutoDigController {
         }
     }
 
-    private static void finishRetry(Minecraft mc, boolean succeeded) {
+    private static void finishRetry(Minecraft mc) {
         releaseLmb(mc);
         HumanLookController.clear();
         retryTargetPos = null;
@@ -1825,7 +1860,6 @@ public final class AutoDigController {
         }
         BlockPos hp = bhr.getBlockPos();
         if (!hp.equals(miningBlockPos)) {
-            // Did the previous block just become air/broken? Track it for snapback detection!
             if (miningBlockPos != null && level.isLoaded(miningBlockPos)) {
                 BlockState prevSt = level.getBlockState(miningBlockPos);
                 if (prevSt.isAir() || prevSt.canBeReplaced()) {
@@ -1842,7 +1876,7 @@ public final class AutoDigController {
     }
 
     private static boolean checkMiningFailureAndSnapback(Minecraft mc, LocalPlayer player, ClientLevel level) {
-        // Detector 1: A block we JUST broke snapped back to solid (server cancelled / ghost block!)
+        // Detector 1: Block broke client-side, then snapped back solid from the server!
         if (!recentlyBrokenByBot.isEmpty()) {
             Iterator<Map.Entry<BlockPos, Long>> it = recentlyBrokenByBot.entrySet().iterator();
             while (it.hasNext()) {
@@ -1864,7 +1898,7 @@ public final class AutoDigController {
             }
         }
 
-        // Detector 2: Currently mining a block and either server restored it OR we've hammered it far past expected break time!
+        // Detector 2: Currently mining a block and either server restored it OR we've hammered far past break time!
         if (holdingLmb && miningBlockPos != null && level.isLoaded(miningBlockPos)) {
             BlockState st = level.getBlockState(miningBlockPos);
             if (st.isAir() || st.canBeReplaced()) {
@@ -1884,10 +1918,10 @@ public final class AutoDigController {
             float prog = st.getDestroyProgress(player, level, miningBlockPos);
             int failThreshold;
             if (prog <= 0.0f) {
-                failThreshold = 6; // Unbreakable (0 destroy progress)
+                failThreshold = 6;
             } else {
                 int estTicks = Math.max(1, (int) Math.ceil(1.0 / prog));
-                failThreshold = Math.min(200, Math.max(22, (int) Math.ceil(estTicks * 2.2) + 12));
+                failThreshold = Math.min(200, Math.max(24, (int) Math.ceil(estTicks * 2.2) + 12));
             }
             if (miningTicksOnBlock >= failThreshold) {
                 BlockPos failed = miningBlockPos;
@@ -1913,12 +1947,12 @@ public final class AutoDigController {
             deferredAtBlockCount.remove(pos);
             statsDirty = true;
             if (state == State.RETRY_DEFERRED && pos.equals(retryTargetPos)) {
-                finishRetry(mc, false);
+                finishRetry(mc);
             }
             return;
         }
 
-        // First failure: defer this block, immediately move onto the next block(s), then come back to retry it!
+        // First failure: defer it, move straight onto the next block(s), and come back to retry it later!
         deferredRetryQueue.add(pos.immutable());
         deferredAtBlockCount.put(pos.immutable(), blocksBrokenInRun);
         retryGoBackAfterBlocks = randomRange(1, 3);
@@ -1927,14 +1961,16 @@ public final class AutoDigController {
         if (state == State.DROP_LAYER) {
             state = State.PLAN_LAYER;
         } else if (state == State.RETRY_DEFERRED) {
-            finishRetry(mc, false);
+            finishRetry(mc);
         } else if (state == State.STRAIGHT_LANE && activeLeg != null) {
-            // If this unbreakable block is directly blocking our forward path, step around onto the next block!
             int[] b = getDigBounds();
             BlockPos nextBlk = findNextBlockOnLeg(level, activeLeg, player);
             if (isSkippedOrUnbreakableBlockingAhead(level, player, activeLeg)) {
                 releaseMoveKeys(mc);
-                if (nextBlk != null) {
+                if (nextBlk != null && player.getEyePosition().distanceTo(Vec3.atCenterOf(nextBlk)) <= ReachCheck.getPlaceReach(4.2)) {
+                    // Next block past the unbreakable block is already within reach — stay in lane and keep digging!
+                    activeTargetPos = nextBlk;
+                } else if (nextBlk != null) {
                     navigateToBlock(mc, player, level, nextBlk);
                 } else if (b != null) {
                     finishCurrentLeg(mc, player, level, b);
@@ -1979,7 +2015,6 @@ public final class AutoDigController {
             BlockPos floor = cell.below();
             BlockPos head = cell.above();
 
-            // Priority 1: Lava in wall, floor, or adjacent to next block
             BlockPos lavaPos = findFirstLavaInColumn(level, cell, floor, head);
             if (lavaPos != null) {
                 if (plugItem != null && beginPatch(mc, player, level, PatchKind.LAVA, lavaPos, plugItem)) {
@@ -1992,7 +2027,6 @@ public final class AutoDigController {
                 return true;
             }
 
-            // Priority 2: Water pocket ahead in the wall/floor
             BlockPos waterPos = HumanNavigator.isWaterFluid(level, cell) ? cell
                     : (HumanNavigator.isWaterFluid(level, head) ? head
                     : (HumanNavigator.isWaterFluid(level, floor) ? floor : null));
@@ -2007,7 +2041,6 @@ public final class AutoDigController {
                 return true;
             }
 
-            // Priority 3: Deep dry cave hole in floor directly ahead -> bridge it!
             if (dist == 1 && level.isLoaded(floor)
                     && HumanNavigator.isPassableBlock(level, floor)
                     && !HumanNavigator.isUnsafeFluid(level, floor)
@@ -2130,7 +2163,7 @@ public final class AutoDigController {
 
     // ---------------- State: WALK_TO_POINT (A* fallback for obstacles/caves/detours) ----------------
 
-    private static void tickWalkToPoint(Minecraft mc, LocalPlayer player, ClientLevel level) {
+    private static void tickWalkToPoint(Minecraft mc, LocalPlayer player, ClientLevel level, SleekConfig cfg) {
         releaseLmb(mc);
         releaseMoveKeys(mc);
         boolean done = HumanNavigator.tick(mc);
@@ -2146,23 +2179,32 @@ public final class AutoDigController {
             stallStrikes = 0;
         }
 
-        // If we navigated to a drop corner, proceed straight into DROP_LAYER
-        if (cornerWalkShouldDrop && cornerWalkGoal != null && !failed) {
+        if (cornerWalkShouldDrop && cornerWalkGoal != null) {
             int cx = cornerWalkGoal.getX();
             int cz = cornerWalkGoal.getZ();
             int dropY = cornerWalkDropFloorY;
+            int dropTop = cornerWalkDropTopY;
             clearCornerWalkState();
-            if (player.getBlockY() > dropY && canSafelyDropAt(level, cx, player.getBlockY(), cz, dropY)) {
-                beginDropLayer(mc, player, cx, cz, dropY);
+            if (!failed && player.getBlockY() > dropY && canSafelyDropAt(level, cx, player.getBlockY(), cz, dropY)) {
+                beginDropLayer(mc, player, cx, cz, dropY, dropTop);
+                return;
+            }
+            if (canSafelyDropAt(level, player.getBlockX(), player.getBlockY(), player.getBlockZ(), dropY)) {
+                beginDropLayer(mc, player, player.getBlockX(), player.getBlockZ(), dropY, dropTop);
+                return;
+            }
+            int[] b = getDigBounds();
+            if (b != null) {
+                launchSpiralForBand(mc, player, level, b, Math.max(b[1], Math.min(dropY, player.getBlockY() - 1)),
+                        dropTop, pickNearestCornerIndex(b, player.getX(), player.getZ()), cfg.dig3x3Mode, false);
                 return;
             }
         }
         clearCornerWalkState();
 
-        // If we navigated to retry a deferred block, resume RETRY_DEFERRED
         if (retryTargetPos != null) {
             if (failed) {
-                finishRetry(mc, false);
+                finishRetry(mc);
             } else {
                 state = State.RETRY_DEFERRED;
                 HumanLookController.aimAt(Vec3.atCenterOf(retryTargetPos), 0.36);
@@ -2173,7 +2215,7 @@ public final class AutoDigController {
         if (activeLeg != null && !failed) {
             float targetYaw = activeLeg.cardinalYaw() + yawDriftDeg;
             if (Math.abs(Mth.wrapDegrees(targetYaw - player.getYRot())) > 12.0f) {
-                startCornerTurn(player, targetYaw, legBasePitch, State.STRAIGHT_LANE, false, false);
+                startCornerTurn(player, targetYaw, legBasePitch, State.STRAIGHT_LANE, false, false, false);
             } else {
                 state = State.STRAIGHT_LANE;
             }
@@ -2216,18 +2258,20 @@ public final class AutoDigController {
             skippedUntilTick.put(activeTargetPos, localTick + randomRange(60, 120));
             activeTargetPos = null;
         }
-        if (stallStrikes >= 4) {
+        if (stallStrikes >= 3) {
             skippedUntilTick.clear();
             stallStrikes = 0;
             activeLeg = null;
+            activeLayerSpiralBuilt = false;
+            laneQueue.clear();
             state = State.PLAN_LAYER;
-            pauseTicks = randomRange(3, 7);
+            pauseTicks = randomRange(3, 6);
             return;
         }
-        BlockPos next = findNearestRemainingBlock(level, b, player.position(), false);
-        if (next != null) {
-            navigateToBlock(mc, player, level, next);
+        if (activeLeg != null) {
+            finishCurrentLeg(mc, player, level, b);
         } else {
+            activeLayerSpiralBuilt = false;
             state = State.PLAN_LAYER;
         }
     }
@@ -2258,7 +2302,11 @@ public final class AutoDigController {
             return;
         }
         skippedUntilTick.put(target, localTick + randomRange(80, 160));
-        state = State.PLAN_LAYER;
+        if (retryTargetPos != null && retryTargetPos.equals(target)) {
+            finishRetry(mc);
+        } else {
+            state = activeLeg != null ? State.STRAIGHT_LANE : State.PLAN_LAYER;
+        }
     }
 
     private static boolean tickDelegatedControllers(Minecraft mc, LocalPlayer player, ClientLevel level, SleekConfig cfg) {
@@ -2353,10 +2401,8 @@ public final class AutoDigController {
 
     private static float sampleHumanLanePitch(LaneLeg leg) {
         if (leg.topY() <= leg.floorY()) {
-            // 1-high layer (like user's Y=107: 33..40 deg)
             return Mth.clamp((float) (33.5 + RNG.nextDouble() * 6.5), 32.0f, 41.0f);
         }
-        // 2-high layer seam pitch (like user's Y=108/109 & Y=105/106: 28..36 deg)
         return Mth.clamp((float) (28.5 + RNG.nextDouble() * 7.5), 27.0f, 37.5f);
     }
 
@@ -2374,23 +2420,84 @@ public final class AutoDigController {
         return best;
     }
 
-    private static BlockPos pickDropCorner(ClientLevel level, LocalPlayer player, int[] b, int standY, int floorY) {
+    /**
+     * Picks a safe corner to walk to and drop down, computing the ACTUAL standable surface Y
+     * at each corner (never a mid-air coordinate!).
+     */
+    private static BlockPos pickDropCorner(ClientLevel level, LocalPlayer player, int[] b, int bandTopY, int floorY) {
         int[][] corners = {{b[0], b[2]}, {b[3], b[2]}, {b[3], b[5]}, {b[0], b[5]}};
+        int scanMaxY = Math.max(player.getBlockY(), bandTopY) + 1;
         List<BlockPos> safeCorners = new ArrayList<>(4);
         for (int[] c : corners) {
-            if (canSafelyDropAt(level, c[0], standY, c[1], floorY)) {
-                safeCorners.add(new BlockPos(c[0], standY, c[1]));
+            int surfY = findStandableSurfaceY(level, c[0], c[1], scanMaxY, floorY);
+            if (surfY > floorY && canSafelyDropAt(level, c[0], surfY, c[1], floorY)) {
+                safeCorners.add(new BlockPos(c[0], surfY, c[1]));
             }
         }
         if (safeCorners.isEmpty()) return null;
         safeCorners.sort((p1, p2) -> Double.compare(
-                player.position().distanceToSqr(p1.getX() + 0.5, standY, p1.getZ() + 0.5),
-                player.position().distanceToSqr(p2.getX() + 0.5, standY, p2.getZ() + 0.5)));
-        // Prefer nearest safe corner ~65% of the time, occasionally pick an adjacent corner for human variety!
+                player.position().distanceToSqr(p1.getX() + 0.5, p1.getY(), p1.getZ() + 0.5),
+                player.position().distanceToSqr(p2.getX() + 0.5, p2.getY(), p2.getZ() + 0.5)));
         if (safeCorners.size() >= 2 && RNG.nextDouble() < 0.35) {
             return safeCorners.get(1);
         }
         return safeCorners.get(0);
+    }
+
+    private static int findStandableSurfaceY(ClientLevel level, int x, int z, int maxStandY, int minFloorY) {
+        for (int y = maxStandY; y >= minFloorY; y--) {
+            BlockPos feet = new BlockPos(x, y, z);
+            BlockPos below = feet.below();
+            if (!level.isLoaded(feet) || !level.isLoaded(below)) continue;
+            if (HumanNavigator.isPassableBlock(level, feet)
+                    && HumanNavigator.isPassableBlock(level, feet.above())
+                    && !HumanNavigator.isPassableBlock(level, below)
+                    && !HumanNavigator.isUnsafeFluid(level, below)) {
+                return y;
+            }
+        }
+        return Integer.MIN_VALUE;
+    }
+
+    private static BlockPos findStandableApproachPos(ClientLevel level, LaneLeg leg) {
+        // 1. Prefer standing 1 block behind the lane start at floorY (or directly on lane start if already open)
+        BlockPos behind = new BlockPos(leg.startX() - leg.dirX(), leg.floorY(), leg.startZ() - leg.dirZ());
+        if (isStandableFeetPos(level, behind)) return behind;
+
+        BlockPos start = new BlockPos(leg.startX(), leg.floorY(), leg.startZ());
+        if (isStandableFeetPos(level, start)) return start;
+
+        // 2. Any horizontal neighbor of the lane start at floorY or floorY+1
+        for (int dy = 0; dy <= 1; dy++) {
+            for (Direction d : Direction.Plane.HORIZONTAL) {
+                BlockPos adj = start.offset(d.getStepX(), dy, d.getStepZ());
+                if (isStandableFeetPos(level, adj)) return adj;
+            }
+        }
+
+        // 3. First open standable cell along the leg itself
+        int steps = leg.length();
+        for (int i = 1; i <= steps; i++) {
+            BlockPos cell = new BlockPos(leg.startX() + leg.dirX() * i, leg.floorY(), leg.startZ() + leg.dirZ() * i);
+            if (isStandableFeetPos(level, cell)) return cell;
+        }
+
+        // 4. Standable rooftop surface directly above the lane start (so we walk onto the corner and drop in!)
+        int surfY = findStandableSurfaceY(level, leg.startX(), leg.startZ(), leg.topY() + 2, leg.floorY());
+        if (surfY != Integer.MIN_VALUE) {
+            return new BlockPos(leg.startX(), surfY, leg.startZ());
+        }
+        return null;
+    }
+
+    private static boolean isStandableFeetPos(ClientLevel level, BlockPos feet) {
+        return level.isLoaded(feet)
+                && level.isLoaded(feet.below())
+                && HumanNavigator.isPassableBlock(level, feet)
+                && HumanNavigator.isPassableBlock(level, feet.above())
+                && !HumanNavigator.isPassableBlock(level, feet.below())
+                && !HumanNavigator.isUnsafeFluid(level, feet)
+                && !HumanNavigator.isUnsafeFluid(level, feet.below());
     }
 
     private static boolean hasSolidFloorUnderBand(ClientLevel level, int[] b, int floorY) {
@@ -2398,6 +2505,23 @@ public final class AutoDigController {
         int cz = (b[2] + b[5]) / 2;
         BlockPos p = new BlockPos(cx, floorY - 1, cz);
         return level.isLoaded(p) && !HumanNavigator.isPassableBlock(level, p);
+    }
+
+    private static int countRemainingInBand(ClientLevel level, int[] b, int floorY, int topY, int cap) {
+        int count = 0;
+        BlockPos.MutableBlockPos mp = new BlockPos.MutableBlockPos();
+        for (int y = topY; y >= floorY; y--) {
+            for (int x = b[0]; x <= b[3]; x++) {
+                for (int z = b[2]; z <= b[5]; z++) {
+                    mp.set(x, y, z);
+                    if (!level.isLoaded(mp) || isSkipped(mp)) continue;
+                    if (needsExcavation(level, mp, level.getBlockState(mp))) {
+                        if (++count >= cap) return count;
+                    }
+                }
+            }
+        }
+        return count;
     }
 
     private static boolean legHasRemainingBlocks(ClientLevel level, int[] b, LaneLeg leg) {
@@ -2410,6 +2534,13 @@ public final class AutoDigController {
             }
         }
         return false;
+    }
+
+    private static boolean isLaneCellDiggable(ClientLevel level, int[] b, LaneLeg leg, int stepIdx, int y) {
+        if (stepIdx < 0 || stepIdx > leg.length()) return false;
+        BlockPos p = new BlockPos(leg.startX() + leg.dirX() * stepIdx, y, leg.startZ() + leg.dirZ() * stepIdx);
+        if (!isInsideBounds(b, p) || !level.isLoaded(p) || isSkipped(p)) return false;
+        return needsExcavation(level, p, level.getBlockState(p));
     }
 
     private static boolean columnHasDiggableBlock(ClientLevel level, int[] b, int x, int z, int floorY, int topY) {
@@ -2437,13 +2568,6 @@ public final class AutoDigController {
             }
         }
         return null;
-    }
-
-    private static boolean hasSolidAtDist(ClientLevel level, int[] b, LocalPlayer player,
-                                          int dx, int dz, int y, int dist) {
-        BlockPos p = new BlockPos(player.getBlockX() + dx * dist, y, player.getBlockZ() + dz * dist);
-        if (!isInsideBounds(b, p) || !level.isLoaded(p) || isSkipped(p)) return false;
-        return needsExcavation(level, p, level.getBlockState(p));
     }
 
     private static boolean isSkippedOrUnbreakableBlockingAhead(ClientLevel level, LocalPlayer player, LaneLeg leg) {
@@ -2478,7 +2602,6 @@ public final class AutoDigController {
                 return false;
             }
             if (f.equals(player.blockPosition())) continue;
-            // Allow walking straight into a breakable block on our lane; block only deep drops (>= 2 air)
             if (HumanNavigator.isPassableBlock(level, f) && HumanNavigator.isPassableBlock(level, f.below())
                     && HumanNavigator.isPassableBlock(level, f.below(2))) {
                 return false;
@@ -2515,10 +2638,8 @@ public final class AutoDigController {
             return hp.equals(retryTargetPos);
         }
         if (activeFloorY != Integer.MIN_VALUE) {
-            // CRITICAL: NEVER dig into the floor below activeFloorY while walking a layer!
             if (hp.getY() < activeFloorY) return false;
             if (activeTopY != Integer.MIN_VALUE && hp.getY() > activeTopY) {
-                // Only allow 1 block above activeTopY if it's falling gravel/sand dropping into our face
                 if (!(hp.getY() == activeTopY + 1 && hs.getBlock() instanceof FallingBlock)) {
                     return false;
                 }
@@ -2617,8 +2738,6 @@ public final class AutoDigController {
     }
 
     private static double signedCrossTrackError(double px, double pz, LaneLeg leg) {
-        // Right-hand perpendicular vector (rx, rz) = (-dirZ, dirX):
-        // Positive = player is to the RIGHT of desired centerline -> steer LEFT (-yaw) or A strafe (-1)
         double rx = -leg.dirZ();
         double rz = leg.dirX();
         return (px - (leg.startX() + 0.5)) * rx + (pz - (leg.startZ() + 0.5)) * rz;
@@ -2631,7 +2750,7 @@ public final class AutoDigController {
         double horiz = Math.sqrt(dx * dx + dz * dz);
         float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
         float pitch = (float) (-Math.toDegrees(Math.atan2(dy, horiz)));
-        return new float[]{yaw, Mth.clamp(pitch, -89.0f, 89.0f)};
+        return new float[]{yaw, Mth.clamp(pitch, -89.5f, 89.5f)};
     }
 
     private static int[] getDigBounds() {
@@ -2702,7 +2821,6 @@ public final class AutoDigController {
     private static void pressLmb(Minecraft mc) {
         if (mc == null || mc.options == null) return;
         if (!holdingLmb) {
-            // Rising edge: send one real keyAttack click so vanilla startAttack() fires cleanly
             if (ClickArbiter.tryAcquireClick(ClickArbiter.Source.AUTO_DIG, "digPress")) {
                 KeyMapping.click(KeyMappingHelper.getBoundKeyOf(mc.options.keyAttack));
             }
