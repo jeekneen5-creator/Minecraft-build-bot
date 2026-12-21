@@ -308,6 +308,135 @@ public final class QuarryPlannerMath {
     }
 
     /**
+     * Bench-grouped circular-layer macro section selector: treats the entire active 2-3 block
+     * working layer {@code [topTierY - benchHeight + 1 .. topTierY]} as one ring-cleared layer so
+     * the miner stays on its perimeter ring instead of sprinting across the quarry for a single
+     * stray top block, while strictly penalizing deeper cave floors below the active layer.
+     */
+    public static SectionSummary selectCircularLayerMacroSection(
+            QuarryBounds b,
+            int playerX, int playerY, int playerZ,
+            double anchorX, double anchorZ,
+            boolean outsideIn,
+            int spiralDir,
+            boolean use3x3,
+            int benchHeight,
+            List<SectionSummary> pendingSections,
+            long sessionSalt) {
+        if (b == null || pendingSections == null || pendingSections.isEmpty()) {
+            return null;
+        }
+        int highestLoadedY = Integer.MIN_VALUE;
+        int highestAnySy = Integer.MIN_VALUE;
+        for (int i = 0, n = pendingSections.size(); i < n; i++) {
+            SectionSummary s = pendingSections.get(i);
+            if (!s.hasWorkOrUnknown()) continue;
+            if (s.sy() > highestAnySy) highestAnySy = s.sy();
+            if (!s.unloaded() && s.remainingBlocks() > 0 && s.maxRemainingY() > highestLoadedY) {
+                highestLoadedY = s.maxRemainingY();
+            }
+        }
+        int topTierY = highestLoadedY != Integer.MIN_VALUE ? highestLoadedY : b.sectionMaxY(highestAnySy);
+        int benchFloorY = Math.max(b.minY(), topTierY - Math.max(1, benchHeight) + 1);
+        int benchFloorSy = benchFloorY >> 4;
+
+        SectionSummary best = null;
+        double bestScore = Double.MAX_VALUE;
+        for (int i = 0, n = pendingSections.size(); i < n; i++) {
+            SectionSummary s = pendingSections.get(i);
+            if (!s.hasWorkOrUnknown()) continue;
+
+            int sMinX = b.sectionMinX(s.sx());
+            int sMaxX = b.sectionMaxX(s.sx());
+            int sMinZ = b.sectionMinZ(s.sz());
+            int sMaxZ = b.sectionMaxZ(s.sz());
+            int cx = (sMinX + sMaxX) / 2;
+            int cy = Math.max(b.minY(), Math.min(b.maxY(), s.unloaded() ? s.sy() * 16 + 8 : s.maxRemainingY()));
+            int cz = (sMinZ + sMaxZ) / 2;
+
+            int repX = cx;
+            int repZ = cz;
+            if (outsideIn) {
+                int bestRing = Integer.MAX_VALUE;
+                int[] xs = {sMinX, cx, sMaxX};
+                int[] zs = {sMinZ, cz, sMaxZ};
+                for (int px : xs) {
+                    for (int pz : zs) {
+                        int r = DigPlannerMath.computeRingDepth(px, pz, b.minX(), b.maxX(), b.minZ(), b.maxZ());
+                        if (r < bestRing) {
+                            bestRing = r;
+                            repX = px;
+                            repZ = pz;
+                        }
+                    }
+                }
+            }
+
+            double layerPenalty;
+            if (!s.unloaded() && s.remainingBlocks() > 0) {
+                int belowBench = Math.max(0, benchFloorY - s.maxRemainingY());
+                int withinBenchDrop = Math.max(0, topTierY - s.maxRemainingY());
+                layerPenalty = belowBench * 65.0 + withinBenchDrop * 1.2;
+            } else {
+                layerPenalty = Math.max(0, benchFloorSy - s.sy()) * 90.0 + 35.0;
+            }
+            double unloadedPenalty = s.unloaded() ? 28.0 : 0.0;
+            double dist = Math.sqrt((double) (cx - playerX) * (cx - playerX)
+                    + (double) (cy - playerY) * (cy - playerY)
+                    + (double) (cz - playerZ) * (cz - playerZ));
+            double ringScore = DigPlannerMath.computeCircularLayerScoreOffset(
+                    repX, repZ, b.minX(), b.maxX(), b.minZ(), b.maxZ(),
+                    anchorX, anchorZ, outsideIn, spiralDir, use3x3, -1.0) * 1.4;
+            double organicJitter = (sessionSalt != 0L)
+                    ? DigPlannerMath.computeDeterministicBlockJitter(s.sx(), s.sy(), s.sz(), sessionSalt, 1.4)
+                    : 0.0;
+
+            double total = layerPenalty + unloadedPenalty + dist * 0.45 + ringScore + organicJitter;
+            if (best == null || total < bestScore) {
+                bestScore = total;
+                best = s;
+            }
+        }
+        return best;
+    }
+
+    public static SectionSummary selectCircularLayerMacroSectionExcluding(
+            QuarryBounds b,
+            int playerX, int playerY, int playerZ,
+            double anchorX, double anchorZ,
+            boolean outsideIn,
+            int spiralDir,
+            boolean use3x3,
+            int benchHeight,
+            List<SectionSummary> pendingSections,
+            Set<SectionCoord> backedOffSections,
+            long sessionSalt) {
+        if (b == null || pendingSections == null || pendingSections.isEmpty()) {
+            return null;
+        }
+        if (backedOffSections != null && !backedOffSections.isEmpty()) {
+            List<SectionSummary> filtered = new java.util.ArrayList<>(pendingSections.size());
+            for (int i = 0, n = pendingSections.size(); i < n; i++) {
+                SectionSummary s = pendingSections.get(i);
+                if (!backedOffSections.contains(new SectionCoord(s.sx(), s.sy(), s.sz()))) {
+                    filtered.add(s);
+                }
+            }
+            if (!filtered.isEmpty()) {
+                SectionSummary picked = selectCircularLayerMacroSection(
+                        b, playerX, playerY, playerZ, anchorX, anchorZ,
+                        outsideIn, spiralDir, use3x3, benchHeight, filtered, sessionSalt);
+                if (picked != null) {
+                    return picked;
+                }
+            }
+        }
+        return selectCircularLayerMacroSection(
+                b, playerX, playerY, playerZ, anchorX, anchorZ,
+                outsideIn, spiralDir, use3x3, benchHeight, pendingSections, sessionSalt);
+    }
+
+    /**
      * Selects the next 16x16x16 macro section using human top-down bench-tier strip scheduling:
      * groups sections within the active 2-3 block working bench {@code [topTierY - benchHeight + 1 .. topTierY]}
      * so the miner clears coherent boustrophedon strips instead of sprinting across the entire quarry

@@ -132,6 +132,12 @@ public final class AutoDigController {
     private static int activeBenchTopY = Integer.MIN_VALUE;
     private static int activeBenchFloorY = Integer.MIN_VALUE;
     private static boolean stripAlongX = true;
+    private static int ringSpiralDir = 1;
+    private static boolean tunnelLaneActive = false;
+    private static boolean tunnelLaneAlongX = true;
+    private static int tunnelLaneDir = 1;
+    private static int tunnelLaneCross = 0;
+    private static int tunnelLaneCenterY = 0;
     private static long layerLockBypassUntilTick = -100L;
     private static int activeToolSlot = -1;
     private static int pendingToolSwapSlot = -1;
@@ -270,6 +276,18 @@ public final class AutoDigController {
     private static int lavaPlugSettleTicks = 0;
     private static int lavaPlugRequiredSettleTicks = 1;
     private static final Map<BlockPos, Long> badLavaPlugUntilTick = new HashMap<>();
+
+    // Safe cave-floor hole patching state (bridges small dry cave gaps directly ahead on an active ring lane)
+    private static BlockPos pendingCavePatchPos = null;
+    private static BlockPos pendingCavePatchSupportPos = null;
+    private static Direction pendingCavePatchSupportFace = null;
+    private static Vec3 pendingCavePatchHitPt = null;
+    private static Item pendingCavePatchItem = null;
+    private static int cavePatchAimTicks = 0;
+    private static int cavePatchSettleTicks = 0;
+    private static int cavePatchRequiredSettleTicks = 1;
+    private static int activeCavePatchMaxTicks = 26;
+    private static final Map<BlockPos, Long> badCavePatchUntilTick = new HashMap<>();
 
     private static final Map<BlockPos, Long> skippedUntilTick = new HashMap<>();
     private static final Map<BlockPos, Long> badStandUntilTick = new HashMap<>();
@@ -573,8 +591,21 @@ public final class AutoDigController {
             int spanX = startBounds[3] - startBounds[0];
             int spanZ = startBounds[5] - startBounds[2];
             stripAlongX = spanX > spanZ || (spanX == spanZ && RNG.nextBoolean());
+            LocalPlayer initPlayer = Minecraft.getInstance().player;
+            if (initPlayer != null) {
+                double cx = (startBounds[0] + startBounds[3] + 1) * 0.5;
+                double cz = (startBounds[2] + startBounds[5] + 1) * 0.5;
+                double rx = initPlayer.getX() - cx;
+                double rz = initPlayer.getZ() - cz;
+                Vec3 look = initPlayer.getLookAngle();
+                double cross = rx * look.z - rz * look.x;
+                ringSpiralDir = Math.abs(cross) > 0.25 ? (cross >= 0.0 ? 1 : -1) : (RNG.nextBoolean() ? 1 : -1);
+            } else {
+                ringSpiralDir = RNG.nextBoolean() ? 1 : -1;
+            }
         } else {
             stripAlongX = RNG.nextBoolean();
+            ringSpiralDir = RNG.nextBoolean() ? 1 : -1;
         }
         layerLockBypassUntilTick = -100L;
         thoughtPathTargets.clear();
@@ -674,13 +705,16 @@ public final class AutoDigController {
         skippedUntilTick.clear();
         badStandUntilTick.clear();
         badLavaPlugUntilTick.clear();
+        badCavePatchUntilTick.clear();
         badMacroSectionUntilTick.clear();
         pendingServerBlockRestores.clear();
         pendingRestoreQueueCount.set(0);
         recentlyCompletedDigs.clear();
         serverRejectStreak = 0;
         lastServerRejectTick = -1000L;
+        tunnelLaneActive = false;
         clearPendingLavaPlug();
+        clearPendingCaveFloorPatch();
         walkingToSpot = null;
         walkingForTarget = null;
         walkingForMacroSection = null;
@@ -778,7 +812,9 @@ public final class AutoDigController {
         recentlyCompletedDigs.clear();
         serverRejectStreak = 0;
         lastServerRejectTick = -1000L;
+        tunnelLaneActive = false;
         clearPendingLavaPlug();
+        clearPendingCaveFloorPatch();
         deepAfkPauseActive = false;
         deepAfkInitialTicks = 0;
         intentionalRestUntilTick = -100L;
@@ -851,7 +887,9 @@ public final class AutoDigController {
         recentlyCompletedDigs.clear();
         serverRejectStreak = 0;
         lastServerRejectTick = -1000L;
+        tunnelLaneActive = false;
         clearPendingLavaPlug();
+        clearPendingCaveFloorPatch();
         thoughtPathTargets.clear();
         peekedNextTarget = null;
         strayCrosshairPos = null;
@@ -1668,6 +1706,7 @@ public final class AutoDigController {
             approachGoalPos = null;
             approachTicks = 0;
             clearPendingLavaPlug();
+            clearPendingCaveFloorPatch();
             boolean allowIceBrake = !isBreakingActive && !digMoveW && !digMoveS && !digMoveA && !digMoveD;
             stabilizeWaterAndIceIfNeeded(mc, player, level, allowIceBrake);
             tickActiveDigTarget(mc, player, level, cfg);
@@ -1676,6 +1715,14 @@ public final class AutoDigController {
 
         // Safe lava-pocket plugging so large quarries don't leave giant unmined lava/stone pillars
         if (cfg.autoPlugDigLava && tryPlugNearbyExposedLava(mc, player, level, cfg)) {
+            approachGoalPos = null;
+            approachTicks = 0;
+            clearPendingCaveFloorPatch();
+            return;
+        }
+
+        // Bridge small dry cave floor holes directly ahead on the active ring lane so we keep tunneling around the layer
+        if (tryPatchCaveFloorGap(mc, player, level, cfg)) {
             approachGoalPos = null;
             approachTicks = 0;
             return;
@@ -2262,6 +2309,18 @@ public final class AutoDigController {
         lastDugSectorKey = sectorKey(pos);
         lastProgressTick = localTick;
         recentlyCompletedDigs.put(pos.immutable(), localTick);
+        if (player != null && activeTarget.face() != null
+                && activeTarget.face().getAxis().isHorizontal()) {
+            int feetY = HumanNavigator.getPlayerFeetPos(player).getY();
+            if (pos.getY() >= feetY && pos.getY() <= feetY + (was3x3 ? 1 : 2)) {
+                Direction push = activeTarget.face().getOpposite();
+                tunnelLaneActive = true;
+                tunnelLaneAlongX = push.getAxis() == Direction.Axis.X;
+                tunnelLaneDir = tunnelLaneAlongX ? push.getStepX() : push.getStepZ();
+                tunnelLaneCross = tunnelLaneAlongX ? pos.getZ() : pos.getX();
+                tunnelLaneCenterY = feetY + 1;
+            }
+        }
         consecutiveWalkFailures = 0;
         consecutiveNoDigWalks = 0;
         if (lmbHoldStartTick >= 0L) {
@@ -2592,23 +2651,37 @@ public final class AutoDigController {
                         ? Mth.clamp((miningTicks + 1) * (double) activeDestroyProgress, 0.0, 1.0)
                         : 0.0;
                 Vec3 eyeNow = player.getEyePosition();
-                Vec3 nextLeadPt = null;
-                for (BlockPos leadPos : thoughtPathTargets) {
-                    if (!leadPos.equals(pos) && level.isLoaded(leadPos)
-                            && needsExcavation(level, leadPos, level.getBlockState(leadPos))) {
-                        nextLeadPt = computeNaturalBlockPoint(leadPos, eyeNow);
-                        break;
+                boolean onActiveLaneNow = isOnActiveTunnelLane(player, pos, activeTarget.effective3x3());
+                boolean holdStraightTunnelAim = false;
+                if (activeTarget.effective3x3() && onActiveLaneNow) {
+                    BlockPos aheadPos = tunnelLaneAlongX
+                            ? pos.offset(tunnelLaneDir, 0, 0)
+                            : pos.offset(0, 0, tunnelLaneDir);
+                    if (level.isLoaded(aheadPos) && needsExcavation(level, aheadPos, level.getBlockState(aheadPos))) {
+                        holdStraightTunnelAim = true;
                     }
                 }
-                if (nextLeadPt == null && peekedNextTarget != null && !peekedNextTarget.pos().equals(pos)
-                        && level.isLoaded(peekedNextTarget.pos())
-                        && needsExcavation(level, peekedNextTarget.pos(), level.getBlockState(peekedNextTarget.pos()))) {
-                    nextLeadPt = peekedNextTarget.hitPoint();
-                }
-                if (nextLeadPt == null && perceivedBreakFrac >= 0.55) {
-                    BlockPos quickLead = findImmediateAnticipatoryLeadPos(level, player, pos);
-                    if (quickLead != null) {
-                        nextLeadPt = computeNaturalBlockPoint(quickLead, eyeNow);
+                Vec3 nextLeadPt = null;
+                if (!holdStraightTunnelAim) {
+                    for (BlockPos leadPos : thoughtPathTargets) {
+                        if (!leadPos.equals(pos) && level.isLoaded(leadPos)
+                                && needsExcavation(level, leadPos, level.getBlockState(leadPos))
+                                && (!onActiveLaneNow || isOnActiveTunnelLane(player, leadPos, false))) {
+                            nextLeadPt = computeNaturalBlockPoint(leadPos, eyeNow);
+                            break;
+                        }
+                    }
+                    if (nextLeadPt == null && peekedNextTarget != null && !peekedNextTarget.pos().equals(pos)
+                            && level.isLoaded(peekedNextTarget.pos())
+                            && needsExcavation(level, peekedNextTarget.pos(), level.getBlockState(peekedNextTarget.pos()))
+                            && (!onActiveLaneNow || isOnActiveTunnelLane(player, peekedNextTarget.pos(), false))) {
+                        nextLeadPt = peekedNextTarget.hitPoint();
+                    }
+                    if (nextLeadPt == null && !onActiveLaneNow && perceivedBreakFrac >= 0.55) {
+                        BlockPos quickLead = findImmediateAnticipatoryLeadPos(level, player, pos);
+                        if (quickLead != null) {
+                            nextLeadPt = computeNaturalBlockPoint(quickLead, eyeNow);
+                        }
                     }
                 }
                 if (nextLeadPt != null && perceivedBreakFrac > activeLeadStartFrac) {
@@ -2834,6 +2907,36 @@ public final class AutoDigController {
         }
 
         boolean nearLedge = isNearQuarryLedge(level, player);
+        // Continuous straight-ahead W+LMB walk while carving a 1x1 or 3x3 strip lane
+        if (!nearLedge && isOnActiveTunnelLane(player, activeTarget.pos(), activeTarget.effective3x3())) {
+            double dxTgt = (activeTarget.pos().getX() + 0.5) - player.getX();
+            double dzTgt = (activeTarget.pos().getZ() + 0.5) - player.getZ();
+            double hDist = Math.hypot(dxTgt, dzTgt);
+            double yawRad = Math.toRadians(player.getYRot());
+            double fwdX = -Math.sin(yawRad);
+            double fwdZ = Math.cos(yawRad);
+            double rightX = -Math.cos(yawRad);
+            double rightZ = -Math.sin(yawRad);
+            double fwdProj = dxTgt * fwdX + dzTgt * fwdZ;
+            double rightProj = dxTgt * rightX + dzTgt * rightZ;
+            double laneDx = tunnelLaneAlongX ? tunnelLaneDir : 0.0;
+            double laneDz = tunnelLaneAlongX ? 0.0 : tunnelLaneDir;
+            double fwdDist = dxTgt * laneDx + dzTgt * laneDz;
+            double minWalkDist = activeTarget.effective3x3() ? 1.45 : 1.55;
+            if (fwdDist > minWalkDist && hDist > 1.0e-3 && fwdProj > 0.72 * hDist
+                    && isSafeDigMoveDirection(level, player, laneDx, laneDz)) {
+                digMoveW = true;
+                digMoveS = false;
+                digMoveA = rightProj < -0.25;
+                digMoveD = rightProj > 0.25;
+                digMoveSprint = false;
+                digMoveSneak = false;
+                digMoveHoldTicks = 2;
+                digMovePlantedCooldownTicks = 0;
+                applyDigMovementKeys(mc);
+                return;
+            }
+        }
         if (digMoveHoldTicks > 0) {
             digMoveHoldTicks--;
             double dxTgt = (activeTarget.pos().getX() + 0.5) - player.getX();
@@ -2988,8 +3091,27 @@ public final class AutoDigController {
         int minY = Math.max(b[1], Math.max(activeBenchFloorY, feetY));
         boolean hasRunStep = lastDugPos != null && prevDugPos != null
                 && lastDugPos.distManhattan(prevDugPos) <= (SleekConfig.get().dig3x3Mode ? 3 : 1);
-        int runDx = hasRunStep ? Integer.signum(lastDugPos.getX() - prevDugPos.getX()) : (stripAlongX ? 1 : 0);
-        int runDz = hasRunStep ? Integer.signum(lastDugPos.getZ() - prevDugPos.getZ()) : (stripAlongX ? 0 : 1);
+        int runDx;
+        int runDz;
+        if (hasRunStep) {
+            runDx = Integer.signum(lastDugPos.getX() - prevDugPos.getX());
+            runDz = Integer.signum(lastDugPos.getZ() - prevDugPos.getZ());
+        } else if (tunnelLaneActive) {
+            runDx = tunnelLaneAlongX ? tunnelLaneDir : 0;
+            runDz = tunnelLaneAlongX ? 0 : tunnelLaneDir;
+        } else {
+            double cx = (b[0] + b[3] + 1) * 0.5;
+            double cz = (b[2] + b[5] + 1) * 0.5;
+            double tx = -ringSpiralDir * ((curPos.getZ() + 0.5) - cz);
+            double tz = ringSpiralDir * ((curPos.getX() + 0.5) - cx);
+            if (Math.abs(tx) >= Math.abs(tz)) {
+                runDx = tx >= 0.0 ? 1 : -1;
+                runDz = 0;
+            } else {
+                runDx = 0;
+                runDz = tz >= 0.0 ? 1 : -1;
+            }
+        }
         Vec3 lookVec = player.getLookAngle();
         int[][] offsets = DigPlannerMath.computeAnticipatoryOffsetOrder(
                 runDx, runDz, lookVec.x, lookVec.z,
@@ -3093,10 +3215,10 @@ public final class AutoDigController {
                                 || !isSafeDigMoveDirection(level, player, probeIntent.probeWorldDx(), probeIntent.probeWorldDz())) {
                             continue;
                         }
-                        double stripOff = DigPlannerMath.computeBenchStripScoreOffset(
-                                x, z, b[0], b[3], b[2], b[5],
+                        double stripOff = computeRingScoreOffset(
+                                x, z, b,
                                 stripAnchorX, stripAnchorZ,
-                                stripAlongX, cfg.dig3x3Mode, -1.0);
+                                cfg.dig3x3Mode, -1.0);
                         double goalJitter = DigPlannerMath.computeDeterministicBlockJitter(
                                 x, y, z, digSessionSalt ^ 0xA9E3779B97F4A7C1L, 0.30 * HumanRhythmEngine.getJitterScale());
                         double score = hDist * 1.15 + stripOff * 0.85 + Math.abs(y - (feet.getY() + 1)) * 0.35 + goalJitter;
@@ -3799,12 +3921,8 @@ public final class AutoDigController {
             if (benchDropped) {
                 layerLockBypassUntilTick = -100L;
                 pendingBenchDropBreath = true;
-                // On roughly square quarries, humans naturally rotate their strip axis occasionally on new bench tiers
-                int spanX = Math.max(1, b[3] - b[0] + 1);
-                int spanZ = Math.max(1, b[5] - b[2] + 1);
-                if (Math.min(spanX, spanZ) >= 0.65 * Math.max(spanX, spanZ) && RNG.nextFloat() < 0.25f) {
-                    stripAlongX = !stripAlongX;
-                }
+                tunnelLaneActive = false;
+                // Keep consistent ring direction down the next layer so corners feel natural
             }
         }
     }
@@ -3846,6 +3964,12 @@ public final class AutoDigController {
         Inventory inv = player.getInventory();
         boolean use3x3 = cfg.dig3x3Mode;
         boolean allowSpill = cfg.dig3x3AllowBoundarySpill;
+
+        // Release tunnel-lane lock as soon as the current wall edge ends or opens into a wide cave
+        // so the miner turns cleanly onto the next ring edge or skips ahead around the cave.
+        if (tunnelLaneActive && !hasActiveTunnelLaneWorkAhead(level, player, b, use3x3)) {
+            tunnelLaneActive = false;
+        }
 
         int targetTopY = getCachedTopRemainingY(level, b);
         if (targetTopY != Integer.MIN_VALUE) {
@@ -3966,10 +4090,10 @@ public final class AutoDigController {
                     double dot = (len > 1.0e-5) ? Mth.clamp(gazeDir.dot(toPt.scale(1.0 / len)), -1.0, 1.0) : 1.0;
                     double jitter = DigPlannerMath.computeDeterministicBlockJitter(
                             x, y, z, digSessionSalt, 0.45 * HumanRhythmEngine.getJitterScale());
-                    double stripOffset = DigPlannerMath.computeBenchStripScoreOffset(
-                            x, z, b[0], b[3], b[2], b[5],
+                    double stripOffset = computeRingScoreOffset(
+                            x, z, b,
                             stripAnchorX, stripAnchorZ,
-                            stripAlongX, use3x3, distFromLast);
+                            use3x3, distFromLast) * 1.25;
                     boolean sameBlockType = lastDugBlock != null && state.getBlock() == lastDugBlock;
                     double fovPenalty = DigPlannerMath.computeVisualConePenalty(dot);
                     double pocketBonus = DigPlannerMath.computeMaterialPocketBonus(
@@ -3977,11 +4101,40 @@ public final class AutoDigController {
                             toolSlot == inv.getSelectedSlot());
                     double axisStyle = DigPlannerMath.computeSessionAxisStyleOffset(
                             sameColumnXZ, y < feetPos.getY(), manhattanFromLast, sessionVerticalBias);
+                    double tunnelBias = 0.0;
+                    int relY = y - feetPos.getY();
+                    if (use3x3 && eff3x3 && relY == 1) {
+                        if (tunnelLaneActive) {
+                            int cross = tunnelLaneAlongX ? z : x;
+                            int fwd = tunnelLaneDir * ((tunnelLaneAlongX ? x - feetPos.getX() : z - feetPos.getZ()));
+                            if (cross == tunnelLaneCross && y == tunnelLaneCenterY && fwd >= 1 && fwd <= 4) {
+                                tunnelBias = -14.0;
+                            }
+                        } else if (dot > 0.85) {
+                            tunnelBias = -4.0;
+                        }
+                    } else if (!use3x3 && relY >= 0 && relY <= 2) {
+                        if (tunnelLaneActive) {
+                            int cross = tunnelLaneAlongX ? z : x;
+                            int fwd = tunnelLaneDir * ((tunnelLaneAlongX ? x - feetPos.getX() : z - feetPos.getZ()));
+                            if (cross == tunnelLaneCross && fwd >= 1 && fwd <= 4) {
+                                // Clear the nearest 1-wide vertical slice smoothly (top/mid/bot) before stepping forward
+                                tunnelBias = -14.0 + fwd * 1.4;
+                                if (lastDugPos != null && (tunnelLaneAlongX ? lastDugPos.getZ() : lastDugPos.getX()) == cross
+                                        && Math.abs(y - lastDugLayerY) == 1) {
+                                    tunnelBias -= 1.8;
+                                }
+                            }
+                        } else if (dot > 0.85) {
+                            tunnelBias = -3.5;
+                        }
+                    }
                     double macroAffinity = QuarryPlannerMath.macroColumnAffinityOffset(x, z, activeMacroSx, activeMacroSz)
                             + stripOffset
                             + fovPenalty
                             + pocketBonus
                             + axisStyle
+                            + tunnelBias
                             + (edgeFallback1x1 ? 4.2 : 0.0);
 
                     double score = DigPlannerMath.scoreDigCandidate(
@@ -4562,9 +4715,9 @@ public final class AutoDigController {
         badMacroSectionUntilTick.entrySet().removeIf(e -> localTick >= e.getValue());
 
         List<QuarryPlannerMath.SectionSummary> pendingAll = buildPendingSectionSummaries(level, qb);
-        QuarryPlannerMath.SectionSummary macroTarget = QuarryPlannerMath.selectBenchStripMacroSectionExcluding(
+        QuarryPlannerMath.SectionSummary macroTarget = QuarryPlannerMath.selectCircularLayerMacroSectionExcluding(
                 qb, startFeet.getX(), startFeet.getY(), startFeet.getZ(),
-                stripAnchorX, stripAnchorZ, stripAlongX, use3x3, benchHeight,
+                stripAnchorX, stripAnchorZ, true, ringSpiralDir, use3x3, benchHeight,
                 pendingAll, badMacroSectionUntilTick.keySet(), digSessionSalt);
         if (macroTarget != null) {
             activeMacroSx = macroTarget.sx();
@@ -4670,10 +4823,10 @@ public final class AutoDigController {
                         coveredCount++;
                         if (y >= spot.getY()) aboveFloorCount++;
                         double eyeDist = simEye.distanceTo(Vec3.atCenterOf(pos));
-                        double stripPri = DigPlannerMath.computeBenchStripScoreOffset(
-                                x, z, b[0], b[3], b[2], b[5],
+                        double stripPri = computeRingScoreOffset(
+                                x, z, b,
                                 stripAnchorX, stripAnchorZ,
-                                stripAlongX, use3x3, -1.0);
+                                use3x3, -1.0);
                         int belowBenchDrop = Math.max(0, benchFloorY - y);
                         int withinBenchDrop = Math.max(0, targetTopY - y);
                         double blockPri = belowBenchDrop * 16.0 + withinBenchDrop * 0.65 + stripPri + eyeDist * 0.6;
@@ -4689,10 +4842,10 @@ public final class AutoDigController {
             if (bestBlock != null) {
                 double walkDist = Math.sqrt(startFeet.distSqr(spot));
                 boolean belowFloorOnly = aboveFloorCount == 0;
-                double stripOffset = DigPlannerMath.computeBenchStripScoreOffset(
-                        bestBlock.getX(), bestBlock.getZ(), b[0], b[3], b[2], b[5],
+                double stripOffset = computeRingScoreOffset(
+                        bestBlock.getX(), bestBlock.getZ(), b,
                         stripAnchorX, stripAnchorZ,
-                        stripAlongX, use3x3, -1.0);
+                        use3x3, -1.0);
                 int belowBenchDrop = Math.max(0, benchFloorY - bestBlock.getY());
                 int withinBenchDrop = Math.max(0, targetTopY - bestBlock.getY());
                 double score = belowBenchDrop * 22.0 + withinBenchDrop * 0.85
@@ -4819,10 +4972,10 @@ public final class AutoDigController {
                                         seenFallback.add(spot.immutable());
                                         double walkDist = Math.sqrt(startFeet.distSqr(spot));
                                         double blockEyeDist = simEye.distanceTo(Vec3.atCenterOf(pos));
-                                        double stripOffset = DigPlannerMath.computeBenchStripScoreOffset(
-                                                x, z, b[0], b[3], b[2], b[5],
+                                        double stripOffset = computeRingScoreOffset(
+                                                x, z, b,
                                                 stripAnchorX, stripAnchorZ,
-                                                stripAlongX, use3x3, -1.0);
+                                                use3x3, -1.0);
                                         int belowBenchDrop = Math.max(0, benchFloorY - y);
                                         double score = belowBenchDrop * 20.0 + Math.max(0, targetTopY - y) * 0.8
                                                 + stripOffset * 1.45 + walkDist * 1.10 + sIdx * 12.0
@@ -4979,9 +5132,9 @@ public final class AutoDigController {
         boolean use3x3 = SleekConfig.get().dig3x3Mode;
         int benchHeight = DigPlannerMath.computeWorkingBenchHeight(use3x3, qb.heightY());
         List<QuarryPlannerMath.SectionSummary> pending = buildPendingSectionSummaries(level, qb);
-        QuarryPlannerMath.SectionSummary nextUnloaded = QuarryPlannerMath.selectBenchStripMacroSectionExcluding(
+        QuarryPlannerMath.SectionSummary nextUnloaded = QuarryPlannerMath.selectCircularLayerMacroSectionExcluding(
                 qb, feet.getX(), feet.getY(), feet.getZ(),
-                player.getX(), player.getZ(), stripAlongX, use3x3, benchHeight,
+                player.getX(), player.getZ(), true, ringSpiralDir, use3x3, benchHeight,
                 pending, badMacroSectionUntilTick.keySet(), digSessionSalt);
         if (nextUnloaded == null) return false;
 
@@ -6064,6 +6217,278 @@ public final class AutoDigController {
                 HumanLookController.aimAt(glancePt);
             }
         }
+        tunnelLaneActive = false;
         statusText = "BACKOFF (REJECTED)";
+    }
+
+    private static double computeRingScoreOffset(int x, int z, int[] b,
+                                                 double anchorX, double anchorZ,
+                                                 boolean use3x3, double distFromLast) {
+        return DigPlannerMath.computeCircularLayerScoreOffset(
+                x, z, b[0], b[3], b[2], b[5],
+                anchorX, anchorZ, true, ringSpiralDir, use3x3, distFromLast);
+    }
+
+    private static boolean hasActiveTunnelLaneWorkAhead(ClientLevel level, LocalPlayer player, int[] b, boolean is3x3) {
+        if (!tunnelLaneActive || level == null || player == null || b == null) return false;
+        BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
+        int feetY = feet.getY();
+        int minY = is3x3 ? tunnelLaneCenterY : Math.max(b[1], feetY);
+        int maxY = is3x3 ? tunnelLaneCenterY : Math.min(b[4], feetY + 2);
+        for (int fwd = 1; fwd <= 5; fwd++) {
+            int x = tunnelLaneAlongX ? feet.getX() + tunnelLaneDir * fwd : tunnelLaneCross;
+            int z = tunnelLaneAlongX ? tunnelLaneCross : feet.getZ() + tunnelLaneDir * fwd;
+            if (x < b[0] || x > b[3] || z < b[2] || z > b[5]) break;
+            for (int y = minY; y <= maxY; y++) {
+                if (y < b[1] || y > b[4]) continue;
+                BlockPos pos = new BlockPos(x, y, z);
+                if (!level.isLoaded(pos) || isSkipped(pos)) continue;
+                BlockState st = level.getBlockState(pos);
+                if (needsExcavation(level, pos, st) && !touchesLava(level, pos)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static void clearPendingCaveFloorPatch() {
+        pendingCavePatchPos = null;
+        pendingCavePatchSupportPos = null;
+        pendingCavePatchSupportFace = null;
+        pendingCavePatchHitPt = null;
+        pendingCavePatchItem = null;
+        cavePatchAimTicks = 0;
+        cavePatchSettleTicks = 0;
+        cavePatchRequiredSettleTicks = 1;
+    }
+
+    /**
+     * Bridges a single dry cave floor hole directly in front of the player while carving a horizontal
+     * ring lane so the miner keeps walking straight across minor cave cracks on the active layer.
+     * Never fills below the active layer or bridges out into an already-cleared empty area.
+     */
+    private static boolean tryPatchCaveFloorGap(Minecraft mc, LocalPlayer player, ClientLevel level, SleekConfig cfg) {
+        if (!cfg.useTempSolidBlocks || pendingLavaPlugPos != null) {
+            clearPendingCaveFloorPatch();
+            return false;
+        }
+        int[] b = getDigBounds();
+        if (b == null || activeBenchFloorY == Integer.MIN_VALUE
+                || player.isInWater() || player.isInLava() || !player.onGround()
+                || HumanNavigator.isStandingOnSlipperyFloor(level, player)) {
+            clearPendingCaveFloorPatch();
+            return false;
+        }
+        BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
+        if (feet.getY() < activeBenchFloorY || HumanNavigator.isAdjacentToLava(level, feet)) {
+            clearPendingCaveFloorPatch();
+            return false;
+        }
+
+        // Complete an in-flight cave floor patch if still valid
+        if (pendingCavePatchPos != null && pendingCavePatchSupportPos != null
+                && pendingCavePatchSupportFace != null && pendingCavePatchHitPt != null && pendingCavePatchItem != null) {
+            BlockState holeSt = level.isLoaded(pendingCavePatchPos) ? level.getBlockState(pendingCavePatchPos) : null;
+            if (holeSt == null || !holeSt.canBeReplaced()
+                    || !level.getFluidState(pendingCavePatchPos).isEmpty()
+                    || !level.getBlockState(pendingCavePatchSupportPos).isSolid()) {
+                markSectionsDirtyAround(pendingCavePatchPos, 1);
+                clearPendingCaveFloorPatch();
+                return false;
+            }
+            if (++cavePatchAimTicks > activeCavePatchMaxTicks) {
+                badCavePatchUntilTick.put(pendingCavePatchPos, localTick + jitterBackoffTicks(180L));
+                clearPendingCaveFloorPatch();
+                return false;
+            }
+            Inventory inv = player.getInventory();
+            int patchSlot = SurvivalSupplyManager.findHotbarItem(inv, pendingCavePatchItem);
+            if (patchSlot < 0) {
+                clearPendingCaveFloorPatch();
+                return false;
+            }
+            if (inv.getSelectedSlot() != patchSlot) {
+                HumanPlacer.releaseAttackKey(mc);
+                HumanHotbarController.stepTowardSlot(player, patchSlot, false);
+                statusText = "BRIDGING CAVE";
+                return true;
+            }
+
+            HumanPlacer.releaseAttackKey(mc);
+            releaseDigMovementKeys(mc);
+            double patchRadius = RedstonePlacementRules.estimateAimTargetRadius(
+                    level, pendingCavePatchSupportPos, pendingCavePatchSupportFace);
+            if (!HumanLookController.isActive()
+                    || HumanLookController.getTargetPoint() == null
+                    || HumanLookController.getTargetPoint().distanceToSqr(pendingCavePatchHitPt) > 0.12 * 0.12) {
+                HumanLookController.aimAtDigSweep(pendingCavePatchHitPt, patchRadius, false,
+                        cfg.buildSpeed, DigPlannerMath.BreakPace.FAST);
+            }
+            statusText = "BRIDGING CAVE";
+
+            if (!StationaryGate.isPlacementReady(player, false, true)) {
+                HumanNavigator.applyIceBrakeIfSliding(mc, player, false, true);
+                return true;
+            }
+            HumanNavigator.releaseIceBrakeKeys(mc);
+            double eyeDist = player.getEyePosition().distanceTo(pendingCavePatchHitPt);
+            float tolDeg = DigPlannerMath.computeDynamicAimReadyTolDeg(eyeDist, patchRadius, false);
+            if (mc.hitResult instanceof BlockHitResult bhr
+                    && bhr.getType() == HitResult.Type.BLOCK
+                    && bhr.getBlockPos().equals(pendingCavePatchSupportPos)
+                    && bhr.getDirection() == pendingCavePatchSupportFace
+                    && ReachCheck.isLiveHitWithinReach(player, level, bhr, false)
+                    && HumanLookController.isDigCrosshairReady(tolDeg)) {
+                if (++cavePatchSettleTicks >= cavePatchRequiredSettleTicks) {
+                    InteractionResult res = HumanPlacer.performLegitUseItemOn(
+                            mc, player, bhr, false, true, ClickArbiter.Source.AUTO_DIG);
+                    if (res != InteractionResult.PASS) {
+                        HumanLookController.applyClickMicroRecoil(player);
+                        lastInteractionClickTick = localTick;
+                        lastProgressTick = localTick;
+                        consecutiveWalkFailures = 0;
+                        consecutiveNoDigWalks = 0;
+                        markSectionsDirtyAround(pendingCavePatchPos, 1);
+                        clearPendingCaveFloorPatch();
+                        cooldownTicks = HumanRhythmEngine.exGaussianTicks(2.4, 0.6, 0.8, 1, 5);
+                    }
+                }
+            }
+            return true;
+        }
+
+        if (!tunnelLaneActive) {
+            return false;
+        }
+        Direction laneDir = tunnelLaneAlongX
+                ? (tunnelLaneDir > 0 ? Direction.EAST : Direction.WEST)
+                : (tunnelLaneDir > 0 ? Direction.SOUTH : Direction.NORTH);
+        BlockPos aheadFeet = feet.relative(laneDir);
+        BlockPos holePos = aheadFeet.below();
+        if (holePos.getX() < b[0] || holePos.getX() > b[3] || holePos.getZ() < b[2] || holePos.getZ() > b[5]) {
+            return false;
+        }
+        if (holePos.getY() < Math.max(b[1], activeBenchFloorY - 1) || holePos.getY() > b[4]) {
+            return false;
+        }
+        Long badUntil = badCavePatchUntilTick.get(holePos);
+        if (badUntil != null && localTick < badUntil) {
+            return false;
+        }
+        if (!level.isLoaded(aheadFeet) || !level.isLoaded(aheadFeet.above()) || !level.isLoaded(holePos)) {
+            return false;
+        }
+        // Only bridge dry cave floor holes directly ahead where walking headroom is open
+        if (!HumanNavigator.isPassableBlock(level, aheadFeet)
+                || !HumanNavigator.isPassableBlock(level, aheadFeet.above())
+                || HumanNavigator.isUnsafeFluid(level, aheadFeet)
+                || HumanNavigator.isWaterFluid(level, aheadFeet)
+                || HumanNavigator.isAdjacentToLava(level, aheadFeet)) {
+            return false;
+        }
+        BlockState holeState = level.getBlockState(holePos);
+        if (!holeState.canBeReplaced() || !level.getFluidState(holePos).isEmpty()) {
+            return false;
+        }
+
+        // Confirm there is actual solid work on this layer across the gap before placing a bridge block
+        boolean hasWorkAcross = false;
+        int minWorkY = Math.max(b[1], feet.getY());
+        int maxWorkY = Math.min(b[4], feet.getY() + 2);
+        for (int step = 1; step <= 5 && !hasWorkAcross; step++) {
+            BlockPos col = aheadFeet.relative(laneDir, step);
+            if (col.getX() < b[0] || col.getX() > b[3] || col.getZ() < b[2] || col.getZ() > b[5]) break;
+            for (int y = minWorkY; y <= maxWorkY; y++) {
+                BlockPos check = new BlockPos(col.getX(), y, col.getZ());
+                if (!level.isLoaded(check) || isSkipped(check)) continue;
+                if (needsExcavation(level, check, level.getBlockState(check)) && !touchesLava(level, check)) {
+                    hasWorkAcross = true;
+                    break;
+                }
+            }
+        }
+        if (!hasWorkAcross) {
+            return false;
+        }
+
+        Item patchItem = SurvivalSupplyManager.findUsablePlugSolidItem(player, true);
+        if (patchItem == null) {
+            return false;
+        }
+        int hotbarSlot = SurvivalSupplyManager.findHotbarItem(player.getInventory(), patchItem);
+        if (hotbarSlot < 0) {
+            return false;
+        }
+
+        // Check all horizontal neighbors bordering the cave floor hole (side walls, far edge, and feet.below())
+        // so we pick a genuinely visible face without needing to hang over the ledge.
+        Vec3 eye = player.getEyePosition();
+        double placeReach = ReachCheck.getPlaceReach(4.2);
+        BlockPos bestSupport = null;
+        Direction bestPlaceFace = null;
+        Vec3 bestHitPt = null;
+        for (Direction offsetDir : Direction.Plane.HORIZONTAL) {
+            BlockPos support = holePos.relative(offsetDir);
+            if (!level.isLoaded(support)) continue;
+            BlockState supState = level.getBlockState(support);
+            if (supState.isAir() || supState.canBeReplaced()
+                    || supState.getCollisionShape(level, support).isEmpty()
+                    || RedstonePlacementRules.isInteractiveBlock(supState)) {
+                continue;
+            }
+            Direction placeFace = offsetDir.getOpposite();
+            double ox = (placeFace == Direction.EAST) ? 0.99 : (placeFace == Direction.WEST) ? 0.01 : 0.50;
+            double oy = 0.55;
+            double oz = (placeFace == Direction.SOUTH) ? 0.99 : (placeFace == Direction.NORTH) ? 0.01 : 0.50;
+            Vec3 hitPt = new Vec3(support.getX() + ox, support.getY() + oy, support.getZ() + oz);
+            if (!ReachCheck.isPointWithinFaceReach(eye, hitPt, support, supState, level, placeFace, placeReach)) {
+                continue;
+            }
+            Vec3 end = hitPt.add(hitPt.subtract(eye).normalize().scale(0.18));
+            BlockHitResult clip = level.clip(new ClipContext(
+                    eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+            if (clip.getType() == HitResult.Type.BLOCK
+                    && clip.getBlockPos().equals(support)
+                    && clip.getDirection() == placeFace) {
+                bestSupport = support;
+                bestPlaceFace = placeFace;
+                bestHitPt = clip.getLocation();
+                break;
+            }
+        }
+        if (bestSupport == null || bestPlaceFace == null || bestHitPt == null) {
+            return false;
+        }
+
+        HumanPlacer.releaseAttackKey(mc);
+        releaseDigMovementKeys(mc);
+        pendingCavePatchPos = holePos.immutable();
+        pendingCavePatchSupportPos = bestSupport.immutable();
+        pendingCavePatchSupportFace = bestPlaceFace;
+        pendingCavePatchHitPt = bestHitPt;
+        pendingCavePatchItem = patchItem;
+        cavePatchAimTicks = 0;
+        cavePatchSettleTicks = 0;
+        cavePatchRequiredSettleTicks = HumanRhythmEngine.exGaussianTicksUnpaced(1.3, 0.4, 0.5, 1, 3);
+        activeCavePatchMaxTicks = HumanRhythmEngine.exGaussianTicksUnpaced(24.0, 2.5, 3.0, 20, 32);
+        double patchRadius = RedstonePlacementRules.estimateAimTargetRadius(level, bestSupport, bestPlaceFace);
+        HumanLookController.aimAtDigSweep(bestHitPt, patchRadius, false, cfg.buildSpeed, DigPlannerMath.BreakPace.FAST);
+        statusText = "BRIDGING CAVE";
+        return true;
+    }
+
+    private static boolean isOnActiveTunnelLane(LocalPlayer player, BlockPos pos, boolean is3x3) {
+        if (!tunnelLaneActive || player == null || pos == null) return false;
+        BlockPos feet = HumanNavigator.getPlayerFeetPos(player);
+        int relY = pos.getY() - feet.getY();
+        if (is3x3) {
+            if (relY != 1 || pos.getY() != tunnelLaneCenterY) return false;
+        } else {
+            if (relY < 0 || relY > 2) return false;
+        }
+        int cross = tunnelLaneAlongX ? pos.getZ() : pos.getX();
+        int fwd = tunnelLaneDir * ((tunnelLaneAlongX ? pos.getX() - feet.getX() : pos.getZ() - feet.getZ()));
+        return cross == tunnelLaneCross && fwd >= 1 && fwd <= 5;
     }
 }
