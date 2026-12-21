@@ -8,6 +8,7 @@ import com.sleek.blueprint.BlueprintManager;
 import com.sleek.config.SleekConfig;
 import com.sleek.config.SleekSessionStore;
 import com.sleek.human.AutoDigController;
+import com.sleek.human.DigSessionRecorder;
 import com.sleek.human.HumanPlacer;
 import com.sleek.human.core.QuarryPlannerMath;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -838,7 +839,93 @@ public class SleekDashboardScreen extends Screen {
             drawActionButton(g, "q_clear", x + w - clrW - 10, qBtnY, clrW, 17, "Clear", false,
                     mouseX, mouseY, dt, alpha, AutoDigController::clearQuarryBounds);
 
-            curY += qCardH + 8;
+            curY += qCardH + 6;
+        }
+
+        // Temporary passive gameplay recorder card (mark temp dig area & record manual mining)
+        {
+            boolean hasRecArea = this.minecraft != null && this.minecraft.level != null
+                    && DigSessionRecorder.hasBoundsInCurrentDimension(this.minecraft.level);
+            boolean isRec = DigSessionRecorder.isRecording();
+            int rCardH = 42;
+            SleekTheme.fillRounded(g, x, curY, w, rCardH, 6, SleekTheme.withAlpha(SleekTheme.SURFACE_INSET, alpha));
+            SleekTheme.drawBorder(g, x, curY, w, rCardH,
+                    SleekTheme.withAlpha(isRec ? SleekTheme.STATUS_GREEN : SleekTheme.BORDER_SUBTLE, alpha));
+
+            String rTitle = isRec ? "Dig Recorder (LIVE)" : "Temp Dig Recorder";
+            String rInfo;
+            if (isRec) {
+                int secs = (int) DigSessionRecorder.getElapsedSeconds();
+                rInfo = String.format(Locale.ROOT, "%d:%02d • %d broken • %d left",
+                        secs / 60, secs % 60,
+                        DigSessionRecorder.getBrokenBlockCount(),
+                        DigSessionRecorder.getRemainingBlockCount());
+            } else if (hasRecArea) {
+                int[] rb = DigSessionRecorder.getBounds();
+                rInfo = rb != null
+                        ? ((rb[3] - rb[0] + 1) + "x" + (rb[4] - rb[1] + 1) + "x" + (rb[5] - rb[2] + 1)
+                        + " • " + DigSessionRecorder.getRemainingBlockCount() + " solid")
+                        : "Area ready";
+            } else if (DigSessionRecorder.getLastSavedFileName() != null) {
+                rInfo = "Saved " + DigSessionRecorder.getLastSavedFileName();
+            } else {
+                rInfo = "Mark temp area & dig manually";
+            }
+            g.text(this.font, rTitle, x + 10, curY + 6,
+                    SleekTheme.withAlpha(isRec ? SleekTheme.STATUS_GREEN : SleekTheme.TEXT_PRIMARY, alpha), false);
+            int rInfoMaxW = Math.max(60, w - this.font.width(rTitle) - 30);
+            String rInfoTrim = SleekTheme.trimText(this.font, rInfo, rInfoMaxW);
+            g.text(this.font, rInfoTrim, x + w - this.font.width(rInfoTrim) - 10, curY + 6,
+                    SleekTheme.withAlpha(isRec ? SleekTheme.STATUS_GREEN : (hasRecArea ? SleekTheme.ACCENT_CYAN : SleekTheme.TEXT_MUTED), alpha), false);
+
+            int rBtnY = curY + 20;
+            int rInnerW = w - 20;
+            int rGap = 4;
+            int rPosW = rInnerW < 330 ? 38 : 44;
+            int rPreW = rInnerW < 330 ? 48 : 56;
+            int rClrW = 38;
+            int rRecW = Math.max(58, rInnerW - rPosW * 2 - rPreW - rClrW - rGap * 4);
+            int rbx = x + 10;
+
+            drawActionButton(g, "rec_p1", rbx, rBtnY, rPosW, 17, "Pos 1", DigSessionRecorder.getPos1() != null,
+                    mouseX, mouseY, dt, alpha, () -> {
+                        if (this.minecraft != null && this.minecraft.player != null && this.minecraft.level != null) {
+                            DigSessionRecorder.setPos1(
+                                    this.minecraft.player.blockPosition(), this.minecraft.level.dimension());
+                        }
+                    });
+            rbx += rPosW + rGap;
+            drawActionButton(g, "rec_p2", rbx, rBtnY, rPosW, 17, "Pos 2", DigSessionRecorder.getPos2() != null,
+                    mouseX, mouseY, dt, alpha, () -> {
+                        if (this.minecraft != null && this.minecraft.player != null && this.minecraft.level != null) {
+                            DigSessionRecorder.setPos2(
+                                    this.minecraft.player.blockPosition(), this.minecraft.level.dimension());
+                        }
+                    });
+            rbx += rPosW + rGap;
+            drawActionButton(g, "rec_pre", rbx, rBtnY, rPreW, 17, "9x4x9", false,
+                    mouseX, mouseY, dt, alpha, () -> {
+                        if (this.minecraft != null && this.minecraft.player != null && this.minecraft.level != null) {
+                            DigSessionRecorder.setPresetAroundPlayer(
+                                    this.minecraft.player, this.minecraft.level, 9, 4);
+                        }
+                    });
+            rbx += rPreW + rGap;
+            String recLabel = isRec ? "Stop Rec" : (rRecW >= 78 ? "Start Rec" : "Rec");
+            drawActionButton(g, "rec_toggle", rbx, rBtnY, rRecW, 17, recLabel, !isRec,
+                    mouseX, mouseY, dt, alpha, () -> {
+                        if (isRec) {
+                            DigSessionRecorder.stopRecording("manual");
+                        } else if (this.minecraft != null) {
+                            if (DigSessionRecorder.startRecording(this.minecraft)) {
+                                onClose();
+                            }
+                        }
+                    });
+            drawActionButton(g, "rec_clr", x + w - rClrW - 10, rBtnY, rClrW, 17, "Clear", false,
+                    mouseX, mouseY, dt, alpha, DigSessionRecorder::clearBounds);
+
+            curY += rCardH + 8;
         }
 
         // Split bottom area: Schematic File List on the left, live 3D Preview Window on the right

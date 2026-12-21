@@ -6,6 +6,7 @@ import com.sleek.blueprint.BlueprintManager;
 import com.sleek.blueprint.MaterialTracker;
 import com.sleek.config.SleekConfig;
 import com.sleek.human.AutoDigController;
+import com.sleek.human.DigSessionRecorder;
 import com.sleek.human.HumanPlacer;
 import com.sleek.survival.SurvivalSupplyManager;
 import net.minecraft.client.DeltaTracker;
@@ -169,8 +170,9 @@ public final class SleekHud {
         boolean hasBp = BlueprintManager.hasPlacement();
         boolean showNext = cfg.showHud && cfg.showNextBlockHud && (hasBp || AutoDigController.isSessionActive());
         boolean showReq = cfg.showBlockRequirementsHud && hasBp;
+        boolean showRec = DigSessionRecorder.hasOverlay();
 
-        if (mc.player == null || mc.gui.hud.isHidden() || (!showMain && !showReq && !showNext)) {
+        if (mc.player == null || mc.gui.hud.isHidden() || (!showMain && !showReq && !showNext && !showRec)) {
             fadeAlpha = 0f;
             nextBlockFadeAlpha = 0f;
             reqFadeAlpha = 0f;
@@ -242,6 +244,36 @@ public final class SleekHud {
             }
         } else {
             resetRequirementTracker();
+        }
+
+        if (showRec) {
+            boolean isRec = DigSessionRecorder.isRecording();
+            String recText;
+            if (isRec) {
+                int secs = (int) DigSessionRecorder.getElapsedSeconds();
+                recText = String.format(java.util.Locale.ROOT, "REC %d:%02d  •  %d blk  •  %d left",
+                        secs / 60, secs % 60,
+                        DigSessionRecorder.getBrokenBlockCount(),
+                        DigSessionRecorder.getRemainingBlockCount());
+            } else {
+                int[] rb = DigSessionRecorder.getBounds();
+                recText = rb != null
+                        ? ("TEMP DIG  " + (rb[3] - rb[0] + 1) + "x" + (rb[4] - rb[1] + 1) + "x" + (rb[5] - rb[2] + 1)
+                        + "  •  " + DigSessionRecorder.getRemainingBlockCount() + " solid")
+                        : "TEMP DIG  Set Pos 1 & Pos 2";
+            }
+            int accent = isRec ? SleekTheme.STATUS_GREEN : SleekTheme.ACCENT_CYAN;
+            int pillW = font.width(recText) + 18;
+            int pillH = 16;
+            SleekTheme.fillRounded(graphics, baseX, nextTopY, pillW, pillH, 4,
+                    SleekTheme.withAlpha(SleekTheme.winBg(), 0.90f));
+            SleekTheme.drawBorder(graphics, baseX, nextTopY, pillW, pillH,
+                    SleekTheme.withAlpha(accent, isRec ? 0.90f : 0.65f));
+            graphics.fill(baseX + 6, nextTopY + 6, baseX + 10, nextTopY + 10,
+                    SleekTheme.withAlpha(accent, 0.95f));
+            graphics.text(font, recText, baseX + 14, nextTopY + 4,
+                    SleekTheme.withAlpha(SleekTheme.TEXT_PRIMARY, 0.96f), false);
+            nextTopY += pillH + 6;
         }
 
         tickAndRenderCompletionSparks(graphics, dt);

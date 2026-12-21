@@ -192,7 +192,7 @@ public final class ManualInputGuard {
                 || InputConstants.isKeyDown(InputConstants.KEY_D);
     }
 
-    private static boolean isPhysicalKeyOrButtonDown(Minecraft mc, KeyMapping mapping) {
+    public static boolean isPhysicalKeyOrButtonDown(Minecraft mc, KeyMapping mapping) {
         if (mapping == null) return false;
         InputConstants.Key bound = KeyMappingHelper.getBoundKeyOf(mapping);
         if (bound == null) return false;

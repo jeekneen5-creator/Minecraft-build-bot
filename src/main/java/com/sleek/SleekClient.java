@@ -17,6 +17,7 @@ import com.sleek.conformance.StaffSafetyGuard;
 import com.sleek.conformance.StationaryGate;
 import com.sleek.conformance.TranslationProbeGuard;
 import com.sleek.human.AutoDigController;
+import com.sleek.human.DigSessionRecorder;
 import com.sleek.human.EnderPearlEscapeController;
 import com.sleek.human.GuiCursorMotion;
 import com.sleek.human.HumanLookController;
@@ -74,6 +75,7 @@ public class SleekClient implements ClientModInitializer {
             }
             HumanPlacer.stop();
             AutoDigController.stop();
+            DigSessionRecorder.stopAndResetOnWorldLeave(client);
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
             if (activeWorldKey != null) {
@@ -81,6 +83,7 @@ public class SleekClient implements ClientModInitializer {
             }
             HumanPlacer.stop();
             AutoDigController.stop();
+            DigSessionRecorder.stopAndResetOnWorldLeave(client);
             WaterClutchController.stop(client);
             WaterClutchController.clearBlacklists();
             EnderPearlEscapeController.resetAll(client);
@@ -149,6 +152,7 @@ public class SleekClient implements ClientModInitializer {
             Minecraft mcInst = net.minecraft.client.Minecraft.getInstance();
             HumanLookController.onRenderFrame(mcInst);
             GuiCursorMotion.onRenderFrame(mcInst);
+            DigSessionRecorder.onRenderFrame(mcInst);
         });
 
         // Register native 26.3 3D Blueprint Gizmos preview
@@ -208,6 +212,7 @@ public class SleekClient implements ClientModInitializer {
                     XpBottleRepairController.reset(client);
                     MaterialTracker.invalidateCache();
                     boolean wasActive = HumanPlacer.isSessionActive() || AutoDigController.isSessionActive();
+                    DigSessionRecorder.stopAndResetOnWorldLeave(client);
                     if (wasActive) {
                         HumanPlacer.stop();
                         AutoDigController.stop();
@@ -298,6 +303,7 @@ public class SleekClient implements ClientModInitializer {
             BlueprintManager.tickStats();
             HumanPlacer.tick(client);
             AutoDigController.tick(client);
+            DigSessionRecorder.tick(client);
         });
 
         debugLog("Initialized client modules (native A* pathfinder ready)");

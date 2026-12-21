@@ -4,6 +4,7 @@ import com.sleek.SleekClient;
 import com.sleek.config.SleekConfig;
 import com.sleek.config.SleekSessionStore;
 import com.sleek.human.AutoDigController;
+import com.sleek.human.DigSessionRecorder;
 import com.sleek.human.HumanPlacer;
 import com.sleek.human.RedstonePlacementRules;
 import com.sleek.human.ScaffoldController;
@@ -1737,6 +1738,7 @@ public final class BlueprintManager {
             }
 
             AutoDigController.emitQuarryGizmos(level);
+            DigSessionRecorder.emitGizmos(level);
 
             if (!hasPlacement() || !hologramVisible) return;
 
