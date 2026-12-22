@@ -177,6 +177,11 @@ public final class SurvivalSupplyManager {
     private static int previousSlotBeforeEat = -1;
     private static boolean eatingLookAwayStarted = false;
     private static int eatingLookAwayTicks = 0;
+    private static int eatDoneHoldTicks = 0;
+    private static int eatFinishWaitTicks = 0;
+    private static boolean eatFinishing = false;
+    private static int jitteredEatThresholdNormal = -1;
+    private static int jitteredEatThresholdHarsh = -1;
 
     // Infinite water refill state
     private static BlockPos targetWaterSource = null;
@@ -730,6 +735,9 @@ public final class SurvivalSupplyManager {
         eatingSlot = -1;
         eatingLookAwayStarted = false;
         eatingLookAwayTicks = 0;
+        eatDoneHoldTicks = 0;
+        eatFinishWaitTicks = 0;
+        eatFinishing = false;
         targetWaterSource = null;
         refillBucketSlot = -1;
         HumanNavigator.stop(mc);
@@ -988,7 +996,13 @@ public final class SurvivalSupplyManager {
         int food = player.getFoodData().getFoodLevel();
         boolean harshEnv = mc.level != null && (mc.level.dimension().equals(Level.NETHER)
                 || mc.level.getDifficulty() == net.minecraft.world.Difficulty.HARD);
-        int foodThreshold = harshEnv ? 17 : 15;
+        if (jitteredEatThresholdNormal < 0) {
+            jitteredEatThresholdNormal = Math.clamp(15 + (int) Math.round(RNG.nextGaussian() * 0.9), 13, 16);
+        }
+        if (jitteredEatThresholdHarsh < 0) {
+            jitteredEatThresholdHarsh = Math.clamp(17 + (int) Math.round(RNG.nextGaussian() * 0.7), 16, 18);
+        }
+        int foodThreshold = harshEnv ? jitteredEatThresholdHarsh : jitteredEatThresholdNormal;
         boolean lowFood = food <= foodThreshold || (food <= 17 && player.getHealth() < player.getMaxHealth() - 1.5f);
         if (!lowFood) return false;
 
@@ -1008,8 +1022,11 @@ public final class SurvivalSupplyManager {
         eatingSlot = hotbarFood;
         eatingLookAwayStarted = false;
         eatingLookAwayTicks = 0;
+        eatDoneHoldTicks = 0;
+        eatFinishWaitTicks = 0;
+        eatFinishing = false;
         HumanHotbarController.stepTowardSlot(player, hotbarFood);
-        actionCooldown = HumanRhythmEngine.exGaussianTicks(2.6, 0.7, 0.9, 2, 5);
+        actionCooldown = HumanRhythmEngine.exGaussianTicks(2.8, 0.8, 1.0, 2, 6);
         HumanNavigator.stop(mc);
         HumanLookController.clear();
         phase = Phase.EATING;
@@ -1328,7 +1345,6 @@ public final class SurvivalSupplyManager {
      */
     private static void tickSortingHotbar(Minecraft mc, LocalPlayer player) {
         HumanNavigator.releaseAllKeys(mc);
-        player.setSprinting(false);
         phaseTicks++;
         if (phaseTicks > 120) {
             if (expectedSwappedInItem != null) {
@@ -1699,10 +1715,30 @@ public final class SurvivalSupplyManager {
 
     private static void tickEating(Minecraft mc, LocalPlayer player) {
         HumanNavigator.releaseAllKeys(mc);
-        if (eatingSlot < 0 || !isSafeFood(player.getInventory().getItem(eatingSlot))
-                || player.getFoodData().getFoodLevel() >= 19 || phaseTicks > 75) {
+        boolean doneEating = eatingSlot < 0 || !isSafeFood(player.getInventory().getItem(eatingSlot))
+                || player.getFoodData().getFoodLevel() >= 19 || phaseTicks > 75;
+        if (doneEating || eatFinishing) {
+            if (!eatFinishing) {
+                eatFinishing = true;
+                // Natural human 1-4 tick RMB hold overshoot after the bite finishes, then 1-3 tick release beat before swapping back
+                eatDoneHoldTicks = (eatingSlot >= 0 && isSafeFood(player.getInventory().getItem(eatingSlot))
+                        && player.getFoodData().getFoodLevel() >= 19)
+                        ? HumanRhythmEngine.exGaussianTicks(2.0, 0.7, 0.9, 1, 5)
+                        : 0;
+                eatFinishWaitTicks = HumanRhythmEngine.exGaussianTicks(2.0, 0.6, 0.8, 1, 4);
+            }
+            if (eatDoneHoldTicks > 0) {
+                eatDoneHoldTicks--;
+                mc.options.keyUse.setDown(true);
+                HumanLookController.tickIdleOrEating(player);
+                return;
+            }
             mc.options.keyUse.setDown(false);
             HumanLookController.clear();
+            if (eatFinishWaitTicks > 0) {
+                eatFinishWaitTicks--;
+                return;
+            }
             if (previousSlotBeforeEat >= 0 && previousSlotBeforeEat < 9
                     && player.getInventory().getSelectedSlot() != previousSlotBeforeEat) {
                 if (!HumanHotbarController.stepTowardSlot(player, previousSlotBeforeEat)) return;
@@ -1711,11 +1747,25 @@ public final class SurvivalSupplyManager {
             eatingSlot = -1;
             eatingLookAwayStarted = false;
             eatingLookAwayTicks = 0;
+            eatDoneHoldTicks = 0;
+            eatFinishWaitTicks = 0;
+            eatFinishing = false;
+            jitteredEatThresholdNormal = -1;
+            jitteredEatThresholdHarsh = -1;
             return;
         }
 
         if (player.getInventory().getSelectedSlot() != eatingSlot) {
             if (!HumanHotbarController.stepTowardSlot(player, eatingSlot)) return;
+            actionCooldown = Math.max(actionCooldown, HumanRhythmEngine.exGaussianTicks(1.8, 0.5, 0.7, 1, 4));
+            return;
+        }
+
+        if (actionCooldown > 0) {
+            actionCooldown--;
+            mc.options.keyUse.setDown(false);
+            HumanLookController.tickIdleOrEating(player);
+            return;
         }
 
         // If crosshair is pointing at a chest, lever, repeater, door, etc., smoothly glance slightly away
@@ -1923,7 +1973,6 @@ public final class SurvivalSupplyManager {
 
     private static void tickLootChest(Minecraft mc, LocalPlayer player, ClientLevel level) {
         HumanNavigator.releaseAllKeys(mc);
-        player.setSprinting(false);
         AbstractContainerMenu menu = player.containerMenu;
         if (menu == player.inventoryMenu || mc.gui.screen() == null) {
             if (targetChest != null) {
@@ -2263,7 +2312,6 @@ public final class SurvivalSupplyManager {
 
     private static void tickCloseChest(Minecraft mc, LocalPlayer player, ClientLevel level) {
         HumanNavigator.releaseAllKeys(mc);
-        player.setSprinting(false);
         if (player.containerMenu != player.inventoryMenu) {
             if (!player.containerMenu.getCarried().isEmpty() && isSafeForInventoryClick(mc, player, false)) {
                 ItemStack carried = player.containerMenu.getCarried();

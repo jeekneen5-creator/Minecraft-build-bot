@@ -25,6 +25,7 @@ public final class HumanHotbarController {
     private static int scrollStepsTaken = 0;
     private static boolean overshootPending = false;
     private static int overshootHoldTicks = 0;
+    private static int scrollOvershootSlot = -1;
     private static boolean directHotkeyPending = false;
     private static int hotkeyPreDelayTicks = 0;
 
@@ -37,6 +38,7 @@ public final class HumanHotbarController {
         scrollStepsTaken = 0;
         overshootPending = false;
         overshootHoldTicks = 0;
+        scrollOvershootSlot = -1;
         directHotkeyPending = false;
         hotkeyPreDelayTicks = 0;
     }
@@ -62,7 +64,7 @@ public final class HumanHotbarController {
             return true;
         }
 
-        if (cur == targetSlot && (!overshootPending || overshootHoldTicks <= 0)) {
+        if (cur == targetSlot && (!overshootPending || overshootHoldTicks <= 0) && scrollOvershootSlot < 0) {
             reset();
             return true;
         }
@@ -100,16 +102,15 @@ public final class HumanHotbarController {
             float scrollPref = Mth.clamp(baseScrollPref + HumanRhythmEngine.getScrollPrefBias(), 0.08f, 0.90f);
             if (absDist >= 2 && RNG.nextFloat() < scrollPref) {
                 scrollDir = Integer.signum(chosenDist);
-                // Wheel flick momentum: initial flick is brisk (often 2 notches on 3+ slot spans)
-                int notches = (absDist >= 3 && RNG.nextFloat() < 0.44f) ? 2 : 1;
-                int next = Math.floorMod(cur + scrollDir * notches, 9);
+                // Step 1 notch per tick so every intermediate slot emits a real vanilla wheel packet
+                int next = Math.floorMod(cur + scrollDir, 9);
                 inv.setSelectedSlot(next);
                 scrollStepsTaken = 1;
                 if (next == targetSlot) {
                     reset();
                     return true;
                 }
-                stepCooldownTicks = computeScrollNotchGap(absDist - notches, true);
+                stepCooldownTicks = computeScrollNotchGap(absDist - 1, true);
                 return false;
             }
 
@@ -152,6 +153,17 @@ public final class HumanHotbarController {
             return false;
         }
 
+        // Complete a 1-notch scroll overshoot on the next tick (cur == targetSlot -> overSlot, then roll 1 notch back)
+        if (scrollOvershootSlot >= 0) {
+            int over = scrollOvershootSlot;
+            scrollOvershootSlot = -1;
+            inv.setSelectedSlot(over);
+            overshootPending = true;
+            overshootHoldTicks = HumanRhythmEngine.exGaussianTicks(2.0, 0.6, 0.9, 1, 5);
+            HumanRhythmEngine.recordMicroError();
+            return false;
+        }
+
         int linear = targetSlot - cur;
         int wrapDist = linear > 4 ? linear - 9 : (linear < -4 ? linear + 9 : linear);
         int dir = scrollDir != 0 ? scrollDir : Integer.signum(wrapDist);
@@ -163,42 +175,37 @@ public final class HumanHotbarController {
         }
         scrollDir = dir;
 
-        // Decelerate as we near the goal slot; occasionally overshoot by 1 notch on a brisk scroll and roll 1 back
-        boolean briskMulti = absRem >= 3 && scrollStepsTaken <= 1 && RNG.nextFloat() < 0.36f;
-        int notches = briskMulti ? 2 : 1;
-        int next = Math.floorMod(cur + dir * notches, 9);
-
-        if (SleekConfig.get().microMistakes && absRem == 1 && scrollStepsTaken >= 2
-                && RNG.nextFloat() < HumanRhythmEngine.getScrollOvershootProb()) {
-            int overSlot = Math.floorMod(targetSlot + dir, 9);
-            if (overSlot != cur && isSafeTempPreviewSlot(inv.getItem(overSlot))) {
-                inv.setSelectedSlot(overSlot);
-                overshootPending = true;
-                overshootHoldTicks = HumanRhythmEngine.exGaussianTicks(2.0, 0.6, 0.9, 1, 5);
-                HumanRhythmEngine.recordMicroError();
-                return false;
-            }
-        }
-
+        // Always advance strictly 1 wheel notch per tick; occasionally roll 1 extra notch past target on the next tick!
+        int next = Math.floorMod(cur + dir, 9);
         inv.setSelectedSlot(next);
         scrollStepsTaken++;
+
         if (next == targetSlot) {
+            if (SleekConfig.get().microMistakes && scrollStepsTaken >= 3
+                    && RNG.nextFloat() < HumanRhythmEngine.getScrollOvershootProb()) {
+                int overSlot = Math.floorMod(targetSlot + dir, 9);
+                if (overSlot != cur && isSafeTempPreviewSlot(inv.getItem(overSlot))) {
+                    scrollOvershootSlot = overSlot;
+                    stepCooldownTicks = 1;
+                    return false;
+                }
+            }
             reset();
             return true;
         }
-        stepCooldownTicks = computeScrollNotchGap(Math.max(1, absRem - notches), false);
+        stepCooldownTicks = computeScrollNotchGap(Math.max(1, absRem - 1), false);
         return false;
     }
 
     private static int computeScrollNotchGap(int remainingSlots, boolean firstFlick) {
-        // Initial wheel flicks are crisp (0-1 ticks), final approach slows slightly as finger brakes on target
+        // Realistic wheel notch cadence (>=1 tick gap so packets don't burst at exact 50ms nonstop)
         if (firstFlick && remainingSlots >= 2) {
-            return RNG.nextFloat() < 0.58f ? 0 : 1;
+            return RNG.nextFloat() < 0.72f ? 1 : 2;
         }
         if (remainingSlots <= 1) {
-            return HumanRhythmEngine.exGaussianTicks(1.0, 0.45, 0.55, 0, 3);
+            return HumanRhythmEngine.exGaussianTicks(1.7, 0.5, 0.65, 1, 4);
         }
-        return HumanRhythmEngine.exGaussianTicks(0.7, 0.4, 0.45, 0, 2);
+        return HumanRhythmEngine.exGaussianTicks(1.2, 0.4, 0.5, 1, 3);
     }
 
     private static boolean isSafeTempPreviewSlot(ItemStack stack) {

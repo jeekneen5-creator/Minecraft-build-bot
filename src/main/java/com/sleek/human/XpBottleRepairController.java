@@ -2,6 +2,7 @@ package com.sleek.human;
 
 import com.sleek.config.SleekConfig;
 import com.sleek.conformance.ClickArbiter;
+import com.sleek.conformance.RotationFreeze;
 import com.sleek.conformance.StationaryGate;
 import com.sleek.survival.SurvivalSupplyManager;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
@@ -73,6 +74,12 @@ public final class XpBottleRepairController {
     private static float liftYaw = 0f;
     private static float liftPitch = 12f;
     private static int finishTicks = 0;
+    private static int shiftHoldTicks = 0;
+    private static boolean pendingPostThrowDrift = false;
+    private static float jitteredRepairThreshold = -1.0f;
+    private static int jitteredMinRemUses = 35;
+    private static int stopDamageMargin = 4;
+    private static int absorbFullExitTicks = 4;
     private static long localTick = 0L;
     private static final Map<Integer, Long> unrepairableSlotUntilTick = new HashMap<>();
 
@@ -121,6 +128,12 @@ public final class XpBottleRepairController {
         bottlesThrownSinceGain = 0;
         zeroGainAborted = false;
         finishTicks = 0;
+        shiftHoldTicks = 0;
+        pendingPostThrowDrift = false;
+        jitteredRepairThreshold = -1.0f;
+        jitteredMinRemUses = 28 + RNG.nextInt(17);
+        stopDamageMargin = RNG.nextInt(9);
+        absorbFullExitTicks = 3 + RNG.nextInt(5);
     }
 
     public static void clearHistory() {
@@ -141,13 +154,23 @@ public final class XpBottleRepairController {
         return (stack.getMaxDamage() - stack.getDamageValue()) <= 8;
     }
 
+    /** Returns the latched per-cycle jittered repair threshold so AutoDigController never clips the upper tail. */
+    public static float getActiveThreshold(float baseThreshold) {
+        if (jitteredRepairThreshold < 0.0f || Math.abs(jitteredRepairThreshold - baseThreshold) > 0.055f) {
+            jitteredRepairThreshold = Mth.clamp(
+                    baseThreshold + (float) (RNG.nextGaussian() * 0.015), 0.06f, 0.30f);
+            jitteredMinRemUses = 28 + RNG.nextInt(17);
+        }
+        return jitteredRepairThreshold;
+    }
+
     public static boolean needsRepairNow(ItemStack stack, float thresholdFrac) {
         if (stack == null || stack.isEmpty() || !stack.isDamageableItem()) return false;
         int max = stack.getMaxDamage();
         if (max <= 0) return false;
         int rem = max - stack.getDamageValue();
         double frac = rem / (double) max;
-        return frac <= thresholdFrac || rem <= 35;
+        return frac <= thresholdFrac || rem <= jitteredMinRemUses;
     }
 
     /**
@@ -164,17 +187,19 @@ public final class XpBottleRepairController {
         Inventory inv = player.getInventory();
         if (!SurvivalSupplyManager.hasItemInInventory(inv, Items.EXPERIENCE_BOTTLE)) return false;
 
+        float activeThreshold = getActiveThreshold(cfg.xpRepairThreshold);
+
         int slotToFix = -1;
         if (preferredToolSlot >= 0 && preferredToolSlot < 9) {
             ItemStack pref = inv.getItem(preferredToolSlot);
-            if (isCandidateRepairTool(preferredToolSlot, pref, cfg.xpRepairThreshold)) {
+            if (isCandidateRepairTool(preferredToolSlot, pref, activeThreshold)) {
                 slotToFix = preferredToolSlot;
             }
         }
         if (slotToFix < 0) {
             for (int i = 0; i < 9; i++) {
                 ItemStack st = inv.getItem(i);
-                if (isCandidateRepairTool(i, st, cfg.xpRepairThreshold)) {
+                if (isCandidateRepairTool(i, st, activeThreshold)) {
                     slotToFix = i;
                     break;
                 }
@@ -199,10 +224,13 @@ public final class XpBottleRepairController {
         swapKeySent = false;
         swapWaitTicks = 0;
         swapRetries = 0;
-        targetDurabilityFrac = 0.93f + RNG.nextFloat() * 0.07f; // 93%..100% natural "full or close enough" stop target
+        targetDurabilityFrac = 0.92f + RNG.nextFloat() * 0.08f; // 92%..100% natural "full or close enough" stop target
+        stopDamageMargin = RNG.nextInt(9);
+        absorbFullExitTicks = 3 + RNG.nextInt(5);
         damageAtLastGain = inv.getItem(repairToolSlot).getDamageValue();
         bottlesThrownSinceGain = 0;
         zeroGainAborted = false;
+        pendingPostThrowDrift = false;
         burstUntilPause = 4 + RNG.nextInt(8);
         phase = Phase.EQUIP_OFFHAND;
         phaseTicks = 0;
@@ -303,11 +331,17 @@ public final class XpBottleRepairController {
 
         if (inv.getSelectedSlot() != repairToolSlot) {
             HumanHotbarController.stepTowardSlot(player, repairToolSlot, false);
+            actionCooldown = Math.max(actionCooldown, 2 + RNG.nextInt(3));
             return;
         }
         if (actionCooldown > 0) return;
+        if (phaseTicks <= 15 && (!StationaryGate.isPlacementReady(player, false) || HumanLookController.hasPendingCounts())) {
+            return;
+        }
 
         if (ClickArbiter.tryAcquireClick(ClickArbiter.Source.XP_REPAIR, "swapOffhandIn")) {
+            HumanLookController.clearPendingCounts();
+            RotationFreeze.pin(player.getYRot(), player.getXRot());
             KeyMapping.click(KeyMappingHelper.getBoundKeyOf(mc.options.keySwapOffhand));
             swapKeySent = true;
             swapWaitTicks = 0;
@@ -335,6 +369,7 @@ public final class XpBottleRepairController {
         }
         if (inv.getSelectedSlot() != xpSlot) {
             HumanHotbarController.stepTowardSlot(player, xpSlot, false);
+            actionCooldown = Math.max(actionCooldown, 2 + RNG.nextInt(3));
             return;
         }
 
@@ -366,8 +401,8 @@ public final class XpBottleRepairController {
             bottlesThrownSinceGain = 0;
         }
 
-        // Done once full or close to full (~96-100%, or <= 4 damage remaining)!
-        if (curDamage <= 4 || curFrac >= targetDurabilityFrac) {
+        // Done once full or close to full (~92-100%, or within varied damage margin)!
+        if (curDamage <= stopDamageMargin || curFrac >= targetDurabilityFrac) {
             startAbsorbTail(mc, false);
             return;
         }
@@ -395,14 +430,30 @@ public final class XpBottleRepairController {
             return;
         }
 
-        // Prevent accidentally opening a chest/crafting table/hopper underfoot while throwing XP bottles
+        // Prevent accidentally opening a chest/crafting table/hopper underfoot while throwing XP bottles,
+        // holding Shift for a natural 3-7 tick window instead of 1-tick snap-toggling
         boolean lookingAtInteractive = mc.hitResult instanceof BlockHitResult bhr
                 && bhr.getType() == HitResult.Type.BLOCK
                 && RedstonePlacementRules.isInteractiveBlock(level.getBlockState(bhr.getBlockPos()));
-        mc.options.keyShift.setDown(lookingAtInteractive);
+        if (lookingAtInteractive) {
+            shiftHoldTicks = Math.max(shiftHoldTicks, 3 + RNG.nextInt(5));
+        }
+        if (shiftHoldTicks > 0) {
+            mc.options.keyShift.setDown(true);
+            shiftHoldTicks--;
+        } else {
+            mc.options.keyShift.setDown(false);
+        }
 
         if (actionCooldown > 0) {
-            HumanLookController.tick(player);
+            if (pendingPostThrowDrift) {
+                pendingPostThrowDrift = false;
+                float driftYaw = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 11.0f;
+                float driftPitch = Mth.clamp(player.getXRot() + (RNG.nextFloat() * 2f - 1f) * 5.0f, 67.0f, 83.0f);
+                HumanLookController.steerSmooth(player, driftYaw, driftPitch, 2.6f, 3.0f);
+            } else {
+                HumanLookController.tick(player);
+            }
             return;
         }
 
@@ -430,14 +481,10 @@ public final class XpBottleRepairController {
             burstUntilPause--;
             HumanRhythmEngine.recordAction(true);
             if (burstUntilPause <= 0) {
-                // Natural "check durability bar" micro-pause every 4-11 bottles with subtle relaxed hand drift
+                // Natural "check durability bar" micro-pause every 4-11 bottles; defer hand drift to the next tick off the click!
                 burstUntilPause = 4 + RNG.nextInt(8);
                 actionCooldown = HumanRhythmEngine.exGaussianTicks(9.5, 2.2, 2.8, 6, 16);
-                if (RNG.nextFloat() < 0.68f) {
-                    float driftYaw = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 11.0f;
-                    float driftPitch = Mth.clamp(player.getXRot() + (RNG.nextFloat() * 2f - 1f) * 5.0f, 67.0f, 83.0f);
-                    HumanLookController.steerSmooth(player, driftYaw, driftPitch, 2.6f, 3.0f);
-                }
+                pendingPostThrowDrift = RNG.nextFloat() < 0.68f;
             } else {
                 actionCooldown = HumanRhythmEngine.exGaussianTicks(3.1, 0.95, 1.3, 2, 7);
             }
@@ -447,6 +494,7 @@ public final class XpBottleRepairController {
     }
 
     private static void startFetchXp(Minecraft mc) {
+        shiftHoldTicks = 0;
         if (mc != null && mc.options != null) {
             mc.options.keyShift.setDown(false);
         }
@@ -474,6 +522,7 @@ public final class XpBottleRepairController {
     }
 
     private static void startAbsorbTail(Minecraft mc, boolean fromZeroGain) {
+        shiftHoldTicks = 0;
         if (mc != null && mc.options != null) {
             mc.options.keyShift.setDown(false);
         }
@@ -497,7 +546,7 @@ public final class XpBottleRepairController {
                     zeroGainAborted = false;
                     int max = Math.max(1, offhand.getMaxDamage());
                     float curFrac = (max - curDmg) / (float) max;
-                    if (curDmg > 4 && curFrac < targetDurabilityFrac
+                    if (curDmg > stopDamageMargin && curFrac < targetDurabilityFrac
                             && SurvivalSupplyManager.hasItemInInventory(player.getInventory(), Items.EXPERIENCE_BOTTLE)) {
                         phase = Phase.AIM_DOWN;
                         phaseTicks = 0;
@@ -507,13 +556,14 @@ public final class XpBottleRepairController {
                     }
                 }
             }
-            // Fully repaired to 100% — take pickaxe out of offhand right away!
-            if (curDmg == 0 && phaseTicks >= 3) {
+            // Fully repaired to 100% — take pickaxe out of offhand after varied visual reaction beat!
+            if (curDmg == 0 && phaseTicks >= absorbFullExitTicks) {
                 beginUnequipOrFinish(mc, player);
                 return;
             }
         }
 
+        HumanLookController.tickIdleOrEating(player, false);
         if (actionCooldown > 0) return;
 
         if (zeroGainAborted && repairToolSlot >= 0) {
@@ -523,6 +573,7 @@ public final class XpBottleRepairController {
     }
 
     private static void beginUnequipOrFinish(Minecraft mc, LocalPlayer player) {
+        shiftHoldTicks = 0;
         if (mc != null && mc.options != null) {
             mc.options.keyShift.setDown(false);
         }
@@ -565,11 +616,17 @@ public final class XpBottleRepairController {
 
         if (inv.getSelectedSlot() != repairToolSlot) {
             HumanHotbarController.stepTowardSlot(player, repairToolSlot, false);
+            actionCooldown = Math.max(actionCooldown, 2 + RNG.nextInt(3));
             return;
         }
         if (actionCooldown > 0) return;
+        if (phaseTicks <= 15 && (!StationaryGate.isPlacementReady(player, false) || HumanLookController.hasPendingCounts())) {
+            return;
+        }
 
         if (ClickArbiter.tryAcquireClick(ClickArbiter.Source.XP_REPAIR, "swapOffhandOut")) {
+            HumanLookController.clearPendingCounts();
+            RotationFreeze.pin(player.getYRot(), player.getXRot());
             KeyMapping.click(KeyMappingHelper.getBoundKeyOf(mc.options.keySwapOffhand));
             swapKeySent = true;
             swapWaitTicks = 0;
@@ -578,6 +635,7 @@ public final class XpBottleRepairController {
     }
 
     private static void beginFinish(Minecraft mc, LocalPlayer player) {
+        shiftHoldTicks = 0;
         if (mc != null && mc.options != null) {
             mc.options.keyShift.setDown(false);
         }
