@@ -199,15 +199,15 @@ public final class XpBottleRepairController {
         swapKeySent = false;
         swapWaitTicks = 0;
         swapRetries = 0;
-        targetDurabilityFrac = 0.96f + RNG.nextFloat() * 0.04f; // 96%..100% full or close to full
+        targetDurabilityFrac = 0.93f + RNG.nextFloat() * 0.07f; // 93%..100% natural "full or close enough" stop target
         damageAtLastGain = inv.getItem(repairToolSlot).getDamageValue();
         bottlesThrownSinceGain = 0;
         zeroGainAborted = false;
-        burstUntilPause = 6 + RNG.nextInt(7);
+        burstUntilPause = 4 + RNG.nextInt(8);
         phase = Phase.EQUIP_OFFHAND;
         phaseTicks = 0;
         totalTicks = 0;
-        actionCooldown = HumanRhythmEngine.exGaussianTicks(2.2, 0.5, 0.7, 1, 5);
+        actionCooldown = HumanRhythmEngine.exGaussianTicks(4.0, 1.0, 1.3, 3, 7);
         return true;
     }
 
@@ -279,7 +279,7 @@ public final class XpBottleRepairController {
                 damageAtLastGain = player.getOffhandItem().getDamageValue();
                 phase = Phase.AIM_DOWN;
                 phaseTicks = 0;
-                actionCooldown = HumanRhythmEngine.exGaussianTicks(2.2, 0.6, 0.8, 1, 5);
+                actionCooldown = HumanRhythmEngine.exGaussianTicks(3.6, 0.9, 1.2, 2, 7);
                 aimDownAtFeet(player);
                 return;
             }
@@ -430,16 +430,16 @@ public final class XpBottleRepairController {
             burstUntilPause--;
             HumanRhythmEngine.recordAction(true);
             if (burstUntilPause <= 0) {
-                // Brief organic human micro-pause + tiny downward gaze shift every 6-12 bottles
-                burstUntilPause = 6 + RNG.nextInt(7);
-                actionCooldown = HumanRhythmEngine.exGaussianTicks(6.2, 1.4, 1.8, 4, 11);
-                if (RNG.nextFloat() < 0.55f) {
-                    float driftYaw = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 6.5f;
-                    float driftPitch = Mth.clamp(player.getXRot() + (RNG.nextFloat() * 2f - 1f) * 3.0f, 70.0f, 84.0f);
-                    HumanLookController.steerSmooth(player, driftYaw, driftPitch, 3.2f, 3.5f);
+                // Natural "check durability bar" micro-pause every 4-11 bottles with subtle relaxed hand drift
+                burstUntilPause = 4 + RNG.nextInt(8);
+                actionCooldown = HumanRhythmEngine.exGaussianTicks(9.5, 2.2, 2.8, 6, 16);
+                if (RNG.nextFloat() < 0.68f) {
+                    float driftYaw = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 11.0f;
+                    float driftPitch = Mth.clamp(player.getXRot() + (RNG.nextFloat() * 2f - 1f) * 5.0f, 67.0f, 83.0f);
+                    HumanLookController.steerSmooth(player, driftYaw, driftPitch, 2.6f, 3.0f);
                 }
             } else {
-                actionCooldown = HumanRhythmEngine.exGaussianTicks(2.7, 0.7, 1.0, 2, 5);
+                actionCooldown = HumanRhythmEngine.exGaussianTicks(3.1, 0.95, 1.3, 2, 7);
             }
         } else {
             HumanLookController.tick(player);
@@ -583,15 +583,15 @@ public final class XpBottleRepairController {
         }
         phase = Phase.FINISH;
         phaseTicks = 0;
-        finishTicks = HumanRhythmEngine.exGaussianTicks(4.8, 1.1, 1.6, 3, 9);
+        finishTicks = HumanRhythmEngine.exGaussianTicks(6.0, 1.4, 2.0, 4, 12);
         HumanRhythmEngine.recordRestTicks(finishTicks);
-        liftYaw = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 12.0f;
-        liftPitch = 14.0f + RNG.nextFloat() * 14.0f;
+        liftYaw = player.getYRot() + (RNG.nextFloat() * 2f - 1f) * 16.0f;
+        liftPitch = 14.0f + RNG.nextFloat() * 16.0f;
         HumanLookController.clear();
     }
 
     private static void tickFinish(Minecraft mc, LocalPlayer player, Inventory inv) {
-        HumanLookController.steerSmooth(player, liftYaw, liftPitch, 5.5f, 10.5f);
+        HumanLookController.steerSmooth(player, liftYaw, liftPitch, 4.8f, 9.0f);
         if (--finishTicks <= 0) {
             int returnSlot = (repairToolSlot >= 0 && repairToolSlot < 9) ? repairToolSlot : previousSlot;
             if (returnSlot >= 0 && returnSlot < 9 && inv.getSelectedSlot() != returnSlot) {
@@ -602,12 +602,12 @@ public final class XpBottleRepairController {
     }
 
     private static void aimDownAtFeet(LocalPlayer player) {
-        double offX = (RNG.nextDouble() * 2.0 - 1.0) * 0.34;
-        double offZ = (RNG.nextDouble() * 2.0 - 1.0) * 0.34;
-        if (Math.hypot(offX, offZ) < 0.08) {
-            offX = Math.copySign(0.14 + RNG.nextDouble() * 0.12, RNG.nextBoolean() ? 1.0 : -1.0);
-        }
+        // Imperfect human downward ground glance (varied angle & distance around feet, never locked cardinal yaw!)
+        double angle = Math.toRadians(player.getYRot() + 90.0 + (RNG.nextDouble() * 2.0 - 1.0) * 35.0);
+        double dist = 0.22 + RNG.nextDouble() * 0.42;
+        double offX = Math.cos(angle) * dist;
+        double offZ = Math.sin(angle) * dist;
         Vec3 footTarget = new Vec3(player.getX() + offX, player.getY() + 0.02, player.getZ() + offZ);
-        HumanLookController.aimAt(footTarget, 0.38);
+        HumanLookController.aimAt(footTarget, 0.26 + RNG.nextDouble() * 0.12);
     }
 }

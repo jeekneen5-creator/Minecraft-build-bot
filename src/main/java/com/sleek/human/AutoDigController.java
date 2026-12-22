@@ -156,6 +156,11 @@ public final class AutoDigController {
     private static double cornerWalkCurve = 0.0;
     private static double cornerWalkSneakDist = 0.72;
     private static double cornerWalkLookDownDist = 2.0;
+    private static double cornerWalkTargetOffX = 0.0;
+    private static double cornerWalkTargetOffZ = 0.0;
+    private static float cornerWalkBasePitch = 21.0f;
+    private static double cornerWalkLaneBrakeDist = 0.56;
+    private static int cornerWalkStillTicks = 0;
 
     // Variable human-like motion parameters (re-sampled per leg / turn / drop)
     private static long localTick = 0L;
@@ -212,7 +217,9 @@ public final class AutoDigController {
     private static int dropTargetFloorY = Integer.MIN_VALUE;
     private static int dropTargetTopY = Integer.MIN_VALUE;
     private static int dropTicks = 0;
-    private static float dropLookPitch = 87.5f;
+    private static float dropLookPitch = 85.5f;
+    private static float dropLookYaw = 0.0f;
+    private static int dropStartDelayTicks = 0;
     private static boolean dropLiftStarted = false;
     private static int dropCornerX = 0;
     private static int dropCornerZ = 0;
@@ -225,6 +232,7 @@ public final class AutoDigController {
     private static Direction patchAnchorFace = null;
     private static Item patchItem = null;
     private static int patchTicks = 0;
+    private static int patchReactTicks = 0;
     private static int patchCooldownTicks = 0;
     private static int waterSurfaceTicks = 0;
     private static boolean underwaterSurfacing = false;
@@ -239,6 +247,11 @@ public final class AutoDigController {
     private static int extinguishClickCooldown = 0;
     private static int extinguishPrevSlot = -1;
     private static int extinguishLavaEscapeTicks = 0;
+    private static float extinguishAimPitch = 83.5f;
+    private static float extinguishAimYaw = 0.0f;
+    private static int extinguishReactTicks = 0;
+    private static double extinguishScoopOffX = 0.0;
+    private static double extinguishScoopOffZ = 0.0;
 
     // Cave / pit recovery pillar-up state (jump + look straight down + place solid block underfoot)
     private static int pillarTargetY = Integer.MIN_VALUE;
@@ -249,6 +262,10 @@ public final class AutoDigController {
     private static int pillarStuckTicks = 0;
     private static double pillarLastY = 0.0;
     private static int pillarPrevSlot = -1;
+    private static float pillarAimPitch = 86.5f;
+    private static float pillarCeilingPitch = -85.5f;
+    private static int pillarJumpPauseTicks = 0;
+    private static int pillarBlocksUntilBreath = 4;
 
     // Health, damage, chunk-wait & bag tool swap guards
     private static float lastKnownHealth = -1.0f;
@@ -273,8 +290,12 @@ public final class AutoDigController {
     private static int bridgePlacedCount = 0;
     private static Vec3 bridgeLastPos = null;
     private static float bridgeYawOffset = 0.0f;
-    private static float bridgePitchTarget = 80.6f;
+    private static float bridgePitchTarget = 80.0f;
     private static int bridgePrevSlot = -1;
+    private static int bridgeStartPauseTicks = 0;
+    private static int bridgeEdgeReactTicks = -1;
+    private static int bridgeMouseRestTicks = 0;
+    private static int bridgeWrongHitTicks = 0;
 
     // Unbreakable / failed-break detection + move-on-and-retry-later state
     private static BlockPos miningBlockPos = null;
@@ -287,7 +308,9 @@ public final class AutoDigController {
     private static final Map<BlockPos, Integer> deferredAtBlockCount = new HashMap<>();
     private static final Set<BlockPos> permanentlyUnbreakable = new HashSet<>();
     private static BlockPos retryTargetPos = null;
+    private static Vec3 retryAimPoint = null;
     private static int retryTicks = 0;
+    private static int retryReactTicks = 0;
     private static int retryVerifyBrokenTicks = 0;
     private static int retryGoBackAfterBlocks = 2;
 
@@ -1245,19 +1268,25 @@ public final class AutoDigController {
         cornerWalkTicks = 0;
         cornerWalkStuckTicks = 0;
         cornerWalkLastPos = player.position();
-        cornerWalkCurve = sampleGaussianClamped(0.0, 0.30, -0.55, 0.55);
-        cornerWalkSneakDist = 0.58 + RNG.nextDouble() * 0.35;
-        cornerWalkLookDownDist = 1.65 + RNG.nextDouble() * 0.90;
+        cornerWalkCurve = sampleGaussianClamped(0.0, 0.36, -0.68, 0.68);
+        cornerWalkSneakDist = 0.52 + RNG.nextDouble() * 0.42;
+        cornerWalkLookDownDist = 1.45 + RNG.nextDouble() * 1.15;
+        double offRange = dropOnArrive ? 0.07 : 0.11;
+        cornerWalkTargetOffX = sampleGaussianClamped(0.0, offRange * 0.55, -offRange, offRange);
+        cornerWalkTargetOffZ = sampleGaussianClamped(0.0, offRange * 0.55, -offRange, offRange);
+        cornerWalkBasePitch = (float) (15.0 + RNG.nextDouble() * 13.0);
+        cornerWalkLaneBrakeDist = 0.42 + RNG.nextDouble() * 0.36;
+        cornerWalkStillTicks = randomRange(2, 6);
         walkingForTarget = cornerWalkGoal;
         state = State.WALK_TO_CORNER;
         statusText = dropOnArrive ? "TO DROP CORNER" : "TO LANE START";
 
-        double dx = (goal.getX() + 0.5) - player.getX();
-        double dz = (goal.getZ() + 0.5) - player.getZ();
-        float yawToGoal = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0);
-        float walkPitch = (float) (23.0 + RNG.nextDouble() * 11.0);
-        if (Math.abs(Mth.wrapDegrees(yawToGoal - player.getYRot())) > 16.0f) {
-            startCornerTurn(player, yawToGoal, walkPitch, State.WALK_TO_CORNER, false, false, false);
+        double dx = (goal.getX() + 0.5 + cornerWalkTargetOffX) - player.getX();
+        double dz = (goal.getZ() + 0.5 + cornerWalkTargetOffZ) - player.getZ();
+        float yawToGoal = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90.0)
+                + (float) sampleGaussianClamped(0.0, 2.2, -5.0, 5.0);
+        if (Math.abs(Mth.wrapDegrees(yawToGoal - player.getYRot())) > 15.0f) {
+            startCornerTurn(player, yawToGoal, cornerWalkBasePitch, State.WALK_TO_CORNER, false, false, false);
         }
     }
 
@@ -1269,14 +1298,14 @@ public final class AutoDigController {
         }
         cornerWalkTicks++;
 
-        double gx = cornerWalkGoal.getX() + 0.5;
-        double gz = cornerWalkGoal.getZ() + 0.5;
+        double gx = cornerWalkGoal.getX() + 0.5 + cornerWalkTargetOffX;
+        double gz = cornerWalkGoal.getZ() + 0.5 + cornerWalkTargetOffZ;
         double dx = gx - player.getX();
         double dz = gz - player.getZ();
         double dist = Math.hypot(dx, dz);
 
-        // Center tightly on both drop corners (<= 0.24) and lane-start centerlines (<= 0.26) so we enter dead-straight!
-        double arriveTol = cornerWalkShouldDrop ? 0.24 : 0.26;
+        // Center cleanly inside the target cell (with natural human off-center offset so we never land on exact 0.5000)
+        double arriveTol = cornerWalkShouldDrop ? 0.22 : 0.25;
         if (dist <= arriveTol) {
             releaseMoveKeys(mc);
             BlockPos reached = cornerWalkGoal;
@@ -1286,9 +1315,7 @@ public final class AutoDigController {
             clearCornerWalkState();
             if (doDrop && player.getBlockY() > dropY) {
                 if (canSafelyDropAt(level, reached.getX(), player.getBlockY(), reached.getZ(), dropY)) {
-                    if (RNG.nextDouble() < 0.65) {
-                        pauseTicks = randomRange(1, 3);
-                    }
+                    pauseTicks = randomRange(2, 5);
                     beginDropLayer(mc, player, reached.getX(), reached.getZ(), dropY, dropTop);
                 } else {
                     int[] b = getDigBounds();
@@ -1300,6 +1327,7 @@ public final class AutoDigController {
                     }
                 }
             } else if (activeLeg != null) {
+                pauseTicks = randomRange(1, 4);
                 float targetYaw = activeLeg.cardinalYaw() + yawDriftDeg;
                 if (Math.abs(Mth.wrapDegrees(targetYaw - player.getYRot())) > 10.0f) {
                     startCornerTurn(player, targetYaw, legBasePitch, State.STRAIGHT_LANE, false, false, false);
@@ -1363,38 +1391,52 @@ public final class AutoDigController {
         }
         cornerWalkLastPos = player.position();
 
-        // Smooth gaze toward corner with subtle natural human arc (decays to 0 on final 2 blocks!)
-        double curveWeight = Mth.clamp((dist - 1.6) / 3.5, 0.0, 1.0);
+        // Natural relaxed gaze toward destination with dead-still mouse rests (no per-tick laser tracking!)
+        double curveWeight = Mth.clamp((dist - 1.5) / 3.5, 0.0, 1.0);
         double aimDx = dx + (-dz / Math.max(0.2, dist)) * cornerWalkCurve * curveWeight;
         double aimDz = dz + (dx / Math.max(0.2, dist)) * cornerWalkCurve * curveWeight;
         float desiredYaw = (float) (Math.toDegrees(Math.atan2(aimDz, aimDx)) - 90.0);
         float desiredPitch;
-        if (cornerWalkShouldDrop && dist < cornerWalkLookDownDist) {
+        boolean pitchingForDrop = cornerWalkShouldDrop && dist < cornerWalkLookDownDist;
+        if (pitchingForDrop) {
             double f = 1.0 - Mth.clamp((dist - 0.25) / Math.max(0.5, cornerWalkLookDownDist - 0.25), 0.0, 1.0);
-            desiredPitch = (float) Mth.lerp(f, 26.0, 77.0);
+            desiredPitch = (float) Mth.lerp(f, cornerWalkBasePitch, 74.0 + RNG.nextDouble() * 4.0);
         } else {
-            desiredPitch = (float) (25.0 + pitchDriftDeg);
+            desiredPitch = cornerWalkBasePitch + pitchDriftDeg;
         }
 
         float dYaw = Mth.wrapDegrees(desiredYaw - player.getYRot());
         float dPitch = desiredPitch - player.getXRot();
-        if (Math.abs(dYaw) > 2.6f || Math.abs(dPitch) > 2.6f) {
-            float nextYaw = player.getYRot() + Mth.clamp(dYaw * 0.36f, -9.5f, 9.5f);
-            float nextPitch = Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.32f, -6.5f, 6.5f), -89.5f, 89.5f);
+        boolean urgentTurn = pitchingForDrop || Math.abs(dYaw) > 9.0f || (dist < 1.2 && Math.abs(dYaw) > 4.2f);
+        if (urgentTurn) {
+            float scale = 0.26f + RNG.nextFloat() * 0.14f;
+            float nextYaw = player.getYRot() + Mth.clamp(dYaw * scale, -8.5f, 8.5f);
+            float nextPitch = Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.28f, -5.8f, 5.8f), -89.5f, 89.5f);
             HumanLookController.applyQuantizedRotation(player, nextYaw, nextPitch, false);
+            cornerWalkStillTicks = randomRange(3, 8);
+        } else if (cornerWalkStillTicks > 0) {
+            cornerWalkStillTicks--;
+        } else if (Math.abs(dYaw) > 3.8f || Math.abs(dPitch) > 3.5f) {
+            float scale = 0.20f + RNG.nextFloat() * 0.14f;
+            float nextYaw = player.getYRot() + Mth.clamp(dYaw * scale, -5.5f, 5.5f);
+            float nextPitch = Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.22f, -3.5f, 3.5f), -89.5f, 89.5f);
+            HumanLookController.applyQuantizedRotation(player, nextYaw, nextPitch, false);
+            if (Math.abs(dYaw) < 5.0f) {
+                cornerWalkStillTicks = randomRange(4, 11);
+            }
         }
 
         boolean onIce = HumanNavigator.isStandingOnSlipperyFloor(level, player);
         boolean onMagma = isStandingOnOrSteppingOntoMagma(level, player, ndx, ndz);
-        double effectiveSneakDist = onIce ? Math.max(cornerWalkSneakDist, 1.45) : cornerWalkSneakDist;
+        double effectiveSneakDist = onIce ? Math.max(cornerWalkSneakDist, 1.35) : cornerWalkSneakDist;
 
         mc.options.keyUp.setDown(true);
         mc.options.keyDown.setDown(false);
         mc.options.keyLeft.setDown(false);
         mc.options.keyRight.setDown(false);
         mc.options.keySprint.setDown(false);
-        // Sneak on final approach to drop corner or lane start (earlier on ice!) so we never overshoot off-center!
-        double laneBrakeDist = onIce ? 1.15 : 0.55;
+        // Sneak gently on final approach to drop corner or lane start (randomized distance!)
+        double laneBrakeDist = onIce ? Math.max(cornerWalkLaneBrakeDist, 1.05) : cornerWalkLaneBrakeDist;
         boolean brakeForArrival = cornerWalkShouldDrop ? (dist < effectiveSneakDist) : (dist < laneBrakeDist);
         mc.options.keyShift.setDown(onMagma || brakeForArrival);
         mc.options.keyJump.setDown(player.isInWater() && player.isUnderWater());
@@ -1432,6 +1474,11 @@ public final class AutoDigController {
         cornerWalkCurve = 0.0;
         cornerWalkSneakDist = 0.72;
         cornerWalkLookDownDist = 2.0;
+        cornerWalkTargetOffX = 0.0;
+        cornerWalkTargetOffZ = 0.0;
+        cornerWalkBasePitch = 21.0f;
+        cornerWalkLaneBrakeDist = 0.56;
+        cornerWalkStillTicks = 0;
     }
 
     // ---------------- State: CORNER_TURN (variable ~7-tick bell curve + overshoot, W+LMB held!) ----------------
@@ -2056,13 +2103,14 @@ public final class AutoDigController {
         dropTargetTopY = targetTopY;
         dropTicks = 0;
         dropLiftStarted = false;
-        // Steep reliable downward pitch (86..89.5 deg -> <= 0.11 block ray offset, ALWAYS hits directly underfoot!)
-        dropLookPitch = (float) (86.0 + RNG.nextDouble() * 3.5);
-        dropLiftMidAir = RNG.nextDouble() < 0.72;
-        float targetYaw = player.getYRot() + (float) ((RNG.nextDouble() - 0.5) * 12.0);
+        // Natural human downward gaze (82.5..88 deg — still guaranteed underfoot when centered, not a rigid 89.5° snap!)
+        dropLookPitch = (float) (82.5 + RNG.nextDouble() * 5.3);
+        dropLookYaw = player.getYRot() + (float) sampleGaussianClamped(0.0, 9.0, -20.0, 20.0);
+        dropStartDelayTicks = randomRange(1, 4);
+        dropLiftMidAir = RNG.nextDouble() < 0.68;
         state = State.DROP_LAYER;
         statusText = "DROPPING LAYER";
-        startCornerTurn(player, targetYaw, dropLookPitch, State.DROP_LAYER, false, false, false);
+        startCornerTurn(player, dropLookYaw, dropLookPitch, State.DROP_LAYER, false, false, false);
     }
 
     private static void tickDropLayer(Minecraft mc, LocalPlayer player, ClientLevel level, SleekConfig cfg) {
@@ -2088,6 +2136,9 @@ public final class AutoDigController {
             releaseLmb(mc);
             if (!dropLiftStarted) {
                 dropLiftStarted = true;
+                if (!dropLiftMidAir && RNG.nextDouble() < 0.55) {
+                    pauseTicks = randomRange(1, 3);
+                }
                 int[] b = getDigBounds();
                 if (b != null) {
                     int startCorner = pickNearestCornerIndex(b, dropCornerX + 0.5, dropCornerZ + 0.5);
@@ -2106,9 +2157,21 @@ public final class AutoDigController {
             return;
         }
 
-        // Keep gaze aimed straight down at the block directly underfoot
-        if (Math.abs(player.getXRot() - dropLookPitch) > 2.5f) {
-            HumanLookController.applyQuantizedRotation(player, player.getYRot(), dropLookPitch, true);
+        // Gentle smooth correction only if significantly off downward gaze (never a 1-tick snap!)
+        float dPitch = dropLookPitch - player.getXRot();
+        if (Math.abs(dPitch) > 3.8f) {
+            float stepP = Mth.clamp(dPitch * 0.35f, -4.5f, 4.5f);
+            float tinyYaw = (float) ((RNG.nextDouble() - 0.5) * 0.6);
+            HumanLookController.applyQuantizedRotation(
+                    player,
+                    player.getYRot() + tinyYaw,
+                    Mth.clamp(player.getXRot() + stepP, -89.5f, 89.5f),
+                    false);
+        }
+
+        if (dropStartDelayTicks > 0) {
+            dropStartDelayTicks--;
+            return;
         }
 
         if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK) {
@@ -2175,16 +2238,18 @@ public final class AutoDigController {
         releaseLmb(mc);
         releaseMoveKeys(mc);
         retryTargetPos = target.immutable();
+        retryAimPoint = sampleOffsetBlockPoint(retryTargetPos, 0.20);
         retryTicks = 0;
+        retryReactTicks = randomRange(1, 4);
         retryVerifyBrokenTicks = 0;
         activeTargetPos = retryTargetPos;
         state = State.RETRY_DEFERRED;
         statusText = isRetry ? "RETRYING BLOCK" : "CLEANUP BLOCK";
-        double dist = player.getEyePosition().distanceTo(Vec3.atCenterOf(retryTargetPos));
+        double dist = player.getEyePosition().distanceTo(retryAimPoint);
         if (dist > ReachCheck.getPlaceReach(4.2)) {
             navigateToBlock(mc, player, level, retryTargetPos);
         } else {
-            HumanLookController.aimAt(Vec3.atCenterOf(retryTargetPos), 0.36);
+            HumanLookController.aimAt(retryAimPoint, 0.26 + RNG.nextDouble() * 0.12);
         }
     }
 
@@ -2192,7 +2257,7 @@ public final class AutoDigController {
         retryTicks++;
         releaseMoveKeys(mc);
 
-        if (retryTargetPos == null || retryTicks > 90 || !level.isLoaded(retryTargetPos)) {
+        if (retryTargetPos == null || retryTicks > 95 || !level.isLoaded(retryTargetPos)) {
             finishRetry(mc);
             return;
         }
@@ -2209,7 +2274,8 @@ public final class AutoDigController {
         }
         retryVerifyBrokenTicks = 0;
 
-        double dist = player.getEyePosition().distanceTo(Vec3.atCenterOf(retryTargetPos));
+        Vec3 aimPt = retryAimPoint != null ? retryAimPoint : sampleOffsetBlockPoint(retryTargetPos, 0.20);
+        double dist = player.getEyePosition().distanceTo(aimPt);
         if (dist > ReachCheck.getPlaceReach(4.3)) {
             releaseLmb(mc);
             navigateToBlock(mc, player, level, retryTargetPos);
@@ -2225,13 +2291,17 @@ public final class AutoDigController {
         }
 
         if (!HumanLookController.isActive()) {
-            HumanLookController.aimAt(Vec3.atCenterOf(retryTargetPos), 0.36);
+            HumanLookController.aimAt(aimPt, 0.26 + RNG.nextDouble() * 0.12);
         }
         HumanLookController.tick(player);
 
         if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK
                 && bhr.getBlockPos().equals(retryTargetPos)
                 && ReachCheck.isLiveHitWithinReach(player, level, bhr, true)) {
+            if (retryReactTicks > 0) {
+                retryReactTicks--;
+                return;
+            }
             pressLmb(mc);
             trackActiveMiningBlock(mc, player, level);
         } else {
@@ -2243,7 +2313,9 @@ public final class AutoDigController {
         releaseLmb(mc);
         HumanLookController.clear();
         retryTargetPos = null;
+        retryAimPoint = null;
         retryTicks = 0;
+        retryReactTicks = 0;
         retryVerifyBrokenTicks = 0;
         state = activeLeg != null ? State.STRAIGHT_LANE : State.PLAN_LAYER;
     }
@@ -2388,6 +2460,8 @@ public final class AutoDigController {
         retryTargetPos = null;
         retryTicks = 0;
         retryVerifyBrokenTicks = 0;
+        retryAimPoint = null;
+        retryReactTicks = 0;
     }
 
     // ---------------- State: HAZARD_PATCH (Lava, Water, Cave Floor Gaps) ----------------
@@ -2538,11 +2612,15 @@ public final class AutoDigController {
         bridgeLatStrafeDir = 0;
         bridgePlacedCount = 0;
         bridgeLastPos = player.position();
-        bridgeYawOffset = (float) sampleGaussianClamped(0.0, 1.6, -3.5, 3.5);
-        bridgePitchTarget = (float) (79.5 + RNG.nextDouble() * 1.4);
+        bridgeYawOffset = (float) sampleGaussianClamped(0.0, 4.2, -9.5, 9.5);
+        bridgePitchTarget = (float) (78.6 + RNG.nextDouble() * 2.5);
         bridgePrevSlot = player.getInventory().getSelectedSlot();
+        bridgeStartPauseTicks = randomRange(2, 4);
+        bridgeEdgeReactTicks = -1;
+        bridgeMouseRestTicks = randomRange(5, 13);
+        bridgeWrongHitTicks = 0;
 
-        // Turn smoothly ~180° around while holding Shift, looking down at the back edge of the block underfoot!
+        // Turn smoothly ~180° around while holding Shift, looking down near the back edge like a normal person!
         float backYaw = Mth.wrapDegrees(leg.cardinalYaw() + 180.0f) + bridgeYawOffset;
         startCornerTurn(player, backYaw, bridgePitchTarget, State.BRIDGE_HOLE, false, false, false);
         turnHoldShift = true;
@@ -2672,7 +2750,16 @@ public final class AutoDigController {
             return;
         }
 
-        // Hold S (walking backward while sneaking!) with occasional natural 1-2 tick finger lifts after placements
+        // Brief natural human pause right after turning around before starting to walk backward
+        if (bridgeStartPauseTicks > 0) {
+            bridgeStartPauseTicks--;
+            mc.options.keyDown.setDown(false);
+            mc.options.keyLeft.setDown(false);
+            mc.options.keyRight.setDown(false);
+            return;
+        }
+
+        // Hold S (walking backward while sneaking!) with natural human micro-lifts while clicking or between blocks
         if (bridgeSPauseTicks > 0) {
             bridgeSPauseTicks--;
             mc.options.keyDown.setDown(false);
@@ -2680,15 +2767,14 @@ public final class AutoDigController {
             mc.options.keyDown.setDown(true);
         }
 
-        // Hysteresis-latched A/D lane centering (latch at >0.25, release at <0.08 — zero 1-tick key flapping!)
+        // Relaxed hysteresis-latched A/D lane centering (wider deadband so we don't micro-correct like a robot!)
         if (activeLeg != null) {
             double rawCrossErr = signedCrossTrackError(player.getX(), player.getZ(), activeLeg);
-            // Facing 180° backward: positive crossErr (right of forward lane) is now to our LEFT -> press D (+1) to recenter!
             if (bridgeLatStrafeDir == 0) {
-                if (rawCrossErr > 0.25) bridgeLatStrafeDir = 1;
-                else if (rawCrossErr < -0.25) bridgeLatStrafeDir = -1;
+                if (rawCrossErr > 0.30) bridgeLatStrafeDir = 1;
+                else if (rawCrossErr < -0.30) bridgeLatStrafeDir = -1;
             } else {
-                if ((bridgeLatStrafeDir > 0 && rawCrossErr < 0.08) || (bridgeLatStrafeDir < 0 && rawCrossErr > -0.08)) {
+                if ((bridgeLatStrafeDir > 0 && rawCrossErr < 0.11) || (bridgeLatStrafeDir < 0 && rawCrossErr > -0.11)) {
                     bridgeLatStrafeDir = 0;
                 }
             }
@@ -2700,64 +2786,82 @@ public final class AutoDigController {
             mc.options.keyRight.setDown(false);
         }
 
-        // Hold steady backward yaw (facing away from gap!) and geometry-matched ~79.5° downward pitch like a human bridging!
+        // Human steady-hand camera while bridging: NO per-tick atan2 servo!
+        // Rest the mouse dead-still for 6-16 ticks at a time and only make a lazy human adjustment if
+        // overhanging and actually missing the side face for 3+ ticks!
         float backYaw = activeLeg != null
                 ? Mth.wrapDegrees(activeLeg.cardinalYaw() + 180.0f) + bridgeYawOffset
                 : player.getYRot();
-        float targetPitch = bridgePitchTarget;
         boolean hittingAnchorFace = mc.hitResult instanceof BlockHitResult cbhr
                 && cbhr.getType() == HitResult.Type.BLOCK
                 && cbhr.getBlockPos().equals(support)
                 && cbhr.getDirection() == bridgeAnchorFace;
-        // When overhanging the ledge (!underFeet.equals(support)) and not already on support's side face,
-        // compute exact overhang pitch clamped to [77.2°, 82.0°] (yaw stays locked to backYaw -> zero 180° flip risk!)
         if (!gapIsSolid && !underFeet.equals(support) && !hittingAnchorFace) {
-            double faceCoordX = support.getX() + 0.5 + bridgeAnchorFace.getStepX() * 0.5;
-            double faceCoordZ = support.getZ() + 0.5 + bridgeAnchorFace.getStepZ() * 0.5;
-            double overhangDist = Math.abs(
-                    (player.getX() - faceCoordX) * bridgeDirX + (player.getZ() - faceCoordZ) * bridgeDirZ);
-            if (overhangDist > 0.04) {
-                float geomPitch = (float) Math.toDegrees(
-                        Math.atan2(player.getEyeY() - (support.getY() + 0.65), Math.max(0.18, overhangDist)));
-                bridgePitchTarget = Mth.clamp(geomPitch, 77.2f, 82.0f);
-                targetPitch = bridgePitchTarget;
+            bridgeWrongHitTicks++;
+            if (bridgeWrongHitTicks >= 3) {
+                if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK
+                        && bhr.getBlockPos().equals(support) && bhr.getDirection() == Direction.UP) {
+                    bridgePitchTarget = Mth.clamp(player.getXRot() + (float) (0.8 + RNG.nextDouble() * 0.7), 77.6f, 82.0f);
+                } else if (mc.hitResult == null || mc.hitResult.getType() == HitResult.Type.MISS) {
+                    bridgePitchTarget = Mth.clamp(player.getXRot() - (float) (0.8 + RNG.nextDouble() * 0.7), 77.0f, 81.4f);
+                }
+                bridgeMouseRestTicks = 0;
+                bridgeWrongHitTicks = 0;
             }
-            if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK
-                    && bhr.getBlockPos().equals(support) && bhr.getDirection() == Direction.UP) {
-                bridgePitchTarget = Mth.clamp(player.getXRot() + 1.1f, 77.5f, 82.2f);
-                targetPitch = bridgePitchTarget;
-            } else if (mc.hitResult == null || mc.hitResult.getType() == HitResult.Type.MISS) {
-                bridgePitchTarget = Mth.clamp(player.getXRot() - 1.1f, 76.8f, 81.8f);
-                targetPitch = bridgePitchTarget;
-            }
-        }
-        float dYaw = Mth.wrapDegrees(backYaw - player.getYRot());
-        float dPitch = targetPitch - player.getXRot();
-        if (Math.abs(dYaw) > 1.3f || Math.abs(dPitch) > 0.65f) {
-            float nextYaw = player.getYRot() + Mth.clamp(dYaw * 0.40f, -7.5f, 7.5f);
-            float nextPitch = Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.50f, -4.5f, 4.5f), 76.0f, 83.0f);
-            HumanLookController.applyQuantizedRotation(player, nextYaw, nextPitch, false);
+        } else {
+            bridgeWrongHitTicks = 0;
         }
 
-        // Place block seamlessly as soon as sneak-overhang exposes the back side face!
-        if (!gapIsSolid && bridgeClickCooldown <= 0
-                && mc.hitResult instanceof BlockHitResult bhr
-                && bhr.getType() == HitResult.Type.BLOCK
-                && bhr.getBlockPos().equals(support)
-                && bhr.getDirection() == bridgeAnchorFace) {
+        float dYaw = Mth.wrapDegrees(backYaw - player.getYRot());
+        float dPitch = bridgePitchTarget - player.getXRot();
+        if (Math.abs(dYaw) > 6.5f || Math.abs(dPitch) > 2.2f) {
+            float nextYaw = player.getYRot() + Mth.clamp(dYaw * (0.28f + RNG.nextFloat() * 0.14f), -6.0f, 6.0f);
+            float nextPitch = Mth.clamp(player.getXRot() + Mth.clamp(dPitch * (0.34f + RNG.nextFloat() * 0.14f), -3.5f, 3.5f), 76.4f, 82.6f);
+            HumanLookController.applyQuantizedRotation(player, nextYaw, nextPitch, false);
+        } else if (bridgeMouseRestTicks > 0) {
+            bridgeMouseRestTicks--;
+        } else if (Math.abs(dYaw) > 1.8f || Math.abs(dPitch) > 0.85f) {
+            float nextYaw = player.getYRot() + Mth.clamp(dYaw * 0.24f, -2.2f, 2.2f);
+            float nextPitch = Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.28f, -1.6f, 1.6f), 76.4f, 82.6f);
+            HumanLookController.applyQuantizedRotation(player, nextYaw, nextPitch, false);
+            bridgeMouseRestTicks = randomRange(5, 14);
+        }
+
+        // Human reaction delay before clicking when the side face comes into crosshair (never 0-tick robot click!)
+        if (!gapIsSolid && bridgeClickCooldown <= 0 && hittingAnchorFace) {
+            if (bridgeEdgeReactTicks < 0) {
+                bridgeEdgeReactTicks = bridgePlacedCount == 0
+                        ? randomRange(2, 4)
+                        : (RNG.nextDouble() < 0.25 ? 0 : randomRange(1, 3));
+                if (RNG.nextDouble() < 0.42) {
+                    bridgeSPauseTicks = Math.max(bridgeSPauseTicks, randomRange(1, 3));
+                }
+            }
+            if (bridgeEdgeReactTicks > 0) {
+                bridgeEdgeReactTicks--;
+                return;
+            }
+            BlockHitResult bhr = (BlockHitResult) mc.hitResult;
             InteractionResult res = HumanPlacer.performLegitUseItemOn(
                     mc, player, bhr, false, true, ClickArbiter.Source.AUTO_DIG);
             if (res.consumesAction()) {
                 bridgePlacedCount++;
                 bridgeStuckTicks = 0;
-                bridgeClickCooldown = randomRange(1, 3);
-                // Natural tiny human drift & occasional 1-2 tick S micro-lift after placing a bridge block
-                bridgePitchTarget = Mth.clamp(bridgePitchTarget + (float) ((RNG.nextDouble() - 0.5) * 0.8), 79.0f, 82.8f);
-                if (RNG.nextDouble() < 0.22) {
-                    bridgeSPauseTicks = randomRange(1, 2);
+                bridgeEdgeReactTicks = -1;
+                bridgeClickCooldown = randomRange(2, 5);
+                // Relaxed human wrist drift on ~35% of placements + occasional 2-4 tick S micro-stop
+                if (RNG.nextDouble() < 0.35) {
+                    bridgePitchTarget = Mth.clamp(bridgePitchTarget + (float) ((RNG.nextDouble() - 0.5) * 1.4), 77.6f, 81.8f);
+                    bridgeYawOffset = Mth.clamp(bridgeYawOffset + (float) ((RNG.nextDouble() - 0.5) * 2.4), -10.5f, 10.5f);
                 }
+                if (RNG.nextDouble() < 0.36) {
+                    bridgeSPauseTicks = randomRange(1, 3);
+                }
+                bridgeMouseRestTicks = randomRange(6, 15);
                 lastProgressTick = localTick;
             }
+        } else {
+            bridgeEdgeReactTicks = -1;
         }
     }
 
@@ -2783,7 +2887,9 @@ public final class AutoDigController {
                     return;
                 }
             }
-            // Smoothly turn ~180° back around while holding Shift so we never step off the edge while turning!
+            // Brief natural beat while holding Shift before smoothly turning ~180° back around
+            pauseTicks = randomRange(2, 4);
+            sneakHoldTicks = pauseTicks + 2;
             float forwardYaw = activeLeg.cardinalYaw() + yawDriftDeg;
             startCornerTurn(player, forwardYaw, legBasePitch, State.STRAIGHT_LANE, false, false, false);
             turnHoldShift = true;
@@ -2807,8 +2913,29 @@ public final class AutoDigController {
         bridgePlacedCount = 0;
         bridgeLastPos = null;
         bridgeYawOffset = 0.0f;
-        bridgePitchTarget = 80.6f;
+        bridgePitchTarget = 80.0f;
         bridgePrevSlot = -1;
+        bridgeStartPauseTicks = 0;
+        bridgeEdgeReactTicks = -1;
+        bridgeMouseRestTicks = 0;
+        bridgeWrongHitTicks = 0;
+    }
+
+    private static Vec3 sampleOffsetFacePoint(BlockPos anchor, Direction clickFace, double spread) {
+        double ox = clickFace.getStepX() != 0 ? 0.0 : sampleGaussianClamped(0.0, spread * 0.55, -spread, spread);
+        double oy = clickFace.getStepY() != 0 ? 0.0 : sampleGaussianClamped(0.0, spread * 0.55, -spread, spread);
+        double oz = clickFace.getStepZ() != 0 ? 0.0 : sampleGaussianClamped(0.0, spread * 0.55, -spread, spread);
+        return Vec3.atCenterOf(anchor).add(
+                clickFace.getStepX() * 0.5 + ox,
+                clickFace.getStepY() * 0.5 + oy,
+                clickFace.getStepZ() * 0.5 + oz);
+    }
+
+    private static Vec3 sampleOffsetBlockPoint(BlockPos pos, double spread) {
+        return Vec3.atCenterOf(pos).add(
+                sampleGaussianClamped(0.0, spread * 0.55, -spread, spread),
+                sampleGaussianClamped(0.0, spread * 0.55, -spread, spread),
+                sampleGaussianClamped(0.0, spread * 0.55, -spread, spread));
     }
 
     private static boolean beginPatch(Minecraft mc, LocalPlayer player, ClientLevel level,
@@ -2822,11 +2949,11 @@ public final class AutoDigController {
             BlockState st = level.getBlockState(anchor);
             if (st.isAir() || st.canBeReplaced() || st.getCollisionShape(level, anchor).isEmpty()) continue;
             Direction clickFace = d.getOpposite();
-            Vec3 hitPt = Vec3.atCenterOf(anchor).add(
-                    clickFace.getStepX() * 0.5, clickFace.getStepY() * 0.5, clickFace.getStepZ() * 0.5);
+            // Aim at a natural off-center point on the face (never exact 0.500 geometric center!)
+            Vec3 hitPt = sampleOffsetFacePoint(anchor, clickFace, 0.22);
             if (eye.distanceTo(hitPt) > maxReach) continue;
 
-            // Verify actual unobstructed line-of-sight to this exact anchor face so we NEVER stall!
+            // Verify actual unobstructed line-of-sight to this off-center anchor point (fallback to milder offset if clipped)
             Vec3 dir = hitPt.subtract(eye);
             double len = dir.length();
             if (len < 1e-4) continue;
@@ -2835,7 +2962,17 @@ public final class AutoDigController {
             if (clip.getType() != HitResult.Type.BLOCK
                     || !clip.getBlockPos().equals(anchor)
                     || clip.getDirection() != clickFace) {
-                continue;
+                hitPt = sampleOffsetFacePoint(anchor, clickFace, 0.08);
+                dir = hitPt.subtract(eye);
+                len = dir.length();
+                if (len < 1e-4) continue;
+                rayEnd = hitPt.add(dir.scale(0.15 / len));
+                clip = level.clip(new ClipContext(eye, rayEnd, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+                if (clip.getType() != HitResult.Type.BLOCK
+                        || !clip.getBlockPos().equals(anchor)
+                        || clip.getDirection() != clickFace) {
+                    continue;
+                }
             }
 
             releaseLmb(mc);
@@ -2846,12 +2983,13 @@ public final class AutoDigController {
             patchAnchorFace = clickFace;
             patchItem = item;
             patchTicks = 0;
+            patchReactTicks = randomRange(2, 4);
             state = State.HAZARD_PATCH;
             statusText = switch (kind) {
                 case LAVA -> "PLUGGING LAVA";
                 case WATER -> "PLUGGING WATER";
             };
-            HumanLookController.aimAt(hitPt, 0.38);
+            HumanLookController.aimAt(hitPt, 0.25 + RNG.nextDouble() * 0.13);
             return true;
         }
         return false;
@@ -2863,7 +3001,7 @@ public final class AutoDigController {
         releaseMoveKeys(mc);
 
         if (patchHazardPos == null || patchAnchorPos == null || patchAnchorFace == null || patchItem == null
-                || patchTicks > 24) {
+                || patchTicks > 28) {
             // Timed out without placing — mark this spot skipped so we NEVER loop on an occluded spot!
             PatchKind failedKind = activePatchKind;
             if (patchHazardPos != null) {
@@ -2903,10 +3041,14 @@ public final class AutoDigController {
         if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK
                 && bhr.getBlockPos().equals(patchAnchorPos)
                 && bhr.getDirection() == patchAnchorFace) {
+            if (patchReactTicks > 0) {
+                patchReactTicks--;
+                return;
+            }
             InteractionResult res = HumanPlacer.performLegitUseItemOn(
                     mc, player, bhr, false, true, ClickArbiter.Source.AUTO_DIG);
             if (res.consumesAction()) {
-                pauseTicks = randomRange(1, 4);
+                pauseTicks = randomRange(2, 6);
                 finishPatch(mc, false);
             }
         }
@@ -2916,7 +3058,7 @@ public final class AutoDigController {
         mc.options.keyShift.setDown(false);
         HumanLookController.clear();
         clearPatchState();
-        patchCooldownTicks = failed ? randomRange(12, 20) : randomRange(3, 7);
+        patchCooldownTicks = failed ? randomRange(12, 20) : randomRange(4, 8);
         state = activeLeg != null ? State.STRAIGHT_LANE : State.PLAN_LAYER;
     }
 
@@ -2927,6 +3069,7 @@ public final class AutoDigController {
         patchAnchorFace = null;
         patchItem = null;
         patchTicks = 0;
+        patchReactTicks = 0;
     }
 
     // ---------------- State: WALK_TO_POINT (A* fallback for obstacles/caves/detours) ----------------
@@ -2975,7 +3118,11 @@ public final class AutoDigController {
                 finishRetry(mc);
             } else {
                 state = State.RETRY_DEFERRED;
-                HumanLookController.aimAt(Vec3.atCenterOf(retryTargetPos), 0.36);
+                if (retryAimPoint == null) {
+                    retryAimPoint = sampleOffsetBlockPoint(retryTargetPos, 0.20);
+                }
+                retryReactTicks = 1 + RNG.nextInt(4);
+                HumanLookController.aimAt(retryAimPoint, 0.26 + RNG.nextDouble() * 0.12);
             }
             return;
         }
@@ -3748,6 +3895,11 @@ public final class AutoDigController {
             extinguishTicks = 0;
             extinguishScoopDelay = 0;
             extinguishClickCooldown = 0;
+            extinguishAimPitch = (float) (80.5 + RNG.nextDouble() * 6.5);
+            extinguishAimYaw = player.getYRot() + (float) sampleGaussianClamped(0.0, 6.5, -15.0, 15.0);
+            extinguishReactTicks = randomRange(1, 3);
+            extinguishScoopOffX = sampleGaussianClamped(0.0, 0.08, -0.15, 0.15);
+            extinguishScoopOffZ = sampleGaussianClamped(0.0, 0.08, -0.15, 0.15);
             state = State.EXTINGUISH_FIRE;
             statusText = "EXTINGUISHING";
             tickExtinguishFire(mc, player, level, cfg);
@@ -3817,15 +3969,19 @@ public final class AutoDigController {
             if (player.isInLava()) {
                 mc.options.keyJump.setDown(true);
             }
-            // Look straight down at our feet block to splash water safely
-            float goalPitch = 84.5f;
-            float dPitch = goalPitch - player.getXRot();
-            if (Math.abs(dPitch) > 3.0f) {
+            // Look smoothly downward near feet with organic human wrist twist (not a locked 84.5° snap!)
+            float dYaw = Mth.wrapDegrees(extinguishAimYaw - player.getYRot());
+            float dPitch = extinguishAimPitch - player.getXRot();
+            if (Math.abs(dPitch) > 3.5f || Math.abs(dYaw) > 6.0f) {
                 HumanLookController.applyQuantizedRotation(
                         player,
-                        player.getYRot(),
-                        Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.55f, -18.0f, 18.0f), -89.5f, 89.5f),
-                        true);
+                        player.getYRot() + Mth.clamp(dYaw * 0.38f, -10.0f, 10.0f),
+                        Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.45f, -15.0f, 15.0f), -89.5f, 89.5f),
+                        false);
+                return;
+            }
+            if (extinguishReactTicks > 0) {
+                extinguishReactTicks--;
                 return;
             }
             if (extinguishClickCooldown <= 0
@@ -3837,7 +3993,7 @@ public final class AutoDigController {
                 if (res.consumesAction()) {
                     extinguishWaterPos = bhr.getBlockPos().relative(bhr.getDirection()).immutable();
                     extinguishWaterPlaced = true;
-                    extinguishScoopDelay = randomRange(6, 11);
+                    extinguishScoopDelay = randomRange(8, 15);
                     extinguishClickCooldown = 3;
                 }
             }
@@ -3860,18 +4016,18 @@ public final class AutoDigController {
         }
         Vec3 eye = player.getEyePosition();
         Vec3 waterCenter = new Vec3(
-                extinguishWaterPos.getX() + 0.5,
-                extinguishWaterPos.getY() + 0.35,
-                extinguishWaterPos.getZ() + 0.5);
+                extinguishWaterPos.getX() + 0.5 + extinguishScoopOffX,
+                extinguishWaterPos.getY() + 0.30,
+                extinguishWaterPos.getZ() + 0.5 + extinguishScoopOffZ);
         float[] ang = computeAngles(eye, waterCenter);
         float dYaw = Mth.wrapDegrees(ang[0] - player.getYRot());
         float dPitch = ang[1] - player.getXRot();
-        if (Math.abs(dYaw) > 3.5f || Math.abs(dPitch) > 3.5f) {
+        if (Math.abs(dYaw) > 4.0f || Math.abs(dPitch) > 4.0f) {
             HumanLookController.applyQuantizedRotation(
                     player,
-                    player.getYRot() + Mth.clamp(dYaw * 0.45f, -12.0f, 12.0f),
-                    Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.45f, -12.0f, 12.0f), -89.5f, 89.5f),
-                    true);
+                    player.getYRot() + Mth.clamp(dYaw * 0.36f, -9.5f, 9.5f),
+                    Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.38f, -9.5f, 9.5f), -89.5f, 89.5f),
+                    false);
             return;
         }
         if (extinguishClickCooldown <= 0) {
@@ -3884,6 +4040,7 @@ public final class AutoDigController {
                         mc, player, fluidHit, true, true, ClickArbiter.Source.AUTO_DIG);
                 if (res.consumesAction()) {
                     extinguishClickCooldown = 3;
+                    pauseTicks = randomRange(2, 5);
                     finishExtinguishFire(mc, player);
                 }
             }
@@ -3908,6 +4065,11 @@ public final class AutoDigController {
         extinguishClickCooldown = 0;
         extinguishPrevSlot = -1;
         extinguishLavaEscapeTicks = 0;
+        extinguishAimPitch = 83.5f;
+        extinguishAimYaw = 0.0f;
+        extinguishReactTicks = 0;
+        extinguishScoopOffX = 0.0;
+        extinguishScoopOffZ = 0.0;
     }
 
     private static boolean checkHealthAndDamageSafety(Minecraft mc, LocalPlayer player, SleekConfig cfg) {
@@ -4138,6 +4300,10 @@ public final class AutoDigController {
         pillarStuckTicks = 0;
         pillarLastY = player.getY();
         pillarPrevSlot = player.getInventory().getSelectedSlot();
+        pillarAimPitch = (float) (84.6 + RNG.nextDouble() * 4.0);
+        pillarCeilingPitch = -(float) (83.5 + RNG.nextDouble() * 4.5);
+        pillarJumpPauseTicks = randomRange(1, 4);
+        pillarBlocksUntilBreath = randomRange(3, 6);
         state = State.PILLAR_UP;
         statusText = "PILLARING OUT";
         return true;
@@ -4155,7 +4321,7 @@ public final class AutoDigController {
             finishPillarUp(mc, player, true);
             return;
         }
-        if (pillarTicks > 260 || pillarPlacedCount > 28) {
+        if (pillarTicks > 290 || pillarPlacedCount > 28) {
             finishPillarUp(mc, player, false);
             return;
         }
@@ -4166,17 +4332,17 @@ public final class AutoDigController {
             pillarStuckTicks = 0;
             pillarLastY = player.getY();
         }
-        if (pillarStuckTicks > 48) {
+        if (pillarStuckTicks > 56) {
             finishPillarUp(mc, player, false);
             return;
         }
 
-        // Center horizontally on the pillar column before jumping so we never slip off!
+        // Center horizontally on the pillar column before jumping so we never slip off
         BlockPos feet = player.blockPosition();
         double dx = (feet.getX() + 0.5) - player.getX();
         double dz = (feet.getZ() + 0.5) - player.getZ();
         double offCenter = Math.hypot(dx, dz);
-        if (offCenter > 0.22 && player.onGround()) {
+        if (offCenter > 0.25 && player.onGround()) {
             releaseLmb(mc);
             mc.options.keyJump.setDown(false);
             mc.options.keyShift.setDown(true);
@@ -4210,13 +4376,13 @@ public final class AutoDigController {
                 HumanHotbarController.stepTowardSlot(player, toolSlot, false);
                 return;
             }
-            float dPitch = -87.5f - player.getXRot();
-            if (Math.abs(dPitch) > 3.0f) {
+            float dPitch = pillarCeilingPitch - player.getXRot();
+            if (Math.abs(dPitch) > 3.5f) {
                 HumanLookController.applyQuantizedRotation(
                         player,
-                        player.getYRot(),
-                        Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.50f, -15.0f, 15.0f), -89.5f, 89.5f),
-                        true);
+                        player.getYRot() + (float) ((RNG.nextDouble() - 0.5) * 1.2),
+                        Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.42f, -13.0f, 13.0f), -89.5f, 89.5f),
+                        false);
                 return;
             }
             pressLmb(mc);
@@ -4249,16 +4415,22 @@ public final class AutoDigController {
             return;
         }
 
-        // Look cleanly straight down (87..89°)
-        float targetPitch = 88.2f;
-        float dPitch = targetPitch - player.getXRot();
-        if (Math.abs(dPitch) > 2.8f) {
+        // Look naturally downward with organic hand angle (never locked to exact 88.2°)
+        float dPitch = pillarAimPitch - player.getXRot();
+        if (Math.abs(dPitch) > 3.2f) {
             mc.options.keyJump.setDown(false);
             HumanLookController.applyQuantizedRotation(
                     player,
-                    player.getYRot(),
-                    Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.50f, -15.0f, 15.0f), -89.5f, 89.5f),
-                    true);
+                    player.getYRot() + (float) ((RNG.nextDouble() - 0.5) * 1.1),
+                    Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.42f, -13.0f, 13.0f), -89.5f, 89.5f),
+                    false);
+            return;
+        }
+
+        // Brief natural human rhythm pause on landing every few blocks so we don't look like a 20Hz pillar-bot!
+        if (pillarJumpPauseTicks > 0 && player.onGround()) {
+            pillarJumpPauseTicks--;
+            mc.options.keyJump.setDown(false);
             return;
         }
 
@@ -4276,8 +4448,13 @@ public final class AutoDigController {
                     mc, player, bhr, false, true, ClickArbiter.Source.AUTO_DIG);
             if (res.consumesAction()) {
                 pillarPlacedCount++;
-                pillarClickCooldown = randomRange(4, 7);
+                pillarClickCooldown = randomRange(4, 8);
                 pillarStuckTicks = 0;
+                if (--pillarBlocksUntilBreath <= 0) {
+                    pillarBlocksUntilBreath = randomRange(3, 6);
+                    pillarJumpPauseTicks = randomRange(2, 5);
+                    pillarAimPitch = Mth.clamp(pillarAimPitch + (float) ((RNG.nextDouble() - 0.5) * 2.2), 84.2f, 88.6f);
+                }
                 lastProgressTick = localTick;
             }
         }
@@ -4296,7 +4473,7 @@ public final class AutoDigController {
         laneQueue.clear();
         state = State.PLAN_LAYER;
         if (reached) {
-            pauseTicks = randomRange(2, 5);
+            pauseTicks = randomRange(3, 7);
         }
     }
 
@@ -4309,6 +4486,10 @@ public final class AutoDigController {
         pillarStuckTicks = 0;
         pillarLastY = 0.0;
         pillarPrevSlot = -1;
+        pillarAimPitch = 86.5f;
+        pillarCeilingPitch = -85.5f;
+        pillarJumpPauseTicks = 0;
+        pillarBlocksUntilBreath = 4;
     }
 
     private static boolean canSafelyDropAt(ClientLevel level, int x, int standY, int z, int targetFloorY) {
