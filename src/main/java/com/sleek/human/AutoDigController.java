@@ -274,6 +274,7 @@ public final class AutoDigController {
     private static Vec3 bridgeLastPos = null;
     private static float bridgeYawOffset = 0.0f;
     private static float bridgePitchTarget = 80.6f;
+    private static int bridgePrevSlot = -1;
 
     // Unbreakable / failed-break detection + move-on-and-retry-later state
     private static BlockPos miningBlockPos = null;
@@ -1174,22 +1175,21 @@ public final class AutoDigController {
         microGlideTicks = 0;
         tickStillCooldown = randomRange(1, 5);
 
-        // Only walk to lane start when NOT flowing directly from a corner or drop
-        if (!seamlessFromCorner) {
-            double crossErr = Math.abs(signedCrossTrackError(player.getX(), player.getZ(), leg));
-            double along = alongProgress(player.getX(), player.getZ(), leg);
-            boolean alignedOnLane = crossErr <= 1.25 && along >= -1.8 && along <= leg.length() + 1.0;
-            if (!alignedOnLane) {
-                BlockPos approach = findStandableApproachPos(level, leg);
-                if (approach != null) {
-                    boolean shouldDrop = approach.getY() > leg.floorY()
-                            && canSafelyDropAt(level, approach.getX(), approach.getY(), approach.getZ(), leg.floorY());
-                    startWalkToCorner(mc, player, level, approach, shouldDrop, leg.floorY(), leg.topY());
-                    return;
-                } else if (activeTargetPos != null) {
-                    navigateToBlock(mc, player, level, activeTargetPos);
-                    return;
-                }
+        // Always verify alignment on this leg (even when flowing from a corner) so a mid-lane abort never turns 90° off-lane!
+        double crossErr = Math.abs(signedCrossTrackError(player.getX(), player.getZ(), leg));
+        double along = alongProgress(player.getX(), player.getZ(), leg);
+        double maxCross = seamlessFromCorner ? 1.45 : 1.25;
+        boolean alignedOnLane = crossErr <= maxCross && along >= -1.8 && along <= leg.length() + 1.0;
+        if (!alignedOnLane) {
+            BlockPos approach = findStandableApproachPos(level, leg);
+            if (approach != null) {
+                boolean shouldDrop = approach.getY() > leg.floorY()
+                        && canSafelyDropAt(level, approach.getX(), approach.getY(), approach.getZ(), leg.floorY());
+                startWalkToCorner(mc, player, level, approach, shouldDrop, leg.floorY(), leg.topY());
+                return;
+            } else if (activeTargetPos != null) {
+                navigateToBlock(mc, player, level, activeTargetPos);
+                return;
             }
         }
 
@@ -1662,13 +1662,7 @@ public final class AutoDigController {
             return;
         }
 
-        // 1. Scan immediately ahead for LAVA / WATER / DEEP FLOOR HOLES before stepping or swinging!
-        //    (Never skip dist=1 hole/lava checks during patchCooldownTicks so we never walk off a multi-block gap!)
-        if (tryStartHazardPatchAhead(mc, player, level, b, activeLeg)) {
-            return;
-        }
-
-        // 2. Check if this leg is finished -> flow SEAMLESSLY into the next 90° corner turn while holding W+LMB!
+        // 1. Check if this leg is finished FIRST so we never try to bridge/patch past the corner or outside bounds!
         double along = alongProgress(player.getX(), player.getZ(), activeLeg);
         int curIdx = Mth.clamp((int) Math.floor(along + 0.5), -1, activeLeg.length());
         activeTargetPos = findNextBlockOnLeg(level, activeLeg, player);
@@ -1680,6 +1674,12 @@ public final class AutoDigController {
                 && ((remDist <= legCornerLead && activeTargetPos == null) || remDist <= 0.16);
         if (atTurnWindow || (activeTargetPos == null && remDist <= 0.25)) {
             finishCurrentLeg(mc, player, level, b);
+            return;
+        }
+
+        // 2. Scan immediately ahead for LAVA / WATER / DEEP FLOOR HOLES before stepping or swinging!
+        //    (Never skip dist=1 hole/lava checks during patchCooldownTicks so we never walk off a multi-block gap!)
+        if (tryStartHazardPatchAhead(mc, player, level, b, activeLeg)) {
             return;
         }
 
@@ -1717,12 +1717,16 @@ public final class AutoDigController {
             laneCrossBias = (RNG.nextDouble() - 0.5) * 0.22;
         }
 
-        // 5. Inspect the ACTUAL lane coordinates ahead (NOT player.getBlockX/Z, so slight side drift never aims off-lane!)
+        // 5. Inspect the ACTUAL lane coordinates ahead (check curIdx first so head/feet overhangs right at our face are never skipped!)
+        int curClamped = Mth.clamp(curIdx, 0, activeLeg.length());
         int next1 = Math.min(activeLeg.length(), Math.max(0, curIdx + 1));
         int next2 = Math.min(activeLeg.length(), Math.max(0, curIdx + 2));
-        boolean blockedFeetRightHere = isLaneCellDiggable(level, b, activeLeg, next1, activeFloorY);
+        BlockPos immediateBlock = findImmediateLaneBlock(level, b, activeLeg, player, curClamped, next1, activeFloorY, activeTopY);
+        boolean blockedFeetRightHere = isLaneCellDiggable(level, b, activeLeg, curClamped, activeFloorY)
+                || isLaneCellDiggable(level, b, activeLeg, next1, activeFloorY);
         boolean blockedHeadRightHere = activeTopY > activeFloorY
-                && isLaneCellDiggable(level, b, activeLeg, next1, activeFloorY + 1);
+                && (isLaneCellDiggable(level, b, activeLeg, curClamped, activeFloorY + 1)
+                || isLaneCellDiggable(level, b, activeLeg, next1, activeFloorY + 1));
         boolean hasFeetNext = blockedFeetRightHere || isLaneCellDiggable(level, b, activeLeg, next2, activeFloorY);
         boolean hasHeadNext = blockedHeadRightHere
                 || (activeTopY > activeFloorY && isLaneCellDiggable(level, b, activeLeg, next2, activeFloorY + 1));
@@ -1791,18 +1795,11 @@ public final class AutoDigController {
                 wantedPitch = Mth.clamp(ang[1], 6.0f, 56.0f);
                 forceImmediateAim = true;
             }
-        } else if ((blockedFeetRightHere || blockedHeadRightHere) && !isLiveCrosshairSafeToBreak(mc, player, level)) {
-            int aimY = blockedHeadRightHere ? (activeFloorY + 1) : activeFloorY;
-            BlockPos immediate = new BlockPos(
-                    activeLeg.startX() + activeLeg.dirX() * next1,
-                    aimY,
-                    activeLeg.startZ() + activeLeg.dirZ() * next1);
-            if (isInsideBounds(b, immediate) && needsExcavation(level, immediate, level.getBlockState(immediate))) {
-                float[] ang = computeAngles(player.getEyePosition(), Vec3.atCenterOf(immediate));
-                desiredYaw = ang[0];
-                wantedPitch = Mth.clamp(ang[1], 6.0f, 56.0f);
-                forceImmediateAim = true;
-            }
+        } else if (immediateBlock != null && !isLiveCrosshairSafeToBreak(mc, player, level)) {
+            float[] ang = computeAngles(player.getEyePosition(), Vec3.atCenterOf(immediateBlock));
+            desiredYaw = ang[0];
+            wantedPitch = Mth.clamp(ang[1], -45.0f, 60.0f);
+            forceImmediateAim = true;
         }
         currentTargetPitch = forceImmediateAim ? wantedPitch : Mth.lerp(0.24f, currentTargetPitch, wantedPitch);
 
@@ -1883,9 +1880,10 @@ public final class AutoDigController {
                 && isSafeStepAhead(level, player, activeLeg.dirX(), activeLeg.dirZ());
         boolean ledgeNear = isNearDeepDrop(level, player, activeLeg.dirX(), activeLeg.dirZ());
         boolean magmaFloor = isStandingOnOrSteppingOntoMagma(level, player, activeLeg.dirX(), activeLeg.dirZ());
-        // If we stepped down into a shallow 1-block pothole (feetY == activeFloorY - 1), hop cleanly back up onto activeFloorY!
+        // If we stepped down into a shallow 1-block pothole (feetY == activeFloorY - 1), hop cleanly back up when a solid step-up is right at our toes!
         boolean hopOutOfPothole = player.getBlockY() == activeFloorY - 1
                 && player.onGround()
+                && !HumanNavigator.isPassableBlock(level, aheadCellCheck)
                 && level.isLoaded(aheadCellCheck.above())
                 && HumanNavigator.isPassableBlock(level, new BlockPos(aheadCellCheck.getX(), activeFloorY, aheadCellCheck.getZ()))
                 && HumanNavigator.isPassableBlock(level, new BlockPos(aheadCellCheck.getX(), activeFloorY + 1, aheadCellCheck.getZ()));
@@ -2013,7 +2011,10 @@ public final class AutoDigController {
             state = State.PLAN_LAYER;
             return;
         }
+        double distToPrevCorner = prevLeg == null ? 999.0
+                : Math.hypot(player.getX() - (prevLeg.endX() + 0.5), player.getZ() - (prevLeg.endZ() + 0.5));
         boolean seamless = !skippedEmptyLeg && prevLeg != null
+                && distToPrevCorner <= 1.85
                 && Math.abs(nextLeg.startX() - (prevLeg.endX() + nextLeg.dirX())) <= 1
                 && Math.abs(nextLeg.startZ() - (prevLeg.endZ() + nextLeg.dirZ())) <= 1;
         beginLeg(mc, player, level, nextLeg, seamless, false);
@@ -2380,17 +2381,33 @@ public final class AutoDigController {
 
         Item plugItem = SurvivalSupplyManager.findUsablePlugSolidItem(player, true);
         BlockPos feet = player.blockPosition();
+        BlockPos step1Cell = feet.offset(leg.dirX(), 0, leg.dirZ());
+        boolean step1BlockedSolid = level.isLoaded(step1Cell)
+                && !HumanNavigator.isPassableBlock(level, step1Cell);
 
         for (int dist = 1; dist <= 2; dist++) {
             BlockPos cell = feet.offset(leg.dirX() * dist, 0, leg.dirZ() * dist);
             BlockPos floor = cell.below();
             BlockPos head = cell.above();
 
+            // Never bridge or patch cells past the end of this leg — let the corner turn happen cleanly!
+            double cellAlong = alongProgress(cell.getX() + 0.5, cell.getZ() + 0.5, leg);
+            if (cellAlong > leg.length() + 0.15) {
+                continue;
+            }
+            boolean cellInBounds = b == null || isInsideBounds(b, cell);
+
             BlockPos lavaPos = findFirstLavaInColumn(level, cell, floor, head);
             if (lavaPos != null && !isSkipped(lavaPos)) {
                 if (SleekConfig.get().autoPlugDigLava && plugItem != null
                         && beginPatch(mc, player, level, PatchKind.LAVA, lavaPos, plugItem)) {
                     return true;
+                }
+                // If lava is at dist=2 behind a solid stone block at dist=1 that doesn't directly touch lava,
+                // keep mining dist=1 first instead of needlessly abandoning the leg!
+                if (dist == 2 && step1BlockedSolid && !hasDirectFaceLava(level, step1Cell)
+                        && !hasDirectFaceLava(level, step1Cell.above())) {
+                    continue;
                 }
                 releaseLmb(mc);
                 releaseMoveKeys(mc);
@@ -2400,7 +2417,7 @@ public final class AutoDigController {
                 return true;
             }
 
-            if (patchCooldownTicks <= 0) {
+            if (patchCooldownTicks <= 0 && cellInBounds) {
                 BlockPos waterPos = HumanNavigator.isWaterFluid(level, cell) ? cell
                         : (HumanNavigator.isWaterFluid(level, head) ? head
                         : (HumanNavigator.isWaterFluid(level, floor) ? floor : null));
@@ -2408,17 +2425,20 @@ public final class AutoDigController {
                     if (plugItem != null && beginPatch(mc, player, level, PatchKind.WATER, waterPos, plugItem)) {
                         return true;
                     }
-                    releaseLmb(mc);
-                    releaseMoveKeys(mc);
+                    // Water at dist=2 behind solid stone at dist=1 -> mine dist=1 first so we have clear LOS to plug it!
+                    if (dist == 2 && step1BlockedSolid) {
+                        continue;
+                    }
+                    // Can't plug water (out of blocks or no anchor face) -> mark skipped and wade safely instead of aborting leg!
                     skippedUntilTick.put(waterPos.immutable(), localTick + 200L);
-                    finishCurrentLeg(mc, player, level, b);
-                    return true;
+                    continue;
                 }
             }
 
             // Deep floor gap (or hazardous 1-block pit over fire/dripstone/magma/cactus) directly ahead ->
             // hold Shift, turn around 180 deg, and Shift+S bridge like a real player!
-            if (dist == 1 && !isSkipped(floor) && (isDeepHoleCell(level, cell) || isHazardousFloorDipCell(level, cell))) {
+            if (dist == 1 && cellInBounds && !isSkipped(floor)
+                    && (isDeepHoleCell(level, cell) || isHazardousFloorDipCell(level, cell))) {
                 if (plugItem != null && beginBackwardBridge(mc, player, level, leg, plugItem)) {
                     return true;
                 }
@@ -2446,9 +2466,12 @@ public final class AutoDigController {
     // ---------------- State: BRIDGE_HOLE (Human Shift + Turn-Around + Hold-S Continuous Bridging!) ----------------
 
     private static boolean isDeepHoleCell(ClientLevel level, BlockPos cellFeet) {
+        BlockPos head = cellFeet.above();
         BlockPos floor = cellFeet.below();
         BlockPos below2 = floor.below();
-        return level.isLoaded(cellFeet) && level.isLoaded(floor) && level.isLoaded(below2)
+        // Require head-level clearance too: if a block sits at head level over a gap, mine it first before bridging!
+        return level.isLoaded(head) && level.isLoaded(cellFeet) && level.isLoaded(floor) && level.isLoaded(below2)
+                && HumanNavigator.isPassableBlock(level, head)
                 && HumanNavigator.isPassableBlock(level, cellFeet)
                 && HumanNavigator.isPassableBlock(level, floor)
                 && HumanNavigator.isPassableBlock(level, below2)
@@ -2492,7 +2515,8 @@ public final class AutoDigController {
         bridgePlacedCount = 0;
         bridgeLastPos = player.position();
         bridgeYawOffset = (float) sampleGaussianClamped(0.0, 1.6, -3.5, 3.5);
-        bridgePitchTarget = (float) (79.8 + RNG.nextDouble() * 2.2);
+        bridgePitchTarget = (float) (79.5 + RNG.nextDouble() * 1.4);
+        bridgePrevSlot = player.getInventory().getSelectedSlot();
 
         // Turn smoothly ~180° around while holding Shift, looking down at the back edge of the block underfoot!
         float backYaw = Mth.wrapDegrees(leg.cardinalYaw() + 180.0f) + bridgeYawOffset;
@@ -2553,18 +2577,28 @@ public final class AutoDigController {
         int[] b = getDigBounds();
         boolean gapIsSolid = isSolidBridgeSupport(level, gap);
         BlockPos beyondGap = gap.offset(bridgeDirX, 0, bridgeDirZ);
-        boolean moreHoleAhead = isDeepHoleCell(level, beyondGap.above());
+        boolean moreHoleAhead = isDeepHoleCell(level, beyondGap.above())
+                || isHazardousFloorDipCell(level, beyondGap.above());
         boolean wallAcrossGap = level.isLoaded(gap.above())
                 && (!HumanNavigator.isPassableBlock(level, gap.above())
-                || !HumanNavigator.isPassableBlock(level, gap.above(2)));
+                || (level.isLoaded(gap.above(2)) && !HumanNavigator.isPassableBlock(level, gap.above(2))));
         boolean pastLegEnd = activeLeg != null
                 && alongProgress(player.getX(), player.getZ(), activeLeg) >= activeLeg.length() - 0.15;
+        boolean gapPastLegEnd = activeLeg != null
+                && alongProgress(gap.getX() + 0.5, gap.getZ() + 0.5, activeLeg) > activeLeg.length() + 0.15;
         boolean gapOutsideBounds = b != null && !isInsideBounds(b, gap.above());
+        boolean safelyOnSolid = isSolidBridgeSupport(level, underFeet);
 
-        // Done bridging once the gap ahead is solid AND either there's solid ground after it, a wall, or leg end!
-        if (gapIsSolid && (!moreHoleAhead || wallAcrossGap || pastLegEnd || gapOutsideBounds)) {
-            boolean safelyOnSolid = isSolidBridgeSupport(level, underFeet);
-            if (safelyOnSolid && (wallAcrossGap || !underFeet.equals(support) || pastLegEnd || gapOutsideBounds || !moreHoleAhead)) {
+        // If a solid feet/head block, the leg corner, or quarry boundary blocks backing into `gap`
+        // (even when air is underneath `gap`!), stop cleanly on solid ground so we turn around and mine/turn!
+        if (safelyOnSolid && (wallAcrossGap || gapPastLegEnd || gapOutsideBounds)) {
+            finishBackwardBridge(mc, player, true);
+            return;
+        }
+
+        // Done bridging once the gap ahead is solid AND either there's solid ground after it or we hit the leg end!
+        if (gapIsSolid && (!moreHoleAhead || pastLegEnd)) {
+            if (safelyOnSolid && (!underFeet.equals(support) || pastLegEnd || !moreHoleAhead)) {
                 finishBackwardBridge(mc, player, true);
                 return;
             }
@@ -2642,19 +2676,34 @@ public final class AutoDigController {
             mc.options.keyRight.setDown(false);
         }
 
-        // Hold steady backward yaw (facing away from gap!) and ~80.5° downward pitch like a normal human bridging!
+        // Hold steady backward yaw (facing away from gap!) and geometry-matched ~79.5° downward pitch like a human bridging!
         float backYaw = activeLeg != null
                 ? Mth.wrapDegrees(activeLeg.cardinalYaw() + 180.0f) + bridgeYawOffset
                 : player.getYRot();
         float targetPitch = bridgePitchTarget;
-        // If overhanging at the edge and crosshair is slightly too high (hitting UP) or too low (MISS), trim gently!
-        if (!gapIsSolid && !underFeet.equals(support)) {
+        boolean hittingAnchorFace = mc.hitResult instanceof BlockHitResult cbhr
+                && cbhr.getType() == HitResult.Type.BLOCK
+                && cbhr.getBlockPos().equals(support)
+                && cbhr.getDirection() == bridgeAnchorFace;
+        // When overhanging the ledge (!underFeet.equals(support)) and not already on support's side face,
+        // compute exact overhang pitch clamped to [77.2°, 82.0°] (yaw stays locked to backYaw -> zero 180° flip risk!)
+        if (!gapIsSolid && !underFeet.equals(support) && !hittingAnchorFace) {
+            double faceCoordX = support.getX() + 0.5 + bridgeAnchorFace.getStepX() * 0.5;
+            double faceCoordZ = support.getZ() + 0.5 + bridgeAnchorFace.getStepZ() * 0.5;
+            double overhangDist = Math.abs(
+                    (player.getX() - faceCoordX) * bridgeDirX + (player.getZ() - faceCoordZ) * bridgeDirZ);
+            if (overhangDist > 0.04) {
+                float geomPitch = (float) Math.toDegrees(
+                        Math.atan2(player.getEyeY() - (support.getY() + 0.65), Math.max(0.18, overhangDist)));
+                bridgePitchTarget = Mth.clamp(geomPitch, 77.2f, 82.0f);
+                targetPitch = bridgePitchTarget;
+            }
             if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK
                     && bhr.getBlockPos().equals(support) && bhr.getDirection() == Direction.UP) {
-                bridgePitchTarget = Mth.clamp(player.getXRot() + 1.3f, 78.5f, 84.5f);
+                bridgePitchTarget = Mth.clamp(player.getXRot() + 1.1f, 77.5f, 82.2f);
                 targetPitch = bridgePitchTarget;
             } else if (mc.hitResult == null || mc.hitResult.getType() == HitResult.Type.MISS) {
-                bridgePitchTarget = Mth.clamp(player.getXRot() - 1.3f, 76.5f, 83.5f);
+                bridgePitchTarget = Mth.clamp(player.getXRot() - 1.1f, 76.8f, 81.8f);
                 targetPitch = bridgePitchTarget;
             }
         }
@@ -2662,7 +2711,7 @@ public final class AutoDigController {
         float dPitch = targetPitch - player.getXRot();
         if (Math.abs(dYaw) > 1.3f || Math.abs(dPitch) > 0.65f) {
             float nextYaw = player.getYRot() + Mth.clamp(dYaw * 0.40f, -7.5f, 7.5f);
-            float nextPitch = Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.50f, -4.5f, 4.5f), 75.0f, 85.0f);
+            float nextPitch = Mth.clamp(player.getXRot() + Mth.clamp(dPitch * 0.50f, -4.5f, 4.5f), 76.0f, 83.0f);
             HumanLookController.applyQuantizedRotation(player, nextYaw, nextPitch, false);
         }
 
@@ -2694,8 +2743,12 @@ public final class AutoDigController {
         mc.options.keyRight.setDown(false);
         mc.options.keyUp.setDown(false);
         HumanLookController.clear();
+        int restoreSlot = bridgePrevSlot;
         clearBridgeState();
         patchCooldownTicks = success ? 0 : randomRange(10, 16);
+        if (restoreSlot >= 0 && restoreSlot < 9 && player.getInventory().getSelectedSlot() != restoreSlot) {
+            pendingToolSlot = restoreSlot;
+        }
 
         if (activeLeg != null) {
             if (!success && mc.level != null) {
@@ -2731,6 +2784,7 @@ public final class AutoDigController {
         bridgeLastPos = null;
         bridgeYawOffset = 0.0f;
         bridgePitchTarget = 80.6f;
+        bridgePrevSlot = -1;
     }
 
     private static boolean beginPatch(Minecraft mc, LocalPlayer player, ClientLevel level,
@@ -2786,13 +2840,15 @@ public final class AutoDigController {
 
         if (patchHazardPos == null || patchAnchorPos == null || patchAnchorFace == null || patchItem == null
                 || patchTicks > 24) {
-            // Timed out without placing — mark this spot skipped and advance so we NEVER loop on an occluded hole!
+            // Timed out without placing — mark this spot skipped so we NEVER loop on an occluded spot!
+            PatchKind failedKind = activePatchKind;
             if (patchHazardPos != null) {
                 skippedUntilTick.put(patchHazardPos.immutable(), localTick + 180L);
             }
             int[] b = getDigBounds();
             finishPatch(mc, true);
-            if (activeLeg != null && b != null) {
+            // Only abandon the leg for unpluggable LAVA — for water, return to STRAIGHT_LANE and wade cleanly!
+            if (failedKind != PatchKind.WATER && activeLeg != null && b != null) {
                 finishCurrentLeg(mc, player, level, b);
             }
             return;
@@ -3258,6 +3314,39 @@ public final class AutoDigController {
         return null;
     }
 
+    private static BlockPos findImmediateLaneBlock(ClientLevel level, int[] b, LaneLeg leg, LocalPlayer player,
+                                                   int curClamped, int next1, int floorY, int topY) {
+        int[] indices = (curClamped == next1) ? new int[]{curClamped} : new int[]{curClamped, next1};
+        for (int idx : indices) {
+            int bx = leg.startX() + leg.dirX() * idx;
+            int bz = leg.startZ() + leg.dirZ() * idx;
+            if (topY > floorY) {
+                BlockPos head = new BlockPos(bx, floorY + 1, bz);
+                if (isInsideBounds(b, head) && level.isLoaded(head) && !isSkipped(head)
+                        && !permanentlyUnbreakable.contains(head)
+                        && needsExcavation(level, head, level.getBlockState(head))) {
+                    return head;
+                }
+            }
+            BlockPos feet = new BlockPos(bx, floorY, bz);
+            if (isInsideBounds(b, feet) && level.isLoaded(feet) && !isSkipped(feet)
+                    && !permanentlyUnbreakable.contains(feet)
+                    && needsExcavation(level, feet, level.getBlockState(feet))) {
+                return feet;
+            }
+        }
+        // Fallback: if player stepped slightly off-center or into a 1-block dip, target any diggable block right at their face!
+        BlockPos ahead = player.blockPosition().offset(leg.dirX(), 0, leg.dirZ());
+        for (BlockPos cand : new BlockPos[]{ahead.above(), ahead}) {
+            if (!level.isLoaded(cand) || isSkipped(cand) || permanentlyUnbreakable.contains(cand)) continue;
+            BlockState st = level.getBlockState(cand);
+            if (isSafeLayerBreakPos(b, cand, st) && needsExcavation(level, cand, st)) {
+                return cand;
+            }
+        }
+        return null;
+    }
+
     private static boolean isSkippedOrUnbreakableBlockingAhead(ClientLevel level, LocalPlayer player, LaneLeg leg) {
         BlockPos feetAhead = player.blockPosition().offset(leg.dirX(), 0, leg.dirZ());
         BlockPos headAhead = feetAhead.above();
@@ -3287,7 +3376,11 @@ public final class AutoDigController {
                 return false;
             }
             if (!player.isInWater() && (HumanNavigator.isWaterFluid(level, f) || HumanNavigator.isWaterFluid(level, f.below()))) {
-                return false;
+                boolean waterSkipped = (HumanNavigator.isWaterFluid(level, f) && isSkipped(f))
+                        || (HumanNavigator.isWaterFluid(level, f.below()) && isSkipped(f.below()));
+                if (!waterSkipped) {
+                    return false;
+                }
             }
             if (isHazardousWalkCell(level, f)) {
                 return false;
@@ -3343,6 +3436,17 @@ public final class AutoDigController {
         return true;
     }
 
+    private static boolean hasDirectFaceLava(ClientLevel level, BlockPos pos) {
+        if (HumanNavigator.isUnsafeFluid(level, pos)) return true;
+        for (Direction d : Direction.values()) {
+            BlockPos adj = pos.relative(d);
+            if (level.isLoaded(adj) && HumanNavigator.isUnsafeFluid(level, adj)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean isLiveCrosshairSafeToBreak(Minecraft mc, LocalPlayer player, ClientLevel level) {
         if (!(mc.hitResult instanceof BlockHitResult bhr) || bhr.getType() != HitResult.Type.BLOCK) {
             return false;
@@ -3356,8 +3460,7 @@ public final class AutoDigController {
         if (!isSafeLayerBreakPos(b, hp, hs)) return false;
         if (isSkipped(hp) || permanentlyUnbreakable.contains(hp)) return false;
         if (!needsExcavation(level, hp, hs)) return false;
-        if (HumanNavigator.isUnsafeFluid(level, hp) || HumanNavigator.isAdjacentToLava(level, hp)) return false;
-        if (level.isLoaded(hp.above()) && HumanNavigator.isUnsafeFluid(level, hp.above())) return false;
+        if (hasDirectFaceLava(level, hp)) return false;
         if (state != State.DROP_LAYER && hp.equals(player.blockPosition().below())) return false;
 
         // In 3x3 pickaxe mode, verify the 3x3 blast footprint around hp won't release hidden lava,
@@ -3382,7 +3485,7 @@ public final class AutoDigController {
                 if (blast.equals(feetFloor)) return false;
                 if (!allowSpill && b != null && !isInsideBounds(b, blast)) return false;
                 if (!level.isLoaded(blast)) return false;
-                if (HumanNavigator.isUnsafeFluid(level, blast) || HumanNavigator.isAdjacentToLava(level, blast)) {
+                if (hasDirectFaceLava(level, blast)) {
                     return false;
                 }
                 BlockState st = level.getBlockState(blast);
@@ -3395,10 +3498,13 @@ public final class AutoDigController {
     // ---------------- Advanced Non-Mob Survival & Environmental Hazard Handlers ----------------
 
     private static boolean isHazardousFloorDipCell(ClientLevel level, BlockPos cellFeet) {
+        BlockPos head = cellFeet.above();
         BlockPos floor = cellFeet.below();
         BlockPos below2 = floor.below();
-        if (!level.isLoaded(cellFeet) || !level.isLoaded(floor) || !level.isLoaded(below2)) return false;
-        if (!HumanNavigator.isPassableBlock(level, cellFeet) || !HumanNavigator.isPassableBlock(level, floor)) return false;
+        if (!level.isLoaded(head) || !level.isLoaded(cellFeet) || !level.isLoaded(floor) || !level.isLoaded(below2)) return false;
+        if (!HumanNavigator.isPassableBlock(level, head)
+                || !HumanNavigator.isPassableBlock(level, cellFeet)
+                || !HumanNavigator.isPassableBlock(level, floor)) return false;
         BlockState b2 = level.getBlockState(below2);
         return HumanNavigator.isUnsafeFluid(level, below2)
                 || b2.is(Blocks.MAGMA_BLOCK)
