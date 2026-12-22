@@ -4115,8 +4115,10 @@ public final class SurvivalSupplyManager {
             }
         }
 
+        int keepRepairHotbar = XpBottleRepairController.getProtectedHotbarSlot();
+
         if (forScaffolding && SleekConfig.get().autoSortHotbar && !isProtectedItem(inv.getItem(2))
-                && 2 != keepWaterHotbar && 2 != keepScaffHotbar) {
+                && 2 != keepWaterHotbar && 2 != keepScaffHotbar && 2 != keepRepairHotbar) {
             return 2;
         }
         int[] order = SleekConfig.get().autoSortHotbar
@@ -4124,7 +4126,7 @@ public final class SurvivalSupplyManager {
                 : new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8};
 
         for (int s : order) {
-            if (inv.getItem(s).isEmpty()) return s;
+            if (s != keepRepairHotbar && inv.getItem(s).isEmpty()) return s;
         }
 
         Set<Item> neededItems = new HashSet<>();
@@ -4135,30 +4137,32 @@ public final class SurvivalSupplyManager {
                 ? BlueprintManager.getActiveLayerItems(mc.player, level) : Set.of();
 
         for (int s : order) {
+            if (s == keepRepairHotbar) continue;
             ItemStack st = inv.getItem(s);
             if (!isProtectedItem(st) && !neededItems.contains(st.getItem())) {
                 return s;
             }
         }
         for (int s : order) {
+            if (s == keepRepairHotbar) continue;
             ItemStack st = inv.getItem(s);
             if (!isProtectedItem(st) && !activeItems.contains(st.getItem()) && s != inv.getSelectedSlot()) {
                 return s;
             }
         }
         for (int s : order) {
-            if (!isProtectedItem(inv.getItem(s)) && s != inv.getSelectedSlot()) {
+            if (s != keepRepairHotbar && !isProtectedItem(inv.getItem(s)) && s != inv.getSelectedSlot()) {
                 return s;
             }
         }
         for (int s : order) {
-            if (!isProtectedItem(inv.getItem(s))) return s;
+            if (s != keepRepairHotbar && !isProtectedItem(inv.getItem(s))) return s;
         }
 
         // All hotbar slots hold "protected" items: swap duplicates, buckets, or extra gear into the main bag
         // while keeping at least 1 Water Bucket and 1 stack of Scaffolding (and keeping extra scaffolding if <32 total).
         for (int s : order) {
-            if (s == keepWaterHotbar || s == keepScaffHotbar) continue;
+            if (s == keepWaterHotbar || s == keepScaffHotbar || s == keepRepairHotbar) continue;
             ItemStack st = inv.getItem(s);
             if (st.is(Items.SCAFFOLDING) && hotbarScaffTotal < 32) continue;
             if (!isToolOrWeaponGear(st) && !isSafeFood(st) && !st.is(wantedItem)) {

@@ -819,15 +819,31 @@ public final class AutoDigController {
             }
         }
 
-        // Tool durability guard: try XP repair -> swap healthy spare from hotbar or main bag -> chest logistics -> pause!
+        // Tool durability guard:
+        // 1. Proactively auto-mend in offhand with XP bottles as soon as our active tool drops into the red!
+        // 2. If critically low (<=8 uses) and XP repair isn't available, swap spare tool -> chest logistics -> pause!
         if (!player.hasInfiniteMaterials()) {
             Inventory inv = player.getInventory();
             ItemStack held = inv.getItem(inv.getSelectedSlot());
+            boolean safeToMendHere = (state == State.STRAIGHT_LANE || state == State.PLAN_LAYER)
+                    && player.onGround() && !player.isInWater();
+            if (cfg.autoXpRepair && safeToMendHere
+                    && (XpBottleRepairController.needsRepairNow(held, cfg.xpRepairThreshold) || state == State.PLAN_LAYER)
+                    && XpBottleRepairController.tryStartRepairIfNeeded(mc, player, inv.getSelectedSlot())) {
+                releaseLmb(mc);
+                releaseMoveKeys(mc);
+                statusText = XpBottleRepairController.isActive()
+                        ? XpBottleRepairController.getStatusText()
+                        : SurvivalSupplyManager.getStatusText();
+                return;
+            }
             if (XpBottleRepairController.isToolCriticallyLow(held)) {
                 releaseLmb(mc);
                 releaseMoveKeys(mc);
                 if (XpBottleRepairController.tryStartRepairIfNeeded(mc, player, inv.getSelectedSlot())) {
-                    statusText = "REPAIRING TOOL";
+                    statusText = XpBottleRepairController.isActive()
+                            ? XpBottleRepairController.getStatusText()
+                            : SurvivalSupplyManager.getStatusText();
                     return;
                 }
                 if (trySwapHealthySpareTool(mc, player, level, held)) {
@@ -1175,13 +1191,20 @@ public final class AutoDigController {
         microGlideTicks = 0;
         tickStillCooldown = randomRange(1, 5);
 
-        // Always verify alignment on this leg (even when flowing from a corner) so a mid-lane abort never turns 90° off-lane!
+        // Verify strict centerline alignment when starting/resuming a leg (never start 1 block sideways and mine from the side!),
+        // while keeping smooth 1.45-block continuity when flowing seamlessly around a 90° spiral corner!
+        int[] b = getDigBounds();
         double crossErr = Math.abs(signedCrossTrackError(player.getX(), player.getZ(), leg));
         double along = alongProgress(player.getX(), player.getZ(), leg);
-        double maxCross = seamlessFromCorner ? 1.45 : 1.25;
-        boolean alignedOnLane = crossErr <= maxCross && along >= -1.8 && along <= leg.length() + 1.0;
+        int firstRemainingIdx = findFirstRemainingIndexOnLeg(level, b, leg);
+        double maxCross = seamlessFromCorner ? 1.45 : 0.36;
+        double maxAlong = seamlessFromCorner
+                ? (leg.length() + 1.0)
+                : (firstRemainingIdx >= 0 ? (firstRemainingIdx + 0.35) : (leg.length() + 0.5));
+        boolean yAligned = seamlessFromCorner || Math.abs(player.getBlockY() - leg.floorY()) <= 1;
+        boolean alignedOnLane = yAligned && crossErr <= maxCross && along >= -1.8 && along <= maxAlong;
         if (!alignedOnLane) {
-            BlockPos approach = findStandableApproachPos(level, leg);
+            BlockPos approach = findStandableApproachPos(level, b, leg);
             if (approach != null) {
                 boolean shouldDrop = approach.getY() > leg.floorY()
                         && canSafelyDropAt(level, approach.getX(), approach.getY(), approach.getZ(), leg.floorY());
@@ -1252,8 +1275,8 @@ public final class AutoDigController {
         double dz = gz - player.getZ();
         double dist = Math.hypot(dx, dz);
 
-        // Center tightly on drop corners (<= 0.25 blocks) so straight-down aim ALWAYS hits the corner block underfoot!
-        double arriveTol = cornerWalkShouldDrop ? 0.25 : 0.48;
+        // Center tightly on both drop corners (<= 0.24) and lane-start centerlines (<= 0.26) so we enter dead-straight!
+        double arriveTol = cornerWalkShouldDrop ? 0.24 : 0.26;
         if (dist <= arriveTol) {
             releaseMoveKeys(mc);
             BlockPos reached = cornerWalkGoal;
@@ -1304,9 +1327,8 @@ public final class AutoDigController {
             int dropTop = cornerWalkDropTopY;
             releaseMoveKeys(mc);
             clearCornerWalkState();
-            boolean navStarted = doDrop
-                    ? HumanNavigator.navigateToPrecise(level, player, fallbackGoal)
-                    : HumanNavigator.navigateTo(level, player, fallbackGoal);
+            // Always use navigateToPrecise so A* walks onto the exact centerline/corner cell instead of stopping 1.5 blocks sideways!
+            boolean navStarted = HumanNavigator.navigateToPrecise(level, player, fallbackGoal);
             if (navStarted) {
                 walkingForTarget = fallbackGoal;
                 cornerWalkShouldDrop = doDrop;
@@ -1371,8 +1393,10 @@ public final class AutoDigController {
         mc.options.keyLeft.setDown(false);
         mc.options.keyRight.setDown(false);
         mc.options.keySprint.setDown(false);
-        // Sneak on final approach to drop corner (earlier on ice!) or whenever stepping over magma blocks!
-        mc.options.keyShift.setDown(onMagma || (cornerWalkShouldDrop && dist < effectiveSneakDist));
+        // Sneak on final approach to drop corner or lane start (earlier on ice!) so we never overshoot off-center!
+        double laneBrakeDist = onIce ? 1.15 : 0.55;
+        boolean brakeForArrival = cornerWalkShouldDrop ? (dist < effectiveSneakDist) : (dist < laneBrakeDist);
+        mc.options.keyShift.setDown(onMagma || brakeForArrival);
         mc.options.keyJump.setDown(player.isInWater() && player.isUnderWater());
     }
 
@@ -3021,7 +3045,16 @@ public final class AutoDigController {
     }
 
     private static void navigateToBlock(Minecraft mc, LocalPlayer player, ClientLevel level, BlockPos target) {
+        // When working an active leg, try standing directly behind the target on the lane centerline FIRST!
+        List<Direction> dirs = new ArrayList<>(4);
+        if (activeLeg != null) {
+            Direction behindLane = directionFromStep(-activeLeg.dirX(), -activeLeg.dirZ());
+            dirs.add(behindLane);
+        }
         for (Direction d : Direction.Plane.HORIZONTAL) {
+            if (!dirs.contains(d)) dirs.add(d);
+        }
+        for (Direction d : dirs) {
             BlockPos stand = target.relative(d);
             if (!level.isLoaded(stand)) continue;
             if (HumanNavigator.isPassableBlock(level, stand)
@@ -3029,7 +3062,10 @@ public final class AutoDigController {
                     && !HumanNavigator.isPassableBlock(level, stand.below())
                     && !HumanNavigator.isUnsafeFluid(level, stand)
                     && !HumanNavigator.isUnsafeFluid(level, stand.below())) {
-                if (HumanNavigator.navigateTo(level, player, stand)) {
+                boolean started = activeLeg != null
+                        ? HumanNavigator.navigateToPrecise(level, player, stand)
+                        : HumanNavigator.navigateTo(level, player, stand);
+                if (started) {
                     walkingForTarget = target;
                     state = State.WALK_TO_POINT;
                     statusText = "REPOSITIONING";
@@ -3203,33 +3239,61 @@ public final class AutoDigController {
         return Integer.MIN_VALUE;
     }
 
-    private static BlockPos findStandableApproachPos(ClientLevel level, LaneLeg leg) {
-        // 1. Prefer standing 1 block behind the lane start at floorY (or directly on lane start if already open)
-        BlockPos behind = new BlockPos(leg.startX() - leg.dirX(), leg.floorY(), leg.startZ() - leg.dirZ());
-        if (isStandableFeetPos(level, behind)) return behind;
-
-        BlockPos start = new BlockPos(leg.startX(), leg.floorY(), leg.startZ());
-        if (isStandableFeetPos(level, start)) return start;
-
-        // 2. Any horizontal neighbor of the lane start at floorY or floorY+1
-        for (int dy = 0; dy <= 1; dy++) {
-            for (Direction d : Direction.Plane.HORIZONTAL) {
-                BlockPos adj = start.offset(d.getStepX(), dy, d.getStepZ());
-                if (isStandableFeetPos(level, adj)) return adj;
+    private static int findFirstRemainingIndexOnLeg(ClientLevel level, int[] b, LaneLeg leg) {
+        if (b == null || leg == null) return -1;
+        int steps = leg.length();
+        for (int i = 0; i <= steps; i++) {
+            int x = leg.startX() + leg.dirX() * i;
+            int z = leg.startZ() + leg.dirZ() * i;
+            if (columnHasDiggableBlock(level, b, x, z, leg.floorY(), leg.topY())) {
+                return i;
             }
         }
+        return -1;
+    }
 
-        // 3. First open standable cell along the leg itself
+    private static BlockPos findStandableApproachPos(ClientLevel level, int[] b, LaneLeg leg) {
         int steps = leg.length();
-        for (int i = 1; i <= steps; i++) {
-            BlockPos cell = new BlockPos(leg.startX() + leg.dirX() * i, leg.floorY(), leg.startZ() + leg.dirZ() * i);
-            if (isStandableFeetPos(level, cell)) return cell;
+        int firstIdx = findFirstRemainingIndexOnLeg(level, b, leg);
+        if (firstIdx < 0) firstIdx = 0;
+
+        // 1. BEST: Stand directly ON the exact lane centerline immediately behind the first remaining block!
+        for (int i = firstIdx - 1; i >= -1; i--) {
+            BlockPos onLine = new BlockPos(
+                    leg.startX() + leg.dirX() * i,
+                    leg.floorY(),
+                    leg.startZ() + leg.dirZ() * i);
+            if (isStandableFeetPos(level, onLine)) return onLine;
         }
 
-        // 4. Standable rooftop surface directly above the lane start (so we walk onto the corner and drop in!)
-        int surfY = findStandableSurfaceY(level, leg.startX(), leg.startZ(), leg.topY() + 2, leg.floorY());
-        if (surfY != Integer.MIN_VALUE) {
-            return new BlockPos(leg.startX(), surfY, leg.startZ());
+        // 2. NEXT BEST: Any standable cell ON the exact lane centerline itself (never off to the side!)
+        for (int i = firstIdx; i <= steps + 1; i++) {
+            BlockPos onLine = new BlockPos(
+                    leg.startX() + leg.dirX() * i,
+                    leg.floorY(),
+                    leg.startZ() + leg.dirZ() * i);
+            if (isStandableFeetPos(level, onLine)) return onLine;
+        }
+
+        // 3. Rooftop directly above the lane centerline (walk on top and drop straight into the lane!)
+        int firstX = leg.startX() + leg.dirX() * firstIdx;
+        int firstZ = leg.startZ() + leg.dirZ() * firstIdx;
+        int surfFirst = findStandableSurfaceY(level, firstX, firstZ, leg.topY() + 2, leg.floorY());
+        if (surfFirst != Integer.MIN_VALUE) {
+            return new BlockPos(firstX, surfFirst, firstZ);
+        }
+        int surfStart = findStandableSurfaceY(level, leg.startX(), leg.startZ(), leg.topY() + 2, leg.floorY());
+        if (surfStart != Integer.MIN_VALUE) {
+            return new BlockPos(leg.startX(), surfStart, leg.startZ());
+        }
+
+        // 4. Last resort ONLY if the entire lane has zero open cells and no rooftop: side neighbor of first remaining block
+        BlockPos entry = new BlockPos(firstX, leg.floorY(), firstZ);
+        for (int dy = 0; dy <= 1; dy++) {
+            for (Direction d : Direction.Plane.HORIZONTAL) {
+                BlockPos adj = entry.offset(d.getStepX(), dy, d.getStepZ());
+                if (isStandableFeetPos(level, adj)) return adj;
+            }
         }
         return null;
     }
