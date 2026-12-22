@@ -183,6 +183,13 @@ public final class AutoDigController {
     private static int microGlideAxisMode = 0; // 0=both, 1=yaw-only, 2=pitch-only
     private static int legStuckTicks = 0;
     private static double lastLegAlong = -999.0;
+    private static int lastLegBrokenCount = 0;
+    private static boolean legStuckNavAttempted = false;
+    private static int potholeHopCooldown = 0;
+    private static int potholeHopFailCount = 0;
+    private static BlockPos potholeLastHopPos = null;
+    private static BlockPos dipAimBlockPos = null;
+    private static Vec3 dipAimPoint = null;
     private static boolean holdingLmb = false;
     private static int toolSwapWaitTicks = 0;
     private static int pendingToolSlot = -1;
@@ -556,6 +563,14 @@ public final class AutoDigController {
         layersCompleted = 0;
         legsCompleted = 0;
         blocksBrokenInRun = 0;
+        lastLegBrokenCount = 0;
+        legStuckTicks = 0;
+        legStuckNavAttempted = false;
+        potholeHopCooldown = 0;
+        potholeHopFailCount = 0;
+        potholeLastHopPos = null;
+        dipAimBlockPos = null;
+        dipAimPoint = null;
         nextPauseAtBlocks = randomRange(48, 105);
         pauseTicks = randomRange(1, 3);
         strafeNudgeTicks = 0;
@@ -631,6 +646,14 @@ public final class AutoDigController {
         strafeNudgeDir = 0;
         laneRecoverStrafeDir = 0;
         cornerWResumeTicks = 0;
+        legStuckTicks = 0;
+        lastLegBrokenCount = 0;
+        legStuckNavAttempted = false;
+        potholeHopCooldown = 0;
+        potholeHopFailCount = 0;
+        potholeLastHopPos = null;
+        dipAimBlockPos = null;
+        dipAimPoint = null;
         tickStillCooldown = 0;
         microGlideTicks = 0;
         microGlideAxisMode = 0;
@@ -1198,6 +1221,13 @@ public final class AutoDigController {
         legsCompleted++;
         legStuckTicks = 0;
         lastLegAlong = alongProgress(player.getX(), player.getZ(), leg);
+        lastLegBrokenCount = blocksBrokenInRun;
+        legStuckNavAttempted = false;
+        potholeHopCooldown = 0;
+        potholeHopFailCount = 0;
+        potholeLastHopPos = null;
+        dipAimBlockPos = null;
+        dipAimPoint = null;
         caveAirTicks = 0;
         activeTargetPos = findNextBlockOnLeg(level, leg, player);
         updateThoughtPreview();
@@ -1754,13 +1784,26 @@ public final class AutoDigController {
             return;
         }
 
-        // Track forward progress along the lane (only count stuck ticks if neither moving nor mining!)
-        if (along > lastLegAlong + 0.08 || holdingLmb) {
+        // Track real forward progress along the lane (require actual movement or broken blocks so flickering LMB can never loop forever!)
+        if (along > lastLegAlong + 0.08 || blocksBrokenInRun != lastLegBrokenCount) {
             lastLegAlong = Math.max(lastLegAlong, along);
+            lastLegBrokenCount = blocksBrokenInRun;
             legStuckTicks = 0;
+            legStuckNavAttempted = false;
         } else {
             legStuckTicks++;
-            if (legStuckTicks > 65) {
+            boolean steadyMiningSameBlock = holdingLmb && miningBlockPos != null
+                    && miningTicksOnBlock >= 2 && miningTicksOnBlock <= 165;
+            int stuckLimit = steadyMiningSameBlock ? 185 : 75;
+            if (legStuckTicks > stuckLimit) {
+                legStuckTicks = 0;
+                if (!legStuckNavAttempted && activeTargetPos != null && remDist > 1.5) {
+                    legStuckNavAttempted = true;
+                    releaseLmb(mc);
+                    releaseMoveKeys(mc);
+                    navigateToBlock(mc, player, level, activeTargetPos);
+                    return;
+                }
                 finishCurrentLeg(mc, player, level, b);
                 return;
             }
@@ -1802,8 +1845,33 @@ public final class AutoDigController {
         boolean hasHeadNext = blockedHeadRightHere
                 || (activeTopY > activeFloorY && isLaneCellDiggable(level, b, activeLeg, next2, activeFloorY + 1));
 
+        boolean inShallowDip = player.getBlockY() == activeFloorY - 1;
+        if (!inShallowDip) {
+            potholeHopCooldown = 0;
+            potholeHopFailCount = 0;
+            potholeLastHopPos = null;
+            dipAimBlockPos = null;
+            dipAimPoint = null;
+        } else if (potholeHopCooldown > 0) {
+            potholeHopCooldown--;
+        }
+
         float wantedPitch;
-        if (!hasFeetNext && !hasHeadNext) {
+        if (inShallowDip) {
+            if (!hasFeetNext && !hasHeadNext) {
+                caveAirTicks++;
+                wantedPitch = Mth.clamp(6.0f + pitchDriftDeg, -2.0f, 14.0f);
+            } else {
+                caveAirTicks = 0;
+                if (hasHeadNext) {
+                    // Standing 1 block lower (eyes at activeFloorY + 0.62): pitch up to break activeFloorY+1 FIRST so we never duck under overhangs!
+                    wantedPitch = Mth.clamp(-18.0f + pitchDriftDeg, -27.0f, -8.0f);
+                } else {
+                    // Only activeFloorY remains ahead: aim level so we mine activeFloorY instead of the forbidden activeFloorY-1 dip wall!
+                    wantedPitch = Mth.clamp(4.0f + pitchDriftDeg, -3.0f, 11.0f);
+                }
+            }
+        } else if (!hasFeetNext && !hasHeadNext) {
             caveAirTicks++;
             wantedPitch = Mth.clamp(19.0f + pitchDriftDeg, 13.0f, 26.0f);
         } else {
@@ -1836,18 +1904,72 @@ public final class AutoDigController {
         // sweet berry bush, campfire, pointed dripstone) — clear them from safe range BEFORE walking into them!
         BlockPos clearableHazardAhead = findBreakableHazardAhead(level, b, player, activeLeg);
 
+        // Shallow 1-block dip physics check: detect overhead overhangs and real AABB jump-envelope blockers
+        // (including adjacent-column shoulder overhangs!) BEFORE trying to walk under them or hop out!
+        boolean stepUpBlockAhead = inShallowDip && !HumanNavigator.isPassableBlock(level, aheadCellCheck);
+        boolean dipJumpClear = !stepUpBlockAhead
+                || hasClearJumpEnvelope(level, player, activeLeg.dirX() * 0.55, activeLeg.dirZ() * 0.55);
+        boolean dipNeedCenterForHop = false;
+        BlockPos dipBlockingBlock = null;
+        boolean pauseWForDipOverhang = false;
+        if (inShallowDip) {
+            if (activeTopY > activeFloorY && isLaneCellDiggable(level, b, activeLeg, curClamped, activeFloorY + 1)) {
+                dipBlockingBlock = new BlockPos(
+                        activeLeg.startX() + activeLeg.dirX() * curClamped,
+                        activeFloorY + 1,
+                        activeLeg.startZ() + activeLeg.dirZ() * curClamped);
+                pauseWForDipOverhang = true;
+            }
+            if (dipBlockingBlock == null && stepUpBlockAhead && !dipJumpClear) {
+                if (Math.abs(rawCrossErr) > 0.14 && wouldCenteredLaneJumpBeClear(level, player, activeLeg)) {
+                    dipNeedCenterForHop = true;
+                } else {
+                    dipBlockingBlock = findJumpCeilingBlocker(level, b, player, activeLeg);
+                    if (dipBlockingBlock != null) {
+                        pauseWForDipOverhang = true;
+                    }
+                }
+            }
+            if (dipBlockingBlock == null && activeTopY > activeFloorY
+                    && isLaneCellDiggable(level, b, activeLeg, next1, activeFloorY + 1)) {
+                BlockPos nextHead = new BlockPos(
+                        activeLeg.startX() + activeLeg.dirX() * next1,
+                        activeFloorY + 1,
+                        activeLeg.startZ() + activeLeg.dirZ() * next1);
+                if (distanceToStepFace(player, nextHead, activeLeg.dirX(), activeLeg.dirZ()) <= 0.70) {
+                    dipBlockingBlock = nextHead;
+                    pauseWForDipOverhang = true;
+                }
+            }
+        }
+        if (dipBlockingBlock == null) {
+            dipAimBlockPos = null;
+            dipAimPoint = null;
+        }
+
         // If drifted off-lane (>0.48 blocks) and the lane cell directly beside us is solid, clear it so strafe can re-enter!
         int sideStepIdx = Mth.clamp(curIdx, 0, activeLeg.length());
         boolean sideFeetSolid = Math.abs(rawCrossErr) > 0.48 && isLaneCellDiggable(level, b, activeLeg, sideStepIdx, activeFloorY);
         boolean sideHeadSolid = Math.abs(rawCrossErr) > 0.48 && activeTopY > activeFloorY
                 && isLaneCellDiggable(level, b, activeLeg, sideStepIdx, activeFloorY + 1);
 
-        // If pressed right against our lane's next block (or clearing a hazard / aiming past an unbreakable block)
-        // and crosshair isn't hitting a valid layer block, steer directly onto that target block so we never stall!
+        // If pressed right against our lane's next block (or clearing a hazard / dip overhang / aiming past an unbreakable block)
+        // and crosshair isn't hitting a valid target, steer directly onto that block so we never stall!
         if (clearableHazardAhead != null) {
             float[] ang = computeAngles(player.getEyePosition(), Vec3.atCenterOf(clearableHazardAhead));
             desiredYaw = ang[0];
             wantedPitch = Mth.clamp(ang[1], -60.0f, 68.0f);
+            forceImmediateAim = true;
+        } else if (dipBlockingBlock != null) {
+            if (!dipBlockingBlock.equals(dipAimBlockPos) || dipAimPoint == null) {
+                dipAimBlockPos = dipBlockingBlock.immutable();
+                dipAimPoint = sampleOffsetBlockPoint(dipBlockingBlock, 0.18);
+            }
+            Vec3 eye = player.getEyePosition();
+            double horiz = Math.hypot(dipAimPoint.x - eye.x, dipAimPoint.z - eye.z);
+            float[] ang = computeAngles(eye, dipAimPoint);
+            desiredYaw = horiz < 0.10 ? player.getYRot() : ang[0];
+            wantedPitch = Mth.clamp(ang[1], -88.5f, 65.0f);
             forceImmediateAim = true;
         } else if (reachablePastUnbreakable && !isLiveCrosshairSafeToBreak(mc, player, level)) {
             float[] ang = computeAngles(player.getEyePosition(), Vec3.atCenterOf(activeTargetPos));
@@ -1867,9 +1989,12 @@ public final class AutoDigController {
                 forceImmediateAim = true;
             }
         } else if (immediateBlock != null && !isLiveCrosshairSafeToBreak(mc, player, level)) {
-            float[] ang = computeAngles(player.getEyePosition(), Vec3.atCenterOf(immediateBlock));
-            desiredYaw = ang[0];
-            wantedPitch = Mth.clamp(ang[1], -45.0f, 60.0f);
+            Vec3 eye = player.getEyePosition();
+            Vec3 tgt = Vec3.atCenterOf(immediateBlock);
+            double horiz = Math.hypot(tgt.x - eye.x, tgt.z - eye.z);
+            float[] ang = computeAngles(eye, tgt);
+            desiredYaw = horiz < 0.10 ? player.getYRot() : ang[0];
+            wantedPitch = Mth.clamp(ang[1], -88.5f, 65.0f);
             forceImmediateAim = true;
         }
         currentTargetPitch = forceImmediateAim ? wantedPitch : Mth.lerp(0.24f, currentTargetPitch, wantedPitch);
@@ -1883,9 +2008,10 @@ public final class AutoDigController {
         boolean bigErr = forceImmediateAim || Math.abs(dYaw) > 3.2f || Math.abs(dPitch) > 3.2f;
         if (bigErr) {
             float stepScale = 0.38f + RNG.nextFloat() * 0.20f;
+            float maxPitchStep = (dipBlockingBlock != null && Math.abs(dPitch) > 15.0f) ? 9.5f : 5.2f;
             float nextYaw = player.getYRot() + Mth.clamp(dYaw * stepScale, -7.2f, 7.2f);
-            float nextPitch = Mth.clamp(player.getXRot() + Mth.clamp(dPitch * stepScale, -5.2f, 5.2f), -89.5f, 89.5f);
-            HumanLookController.applyQuantizedRotation(player, nextYaw, nextPitch, forceImmediateAim);
+            float nextPitch = Mth.clamp(player.getXRot() + Mth.clamp(dPitch * stepScale, -maxPitchStep, maxPitchStep), -89.5f, 89.5f);
+            HumanLookController.applyQuantizedRotation(player, nextYaw, nextPitch, forceImmediateAim && dipBlockingBlock == null);
             microGlideTicks = 0;
         } else if (microGlideTicks > 0) {
             microGlideTicks--;
@@ -1951,13 +2077,50 @@ public final class AutoDigController {
                 && isSafeStepAhead(level, player, activeLeg.dirX(), activeLeg.dirZ());
         boolean ledgeNear = isNearDeepDrop(level, player, activeLeg.dirX(), activeLeg.dirZ());
         boolean magmaFloor = isStandingOnOrSteppingOntoMagma(level, player, activeLeg.dirX(), activeLeg.dirZ());
-        // If we stepped down into a shallow 1-block pothole (feetY == activeFloorY - 1), hop cleanly back up when a solid step-up is right at our toes!
-        boolean hopOutOfPothole = player.getBlockY() == activeFloorY - 1
+        // If a step-up out of a 1-block dip is blocked by a non-diggable ceiling (outside bounds / bedrock / unbreakable)
+        // OR two real jump attempts from this same spot failed to climb -> NEVER spam jump! Route around cleanly!
+        if (stepUpBlockAhead && dipBlockingBlock == null && !dipNeedCenterForHop
+                && (!dipJumpClear || potholeHopFailCount >= 2)) {
+            releaseLmb(mc);
+            releaseMoveKeys(mc);
+            potholeHopFailCount = 0;
+            potholeLastHopPos = null;
+            if (!legStuckNavAttempted && activeTargetPos != null) {
+                legStuckNavAttempted = true;
+                navigateToBlock(mc, player, level, activeTargetPos);
+            } else {
+                finishCurrentLeg(mc, player, level, b);
+            }
+            return;
+        }
+
+        // Physics-exact, human-paced pothole hop: ONLY press jump when full 0.6x1.8 AABB headroom + landing space are clear,
+        // player is actually at the step edge with W active, and cooldown prevents jump-spamming!
+        boolean willHoldW = safeForward && !pauseWForDipOverhang && !dipNeedCenterForHop
+                && (laneRecoverStrafeDir == 0 ? cornerWResumeTicks <= 0 : Math.abs(rawCrossErr) <= 0.55);
+        double gapToStep = stepUpBlockAhead
+                ? distanceToStepFace(player, aheadCellCheck, activeLeg.dirX(), activeLeg.dirZ())
+                : 99.0;
+        boolean hopOutOfPothole = stepUpBlockAhead
+                && dipJumpClear
+                && dipBlockingBlock == null
+                && !pauseWForDipOverhang
+                && !dipNeedCenterForHop
+                && willHoldW
                 && player.onGround()
-                && !HumanNavigator.isPassableBlock(level, aheadCellCheck)
-                && level.isLoaded(aheadCellCheck.above())
-                && HumanNavigator.isPassableBlock(level, new BlockPos(aheadCellCheck.getX(), activeFloorY, aheadCellCheck.getZ()))
-                && HumanNavigator.isPassableBlock(level, new BlockPos(aheadCellCheck.getX(), activeFloorY + 1, aheadCellCheck.getZ()));
+                && potholeHopCooldown <= 0
+                && potholeHopFailCount < 2
+                && (player.horizontalCollision || gapToStep <= 0.34);
+        if (hopOutOfPothole) {
+            potholeHopCooldown = randomRange(6, 10);
+            BlockPos curPos = player.blockPosition();
+            if (curPos.equals(potholeLastHopPos)) {
+                potholeHopFailCount++;
+            } else {
+                potholeLastHopPos = curPos.immutable();
+                potholeHopFailCount = 1;
+            }
+        }
 
         if (safeForward) {
             mc.options.keyDown.setDown(false);
@@ -1965,37 +2128,49 @@ public final class AutoDigController {
             mc.options.keyShift.setDown(ledgeNear || magmaFloor);
             mc.options.keyJump.setDown((player.isInWater() && player.isUnderWater()) || hopOutOfPothole);
 
-            // Schmitt-trigger hysteresis on lane-recovery strafe: latch at >0.40, hold cleanly until <0.14
-            // (eliminates 1-tick key flapping and matches real human ~1% deliberate A/D rate!)
-            if (laneRecoverStrafeDir == 0 && Math.abs(rawCrossErr) > 0.40) {
-                laneRecoverStrafeDir = rawCrossErr > 0 ? -1 : 1;
-            } else if (laneRecoverStrafeDir != 0) {
-                boolean recentered = (laneRecoverStrafeDir < 0 && rawCrossErr < 0.14)
-                        || (laneRecoverStrafeDir > 0 && rawCrossErr > -0.14);
-                if (recentered) {
-                    laneRecoverStrafeDir = 0;
-                }
-            }
-
-            if (laneRecoverStrafeDir != 0) {
-                mc.options.keyLeft.setDown(laneRecoverStrafeDir < 0);
-                mc.options.keyRight.setDown(laneRecoverStrafeDir > 0);
-                // If >0.55 blocks off-center (in previous ring's lane), pause W until stepped back onto this lane!
-                mc.options.keyUp.setDown(Math.abs(rawCrossErr) <= 0.55);
+            if (dipNeedCenterForHop) {
+                // Shoulder is clipping an adjacent column's overhang while lane centerline is clear -> sidestep cleanly onto center first!
+                mc.options.keyUp.setDown(false);
+                mc.options.keyLeft.setDown(rawCrossErr > 0.10);
+                mc.options.keyRight.setDown(rawCrossErr < -0.10);
+            } else if (pauseWForDipOverhang) {
+                // Pause forward walk while clearing an activeFloorY+1 overhang from inside the 1-block dip
+                mc.options.keyUp.setDown(false);
+                mc.options.keyLeft.setDown(false);
+                mc.options.keyRight.setDown(false);
             } else {
-                if (cornerWResumeTicks > 0) {
-                    cornerWResumeTicks--;
-                    mc.options.keyUp.setDown(false);
-                } else {
-                    mc.options.keyUp.setDown(true);
+                // Schmitt-trigger hysteresis on lane-recovery strafe: latch at >0.40, hold cleanly until <0.14
+                // (eliminates 1-tick key flapping and matches real human ~1% deliberate A/D rate!)
+                if (laneRecoverStrafeDir == 0 && Math.abs(rawCrossErr) > 0.40) {
+                    laneRecoverStrafeDir = rawCrossErr > 0 ? -1 : 1;
+                } else if (laneRecoverStrafeDir != 0) {
+                    boolean recentered = (laneRecoverStrafeDir < 0 && rawCrossErr < 0.14)
+                            || (laneRecoverStrafeDir > 0 && rawCrossErr > -0.14);
+                    if (recentered) {
+                        laneRecoverStrafeDir = 0;
+                    }
                 }
-                if (strafeNudgeTicks > 0) {
-                    strafeNudgeTicks--;
-                    mc.options.keyLeft.setDown(strafeNudgeDir < 0);
-                    mc.options.keyRight.setDown(strafeNudgeDir > 0);
+
+                if (laneRecoverStrafeDir != 0) {
+                    mc.options.keyLeft.setDown(laneRecoverStrafeDir < 0);
+                    mc.options.keyRight.setDown(laneRecoverStrafeDir > 0);
+                    // If >0.55 blocks off-center (in previous ring's lane), pause W until stepped back onto this lane!
+                    mc.options.keyUp.setDown(Math.abs(rawCrossErr) <= 0.55);
                 } else {
-                    mc.options.keyLeft.setDown(false);
-                    mc.options.keyRight.setDown(false);
+                    if (cornerWResumeTicks > 0) {
+                        cornerWResumeTicks--;
+                        mc.options.keyUp.setDown(false);
+                    } else {
+                        mc.options.keyUp.setDown(true);
+                    }
+                    if (strafeNudgeTicks > 0) {
+                        strafeNudgeTicks--;
+                        mc.options.keyLeft.setDown(strafeNudgeDir < 0);
+                        mc.options.keyRight.setDown(strafeNudgeDir > 0);
+                    } else {
+                        mc.options.keyLeft.setDown(false);
+                        mc.options.keyRight.setDown(false);
+                    }
                 }
             }
         } else {
@@ -2533,10 +2708,12 @@ public final class AutoDigController {
                 }
             }
 
-            // Deep floor gap (or hazardous 1-block pit over fire/dripstone/magma/cactus) directly ahead ->
+            // Deep floor gap (or hazardous 1-block pit, or a second stepped drop while already in a 1-block dip) directly ahead ->
             // hold Shift, turn around 180 deg, and Shift+S bridge like a real player!
             if (dist == 1 && cellInBounds && !isSkipped(floor)
-                    && (isDeepHoleCell(level, cell) || isHazardousFloorDipCell(level, cell))) {
+                    && (isDeepHoleCell(level, cell)
+                    || isHazardousFloorDipCell(level, cell)
+                    || isStairDropBelowActiveFloor(level, cell))) {
                 if (plugItem != null && beginBackwardBridge(mc, player, level, leg, plugItem)) {
                     return true;
                 }
@@ -2573,6 +2750,18 @@ public final class AutoDigController {
                 && HumanNavigator.isPassableBlock(level, cellFeet)
                 && HumanNavigator.isPassableBlock(level, floor)
                 && HumanNavigator.isPassableBlock(level, below2)
+                && !HumanNavigator.isUnsafeFluid(level, floor)
+                && !HumanNavigator.isWaterFluid(level, floor);
+    }
+
+    private static boolean isStairDropBelowActiveFloor(ClientLevel level, BlockPos cellFeet) {
+        if (activeFloorY == Integer.MIN_VALUE || cellFeet.getY() > activeFloorY - 1) return false;
+        BlockPos head = cellFeet.above();
+        BlockPos floor = cellFeet.below();
+        return level.isLoaded(head) && level.isLoaded(cellFeet) && level.isLoaded(floor)
+                && HumanNavigator.isPassableBlock(level, head)
+                && HumanNavigator.isPassableBlock(level, cellFeet)
+                && HumanNavigator.isPassableBlock(level, floor)
                 && !HumanNavigator.isUnsafeFluid(level, floor)
                 && !HumanNavigator.isWaterFluid(level, floor);
     }
@@ -2680,7 +2869,8 @@ public final class AutoDigController {
         boolean gapIsSolid = isSolidBridgeSupport(level, gap);
         BlockPos beyondGap = gap.offset(bridgeDirX, 0, bridgeDirZ);
         boolean moreHoleAhead = isDeepHoleCell(level, beyondGap.above())
-                || isHazardousFloorDipCell(level, beyondGap.above());
+                || isHazardousFloorDipCell(level, beyondGap.above())
+                || isStairDropBelowActiveFloor(level, beyondGap.above());
         boolean wallAcrossGap = level.isLoaded(gap.above())
                 && (!HumanNavigator.isPassableBlock(level, gap.above())
                 || (level.isLoaded(gap.above(2)) && !HumanNavigator.isPassableBlock(level, gap.above(2))));
@@ -3556,6 +3746,71 @@ public final class AutoDigController {
             }
         }
         return null;
+    }
+
+    private static boolean hasClearJumpEnvelope(ClientLevel level, LocalPlayer player, double stepDx, double stepDz) {
+        AABB box = player.getBoundingBox();
+        return level.noCollision(box.move(0.0, 1.05, 0.0))
+                && level.noCollision(box.move(stepDx, 1.05, stepDz));
+    }
+
+    private static boolean wouldCenteredLaneJumpBeClear(ClientLevel level, LocalPlayer player, LaneLeg leg) {
+        double rawCross = signedCrossTrackError(player.getX(), player.getZ(), leg);
+        double rx = -leg.dirZ();
+        double rz = leg.dirX();
+        double shiftX = -rawCross * rx;
+        double shiftZ = -rawCross * rz;
+        AABB centered = player.getBoundingBox().move(shiftX, 0.0, shiftZ);
+        return level.noCollision(centered.move(0.0, 1.05, 0.0))
+                && level.noCollision(centered.move(leg.dirX() * 0.55, 1.05, leg.dirZ() * 0.55));
+    }
+
+    private static BlockPos findJumpCeilingBlocker(ClientLevel level, int[] b, LocalPlayer player, LaneLeg leg) {
+        if (b == null) return null;
+        Vec3 eye = player.getEyePosition();
+        double maxReach = ReachCheck.getPlaceReach(4.2);
+        AABB union = player.getBoundingBox()
+                .move(0.0, 1.05, 0.0)
+                .expandTowards(leg.dirX() * 0.62, 0.0, leg.dirZ() * 0.62)
+                .deflate(1.0E-4);
+        int minX = Mth.floor(union.minX);
+        int maxX = Mth.floor(union.maxX);
+        int minY = Math.max(activeFloorY, Mth.floor(union.minY));
+        int maxY = Math.min(activeTopY != Integer.MIN_VALUE ? activeTopY : Mth.floor(union.maxY), Mth.floor(union.maxY));
+        int minZ = Mth.floor(union.minZ);
+        int maxZ = Mth.floor(union.maxZ);
+
+        BlockPos best = null;
+        double bestScore = Double.MAX_VALUE;
+        for (int y = maxY; y >= minY; y--) {
+            for (int x = minX; x <= maxX; x++) {
+                for (int z = minZ; z <= maxZ; z++) {
+                    BlockPos cand = new BlockPos(x, y, z);
+                    if (!level.isLoaded(cand) || isSkipped(cand) || permanentlyUnbreakable.contains(cand)) continue;
+                    BlockState st = level.getBlockState(cand);
+                    if (st.isAir() || st.canBeReplaced() || st.getCollisionShape(level, cand).isEmpty()) continue;
+                    if (!isSafeLayerBreakPos(b, cand, st) || !needsExcavation(level, cand, st)) continue;
+                    if (hasDirectFaceLava(level, cand)) continue;
+                    double dist = eye.distanceTo(Vec3.atCenterOf(cand));
+                    if (dist > maxReach) continue;
+                    // Prefer highest Y (clear overhangs top-down) and closest to player's lane centerline
+                    double cross = Math.abs(signedCrossTrackError(x + 0.5, z + 0.5, leg));
+                    double score = (maxY - y) * 3.0 + cross * 1.5 + dist * 0.35;
+                    if (score < bestScore) {
+                        bestScore = score;
+                        best = cand;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
+    private static double distanceToStepFace(LocalPlayer player, BlockPos stepPos, int dirX, int dirZ) {
+        if (dirX > 0) return stepPos.getX() - (player.getX() + 0.30);
+        if (dirX < 0) return (player.getX() - 0.30) - (stepPos.getX() + 1.0);
+        if (dirZ > 0) return stepPos.getZ() - (player.getZ() + 0.30);
+        return (player.getZ() - 0.30) - (stepPos.getZ() + 1.0);
     }
 
     private static boolean isSkippedOrUnbreakableBlockingAhead(ClientLevel level, LocalPlayer player, LaneLeg leg) {
