@@ -356,8 +356,8 @@ public final class AutoDigController {
     private static int bridgeClickCooldown = 0;
     private static int bridgeSPauseTicks = 0;
     private static int bridgeLatStrafeDir = 0; // hysteresis-latched lateral strafe during bridging
-    private static double bridgeStrafeOnErr = 0.30;
-    private static double bridgeStrafeOffErr = 0.11;
+    private static double bridgeStrafeOnErr = 0.15;
+    private static double bridgeStrafeOffErr = 0.05;
     private static int bridgePlacedCount = 0;
     private static Vec3 bridgeLastPos = null;
     private static float bridgeYawOffset = 0.0f;
@@ -367,8 +367,11 @@ public final class AutoDigController {
     private static int bridgeEdgeReactTicks = -1;
     private static int bridgeMouseRestTicks = 0;
     private static int bridgeWrongHitTicks = 0;
-    private static int bridgeUnsneakTicks = 0;
     private static int bridgeSlotSettleTicks = 0;
+    private static boolean bridgeRetreatingToSafety = false;
+    private static boolean bridgeRetreatSuccess = false;
+    private static int bridgeRetreatTicks = 0;
+    private static BlockPos bridgeRetreatTarget = null;
 
     // Unbreakable / failed-break detection + move-on-and-retry-later state
     private static BlockPos miningBlockPos = null;
@@ -969,8 +972,12 @@ public final class AutoDigController {
             return;
         }
 
-        // Periodic auto-eat & bag-full chest dump
-        if (!player.hasInfiniteMaterials() && localTick >= nextLogisticsCheckTick) {
+        // Periodic auto-eat & bag-full chest dump (never interrupt while bridging, pillaring, patching, or Shift-turning on a ledge!)
+        boolean safeForSupplyInterrupt = state != State.BRIDGE_HOLE
+                && state != State.PILLAR_UP
+                && state != State.HAZARD_PATCH
+                && !(state == State.CORNER_TURN && turnHoldShift);
+        if (!player.hasInfiniteMaterials() && safeForSupplyInterrupt && localTick >= nextLogisticsCheckTick) {
             nextLogisticsCheckTick = localTick + randomRange(18, 36);
             if (cfg.autoEat && SurvivalSupplyManager.tryStartAutoEat(mc, true)) {
                 releaseLmb(mc);
@@ -1071,6 +1078,9 @@ public final class AutoDigController {
 
         // Finish any pending hotbar scroll swap smoothly with a realistic ex-Gaussian post-switch settle beat
         if (pendingToolSlot >= 0) {
+            if (turnHoldShift || sneakHoldTicks > 0 || state == State.BRIDGE_HOLE) {
+                mc.options.keyShift.setDown(true);
+            }
             if (HumanHotbarController.stepTowardSlot(player, pendingToolSlot, false)) {
                 pendingToolSlot = -1;
                 toolSwapWaitTicks = HumanRhythmEngine.exGaussianTicks(1.8, 0.6, 0.7, 1, 4);
@@ -1079,6 +1089,9 @@ public final class AutoDigController {
             }
         }
         if (toolSwapWaitTicks > 0) {
+            if (turnHoldShift || sneakHoldTicks > 0 || state == State.BRIDGE_HOLE) {
+                mc.options.keyShift.setDown(true);
+            }
             toolSwapWaitTicks--;
             return;
         }
@@ -3058,6 +3071,17 @@ public final class AutoDigController {
         if (!isSolidBridgeSupport(level, underFeet)) {
             return false;
         }
+        // Only start a backward bridge when the player is actually aligned with this lane (never from an unrelated side shelf)
+        double crossErr = Math.abs(signedCrossTrackError(player.getX(), player.getZ(), leg));
+        int alongIdx = (int) Math.floor(alongProgress(player.getX(), player.getZ(), leg) + 0.5);
+        BlockPos laneUnder = new BlockPos(
+                leg.startX() + alongIdx * leg.dirX(),
+                underFeet.getY(),
+                leg.startZ() + alongIdx * leg.dirZ());
+        if (crossErr > 0.65 || (!underFeet.equals(laneUnder) && !isSolidBridgeSupport(level, laneUnder))) {
+            return false;
+        }
+
         releaseLmb(mc);
         releaseMoveKeys(mc);
         mc.options.keyShift.setDown(true);
@@ -3072,19 +3096,22 @@ public final class AutoDigController {
         bridgeClickCooldown = 0;
         bridgeSPauseTicks = 0;
         bridgeLatStrafeDir = 0;
-        bridgeStrafeOnErr = sampleGaussianClamped(0.32, 0.03, 0.26, 0.38);
-        bridgeStrafeOffErr = sampleGaussianClamped(0.12, 0.02, 0.08, 0.16);
+        bridgeStrafeOnErr = sampleGaussianClamped(0.15, 0.02, 0.11, 0.19);
+        bridgeStrafeOffErr = sampleGaussianClamped(0.05, 0.015, 0.025, 0.08);
         bridgePlacedCount = 0;
         bridgeLastPos = player.position();
-        bridgeYawOffset = (float) sampleGaussianClamped(0.0, 4.2, -9.5, 9.5);
-        bridgePitchTarget = (float) sampleGaussianClamped(79.8, 0.85, 77.6, 82.0);
+        bridgeYawOffset = (float) sampleGaussianClamped(0.0, 1.6, -3.8, 3.8);
+        bridgePitchTarget = (float) sampleGaussianClamped(79.6, 0.85, 77.4, 81.8);
         bridgePrevSlot = player.getInventory().getSelectedSlot();
-        bridgeStartPauseTicks = HumanRhythmEngine.exGaussianTicks(4.2, 1.0, 1.2, 2, 8);
+        bridgeStartPauseTicks = HumanRhythmEngine.exGaussianTicks(4.0, 1.0, 1.2, 2, 7);
         bridgeEdgeReactTicks = -1;
-        bridgeMouseRestTicks = randomRange(5, 13);
+        bridgeMouseRestTicks = randomRange(5, 12);
         bridgeWrongHitTicks = 0;
-        bridgeUnsneakTicks = 0;
         bridgeSlotSettleTicks = 0;
+        bridgeRetreatingToSafety = false;
+        bridgeRetreatSuccess = false;
+        bridgeRetreatTicks = 0;
+        bridgeRetreatTarget = null;
 
         // Turn smoothly ~180° around while holding Shift, looking down near the back edge like a normal person!
         float backYaw = Mth.wrapDegrees(leg.cardinalYaw() + 180.0f) + bridgeYawOffset;
@@ -3094,12 +3121,41 @@ public final class AutoDigController {
         return true;
     }
 
+    private static void beginBridgeSafeRetreat(Minecraft mc, BlockPos safeSupport, boolean success) {
+        bridgeRetreatingToSafety = true;
+        bridgeRetreatSuccess = success;
+        bridgeRetreatTicks = 0;
+        bridgeRetreatTarget = safeSupport.immutable();
+        mc.options.keyShift.setDown(true);
+        mc.options.keyDown.setDown(false);
+        mc.options.keyUp.setDown(false);
+        mc.options.keyLeft.setDown(false);
+        mc.options.keyRight.setDown(false);
+    }
+
+    private static BlockPos findNearestSolidSupport(ClientLevel level, BlockPos center, int floorY) {
+        BlockPos best = null;
+        double bestDistSq = Double.MAX_VALUE;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                BlockPos cand = new BlockPos(center.getX() + dx, floorY, center.getZ() + dz);
+                if (isSolidBridgeSupport(level, cand)) {
+                    double d = dx * dx + dz * dz;
+                    if (d < bestDistSq) {
+                        bestDistSq = d;
+                        best = cand;
+                    }
+                }
+            }
+        }
+        return best;
+    }
+
     private static void tickBridgeHole(Minecraft mc, LocalPlayer player, ClientLevel level) {
         bridgeTicks++;
         releaseLmb(mc);
         // ALWAYS hold Shift while bridging so the player can NEVER fall off the ledge!
         mc.options.keyShift.setDown(true);
-        mc.options.keyUp.setDown(false);
         mc.options.keySprint.setDown(false);
         mc.options.keyJump.setDown(false);
         statusText = "BRIDGING HOLE";
@@ -3108,37 +3164,95 @@ public final class AutoDigController {
             bridgeClickCooldown--;
         }
 
-        // Abort safely if we somehow dropped below the bridge elevation or took way too long
-        if (bridgeAnchorFace == null || player.getBlockY() < bridgeFloorY + 1 || bridgeTicks > 240) {
+        // Abort immediately if we already dropped below the bridge elevation or bridge state is invalid
+        if (bridgeAnchorFace == null || player.getBlockY() < bridgeFloorY + 1) {
             finishBackwardBridge(mc, player, false);
             return;
         }
 
-        // Locate the solid block supporting our feet and the gap cell directly behind us in bridgeDir.
-        // Note: while sneaking over the ledge, player.blockPosition() shifts into the gap cell BEFORE
-        // the block is placed, so check both underFeet and one block back!
-        BlockPos underFeet = new BlockPos(player.getBlockX(), bridgeFloorY, player.getBlockZ());
-        BlockPos support;
-        BlockPos gap;
-        if (isSolidBridgeSupport(level, underFeet)) {
-            support = underFeet;
-            gap = support.offset(bridgeDirX, 0, bridgeDirZ);
-        } else {
-            BlockPos behind = underFeet.offset(-bridgeDirX, 0, -bridgeDirZ);
-            if (isSolidBridgeSupport(level, behind)) {
-                support = behind;
-                gap = underFeet;
-            } else {
-                finishBackwardBridge(mc, player, false);
+        // Safe-retreat phase: step back onto the center of a solid support block while holding Shift BEFORE finishing/aborting!
+        if (bridgeRetreatingToSafety) {
+            bridgeRetreatTicks++;
+            BlockPos underNow = new BlockPos(player.getBlockX(), bridgeFloorY, player.getBlockZ());
+            if (bridgeRetreatTarget == null || !isSolidBridgeSupport(level, bridgeRetreatTarget)) {
+                BlockPos fallback = isSolidBridgeSupport(level, underNow)
+                        ? underNow
+                        : findNearestSolidSupport(level, underNow, bridgeFloorY);
+                if (fallback == null) {
+                    finishBackwardBridge(mc, player, bridgeRetreatSuccess);
+                    return;
+                }
+                bridgeRetreatTarget = fallback.immutable();
+            }
+            double dx = (bridgeRetreatTarget.getX() + 0.5) - player.getX();
+            double dz = (bridgeRetreatTarget.getZ() + 0.5) - player.getZ();
+            boolean centeredOnSolid = isSolidBridgeSupport(level, underNow)
+                    && Math.abs(dx) <= 0.24 && Math.abs(dz) <= 0.24;
+            if (centeredOnSolid || bridgeRetreatTicks >= 24) {
+                finishBackwardBridge(mc, player, bridgeRetreatSuccess);
                 return;
             }
+            double yawRad = Math.toRadians(player.getYRot());
+            double fwdX = -Math.sin(yawRad);
+            double fwdZ = Math.cos(yawRad);
+            double rightX = -Math.cos(yawRad);
+            double rightZ = -Math.sin(yawRad);
+            double fwdDot = dx * fwdX + dz * fwdZ;
+            double rightDot = dx * rightX + dz * rightZ;
+            mc.options.keyUp.setDown(fwdDot > 0.05);
+            mc.options.keyDown.setDown(fwdDot < -0.05);
+            mc.options.keyRight.setDown(rightDot > 0.05);
+            mc.options.keyLeft.setDown(rightDot < -0.05);
+            return;
+        }
+
+        mc.options.keyUp.setDown(false);
+
+        // Lock `support` and `gap` to activeLeg's lane column so drifting slightly sideways can NEVER hijack
+        // bridging onto an adjacent side column or confuse support/gap!
+        BlockPos underFeet = new BlockPos(player.getBlockX(), bridgeFloorY, player.getBlockZ());
+        BlockPos laneUnder = underFeet;
+        if (activeLeg != null) {
+            int alongIdx = (int) Math.floor(alongProgress(player.getX(), player.getZ(), activeLeg) + 0.5);
+            laneUnder = new BlockPos(
+                    activeLeg.startX() + alongIdx * bridgeDirX,
+                    bridgeFloorY,
+                    activeLeg.startZ() + alongIdx * bridgeDirZ);
+        }
+        BlockPos support;
+        BlockPos gap;
+        if (isSolidBridgeSupport(level, laneUnder)) {
+            support = laneUnder;
+            gap = laneUnder.offset(bridgeDirX, 0, bridgeDirZ);
+        } else {
+            BlockPos laneBehind = laneUnder.offset(-bridgeDirX, 0, -bridgeDirZ);
+            if (isSolidBridgeSupport(level, laneBehind)) {
+                support = laneBehind;
+                gap = laneUnder;
+            } else {
+                // Off-lane or lost support: retreat cleanly onto the nearest solid block while holding Shift!
+                BlockPos safeBack = isSolidBridgeSupport(level, underFeet)
+                        ? underFeet
+                        : findNearestSolidSupport(level, underFeet, bridgeFloorY);
+                if (safeBack != null) {
+                    beginBridgeSafeRetreat(mc, safeBack, false);
+                } else {
+                    finishBackwardBridge(mc, player, false);
+                }
+                return;
+            }
+        }
+
+        // Timeout guard — retreat safely onto solid support before aborting!
+        if (bridgeTicks > 240) {
+            beginBridgeSafeRetreat(mc, support, false);
+            return;
         }
 
         // Abort safely if lava starts flowing into our bridge cell or onto us while bridging!
         if (findFirstLavaInColumn(level, gap.above(), gap, gap.above(2)) != null
                 || HumanNavigator.isUnsafeFluid(level, player.blockPosition())) {
-            mc.options.keyDown.setDown(false);
-            finishBackwardBridge(mc, player, false);
+            beginBridgeSafeRetreat(mc, support, false);
             return;
         }
 
@@ -3156,21 +3270,32 @@ public final class AutoDigController {
         boolean gapPastLegEnd = activeLeg != null
                 && alongProgress(gap.getX() + 0.5, gap.getZ() + 0.5, activeLeg) > activeLeg.length() + 0.15;
         boolean gapOutsideBounds = b != null && !isInsideBounds(b, gap.above());
-        boolean safelyOnSolid = isSolidBridgeSupport(level, underFeet);
+        double alongFromSupport = (player.getX() - (support.getX() + 0.5)) * bridgeDirX
+                + (player.getZ() - (support.getZ() + 0.5)) * bridgeDirZ;
+        double rawCrossErr = activeLeg != null ? signedCrossTrackError(player.getX(), player.getZ(), activeLeg) : 0.0;
+        boolean solidlySupported = isSolidBridgeSupport(level, underFeet)
+                && Math.abs(rawCrossErr) <= 0.25
+                && (gapIsSolid || alongFromSupport <= 0.26);
 
         // If a solid feet/head block, the leg corner, or quarry boundary blocks backing into `gap`
-        // (even when air is underneath `gap`!), stop cleanly on solid ground so we turn around and mine/turn!
-        if (safelyOnSolid && (wallAcrossGap || gapPastLegEnd || gapOutsideBounds)) {
-            finishBackwardBridge(mc, player, true);
+        // (even when air is underneath `gap`!), retreat cleanly onto solid support if overhanging, then turn around!
+        if (wallAcrossGap || gapPastLegEnd || gapOutsideBounds) {
+            if (solidlySupported) {
+                finishBackwardBridge(mc, player, true);
+            } else {
+                beginBridgeSafeRetreat(mc, support, true);
+            }
             return;
         }
 
         // Done bridging once the gap ahead is solid AND either there's solid ground after it or we hit the leg end!
         if (gapIsSolid && (!moreHoleAhead || pastLegEnd)) {
-            if (safelyOnSolid && (!underFeet.equals(support) || pastLegEnd || !moreHoleAhead)) {
+            if (solidlySupported) {
                 finishBackwardBridge(mc, player, true);
-                return;
+            } else {
+                beginBridgeSafeRetreat(mc, support, true);
             }
+            return;
         }
 
         // Make sure we still have bridge blocks (if current stack ran out, pick another solid block!)
@@ -3182,6 +3307,23 @@ public final class AutoDigController {
                 bridgeItem = alt;
                 slot = SurvivalSupplyManager.findHotbarItem(inv, bridgeItem);
                 if (slot < 0) {
+                    // Opening InventoryScreen calls KeyMapping.releaseAll() which releases Shift!
+                    // Step onto the center of solid `support` and come to a full stop BEFORE opening the bag!
+                    double hSpeedSq = player.getDeltaMovement().x * player.getDeltaMovement().x
+                            + player.getDeltaMovement().z * player.getDeltaMovement().z;
+                    if (!solidlySupported || hSpeedSq > 0.0004) {
+                        double dx = (support.getX() + 0.5) - player.getX();
+                        double dz = (support.getZ() + 0.5) - player.getZ();
+                        double yawRad = Math.toRadians(player.getYRot());
+                        double fwdDot = dx * (-Math.sin(yawRad)) + dz * Math.cos(yawRad);
+                        double rightDot = dx * (-Math.cos(yawRad)) + dz * (-Math.sin(yawRad));
+                        mc.options.keyUp.setDown(fwdDot > 0.06);
+                        mc.options.keyDown.setDown(fwdDot < -0.06);
+                        mc.options.keyRight.setDown(rightDot > 0.06);
+                        mc.options.keyLeft.setDown(rightDot < -0.06);
+                        return;
+                    }
+                    mc.options.keyUp.setDown(false);
                     mc.options.keyDown.setDown(false);
                     mc.options.keyLeft.setDown(false);
                     mc.options.keyRight.setDown(false);
@@ -3189,10 +3331,9 @@ public final class AutoDigController {
                     return;
                 }
             } else {
-                // Out of bridge blocks — stay safe on solid support and turn back without falling!
-                mc.options.keyDown.setDown(false);
+                // Out of bridge blocks — retreat safely onto solid support while holding Shift, then abort!
                 skippedUntilTick.put(gap.immutable(), localTick + 180L);
-                finishBackwardBridge(mc, player, false);
+                beginBridgeSafeRetreat(mc, support, false);
                 return;
             }
         }
@@ -3219,9 +3360,9 @@ public final class AutoDigController {
             bridgeStuckTicks = 0;
         }
         bridgeLastPos = player.position();
-        if (bridgeStuckTicks > 40) {
+        if (bridgeStuckTicks > 45) {
             skippedUntilTick.put(gap.immutable(), localTick + 180L);
-            finishBackwardBridge(mc, player, false);
+            beginBridgeSafeRetreat(mc, support, false);
             return;
         }
 
@@ -3234,31 +3375,9 @@ public final class AutoDigController {
             return;
         }
 
-        // Hold S (walking backward while sneaking!) with natural human micro-lifts while clicking or between blocks
-        if (bridgeSPauseTicks > 0) {
-            bridgeSPauseTicks--;
-            mc.options.keyDown.setDown(false);
-        } else {
-            mc.options.keyDown.setDown(true);
-        }
-
-        // Safe brief Shift-release beat on longer bridges ONLY when solidly centered well away from the far edge!
-        if (bridgeUnsneakTicks > 0) {
-            double signedFromCenter = (player.getX() - (support.getX() + 0.5)) * bridgeDirX
-                    + (player.getZ() - (support.getZ() + 0.5)) * bridgeDirZ;
-            double distToFarEdge = 0.5 - signedFromCenter;
-            if (safelyOnSolid && underFeet.equals(support) && distToFarEdge > 0.42) {
-                mc.options.keyShift.setDown(false);
-                bridgeUnsneakTicks--;
-            } else {
-                bridgeUnsneakTicks = 0;
-                mc.options.keyShift.setDown(true);
-            }
-        }
-
-        // Relaxed hysteresis-latched A/D lane centering (per-bridge varied deadband!)
+        // Tight hysteresis-latched A/D lane centering projected onto the player's LIVE right vector
+        // so A/D always pushes cleanly toward the 1-block bridge centerline regardless of yaw!
         if (activeLeg != null) {
-            double rawCrossErr = signedCrossTrackError(player.getX(), player.getZ(), activeLeg);
             if (bridgeLatStrafeDir == 0) {
                 if (rawCrossErr > bridgeStrafeOnErr) bridgeLatStrafeDir = 1;
                 else if (rawCrossErr < -bridgeStrafeOnErr) bridgeLatStrafeDir = -1;
@@ -3268,33 +3387,72 @@ public final class AutoDigController {
                     bridgeLatStrafeDir = 0;
                 }
             }
-            mc.options.keyRight.setDown(bridgeLatStrafeDir > 0);
-            mc.options.keyLeft.setDown(bridgeLatStrafeDir < 0);
+            if (bridgeLatStrafeDir != 0) {
+                double laneRx = -activeLeg.dirZ();
+                double laneRz = activeLeg.dirX();
+                double toCenterX = -rawCrossErr * laneRx;
+                double toCenterZ = -rawCrossErr * laneRz;
+                double yawRad = Math.toRadians(player.getYRot());
+                double playerRightX = -Math.cos(yawRad);
+                double playerRightZ = -Math.sin(yawRad);
+                double rightDot = toCenterX * playerRightX + toCenterZ * playerRightZ;
+                mc.options.keyRight.setDown(rightDot > 0.0);
+                mc.options.keyLeft.setDown(rightDot < 0.0);
+            } else {
+                mc.options.keyLeft.setDown(false);
+                mc.options.keyRight.setDown(false);
+            }
         } else {
             bridgeLatStrafeDir = 0;
             mc.options.keyLeft.setDown(false);
             mc.options.keyRight.setDown(false);
         }
 
-        // Human steady-hand camera while bridging: NO per-tick atan2 servo and NO geometric lerp!
-        // Rest the mouse dead-still for 6-16 ticks at a time and only make a lazy bell-curve adjustment if
-        // overhanging and actually missing the side face for 3+ ticks!
-        float backYaw = activeLeg != null
-                ? Mth.wrapDegrees(activeLeg.cardinalYaw() + 180.0f) + bridgeYawOffset
+        float cardinalBackYaw = activeLeg != null
+                ? Mth.wrapDegrees(activeLeg.cardinalYaw() + 180.0f)
                 : player.getYRot();
+        float backYaw = cardinalBackYaw + bridgeYawOffset;
+        boolean yawAlignedForBackup = Math.abs(Mth.wrapDegrees(backYaw - player.getYRot())) <= 16.0f;
+        boolean needCenterBeforeBackup = Math.abs(rawCrossErr) > 0.20
+                || (bridgeLatStrafeDir != 0 && Math.abs(rawCrossErr) > 0.16);
+
+        // Hold S (walking backward while sneaking!) — pause S while recentering laterally or finishing yaw alignment
+        // so the player NEVER walks diagonally off the side edge of a 1-wide bridge!
+        if (bridgeSPauseTicks > 0) {
+            bridgeSPauseTicks--;
+            mc.options.keyDown.setDown(false);
+        } else if (!yawAlignedForBackup || needCenterBeforeBackup) {
+            mc.options.keyDown.setDown(false);
+        } else {
+            mc.options.keyDown.setDown(true);
+        }
+
+        // Human steady-hand camera while bridging: rest the mouse still between placements, and if overhanging
+        // the edge while missing the anchor face (whether hitting top face, cave floor below, air, or a side wall),
+        // smoothly guide the crosshair onto an off-center point on support's anchor face!
         boolean hittingAnchorFace = mc.hitResult instanceof BlockHitResult cbhr
                 && cbhr.getType() == HitResult.Type.BLOCK
                 && cbhr.getBlockPos().equals(support)
                 && cbhr.getDirection() == bridgeAnchorFace;
-        if (!gapIsSolid && !underFeet.equals(support) && !hittingAnchorFace) {
+        boolean overhangingEdge = !underFeet.equals(support) || alongFromSupport > 0.36;
+        if (!gapIsSolid && overhangingEdge && !hittingAnchorFace && !needCenterBeforeBackup) {
             bridgeWrongHitTicks++;
             if (bridgeWrongHitTicks >= 3) {
+                Vec3 facePt = sampleOffsetFacePoint(support, bridgeAnchorFace, 0.14);
+                float[] faceAng = computeAngles(player.getEyePosition(), facePt);
+                float desiredOffset = Mth.clamp(Mth.wrapDegrees(faceAng[0] - cardinalBackYaw), -4.5f, 4.5f);
                 if (mc.hitResult instanceof BlockHitResult bhr && bhr.getType() == HitResult.Type.BLOCK
                         && bhr.getBlockPos().equals(support) && bhr.getDirection() == Direction.UP) {
-                    bridgePitchTarget = Mth.clamp(player.getXRot() + (float) (0.8 + RNG.nextDouble() * 0.7), 77.4f, 82.2f);
-                } else if (mc.hitResult == null || mc.hitResult.getType() == HitResult.Type.MISS) {
-                    bridgePitchTarget = Mth.clamp(player.getXRot() - (float) (0.8 + RNG.nextDouble() * 0.7), 76.8f, 81.6f);
+                    bridgePitchTarget = Mth.clamp(
+                            Math.max(player.getXRot() + (float) (0.9 + RNG.nextDouble() * 0.6), faceAng[1]),
+                            75.5f, 83.8f);
+                } else {
+                    bridgePitchTarget = Mth.clamp(
+                            faceAng[1] + (float) ((RNG.nextDouble() - 0.5) * 0.8),
+                            74.0f, 83.8f);
                 }
+                bridgeYawOffset = desiredOffset;
+                backYaw = cardinalBackYaw + bridgeYawOffset;
                 bridgeMouseRestTicks = 0;
                 bridgeWrongHitTicks = 0;
             }
@@ -3304,13 +3462,13 @@ public final class AutoDigController {
 
         float dYaw = Mth.wrapDegrees(backYaw - player.getYRot());
         float dPitch = bridgePitchTarget - player.getXRot();
-        if (Math.abs(dYaw) > 6.5f || Math.abs(dPitch) > 2.2f) {
-            HumanLookController.steerSmooth(player, backYaw, Mth.clamp(bridgePitchTarget, 76.4f, 82.6f), 6.0f, 3.6f);
+        if (Math.abs(dYaw) > 5.5f || Math.abs(dPitch) > 2.0f) {
+            HumanLookController.steerSmooth(player, backYaw, Mth.clamp(bridgePitchTarget, 73.5f, 84.0f), 6.2f, 3.8f);
         } else if (bridgeMouseRestTicks > 0) {
             bridgeMouseRestTicks--;
-        } else if (Math.abs(dYaw) > 1.8f || Math.abs(dPitch) > 0.85f) {
-            HumanLookController.steerSmooth(player, backYaw, Mth.clamp(bridgePitchTarget, 76.4f, 82.6f), 2.4f, 1.8f);
-            bridgeMouseRestTicks = randomRange(5, 14);
+        } else if (Math.abs(dYaw) > 1.6f || Math.abs(dPitch) > 0.8f) {
+            HumanLookController.steerSmooth(player, backYaw, Mth.clamp(bridgePitchTarget, 73.5f, 84.0f), 2.4f, 1.8f);
+            bridgeMouseRestTicks = randomRange(5, 13);
         }
 
         // Human reaction delay before clicking when the side face comes into crosshair (always >= 1 tick, never 0-tick!)
@@ -3334,18 +3492,15 @@ public final class AutoDigController {
                 bridgeStuckTicks = 0;
                 bridgeEdgeReactTicks = -1;
                 bridgeClickCooldown = HumanRhythmEngine.exGaussianTicks(3.0, 0.9, 1.0, 2, 6);
-                // Natural human wrist drift across placements so hitVec spreads naturally instead of clustering
+                // Natural subtle wrist drift across placements (tight enough to stay centered on a 1-wide bridge!)
                 if (RNG.nextDouble() < 0.45) {
-                    bridgePitchTarget = Mth.clamp(bridgePitchTarget + (float) ((RNG.nextDouble() - 0.5) * 3.8), 77.0f, 82.2f);
-                    bridgeYawOffset = Mth.clamp(bridgeYawOffset + (float) ((RNG.nextDouble() - 0.5) * 6.4), -11.5f, 11.5f);
+                    bridgePitchTarget = Mth.clamp(bridgePitchTarget + (float) ((RNG.nextDouble() - 0.5) * 2.6), 76.5f, 82.2f);
+                    bridgeYawOffset = Mth.clamp(bridgeYawOffset + (float) ((RNG.nextDouble() - 0.5) * 2.4), -4.2f, 4.2f);
                 }
                 if (RNG.nextDouble() < 0.36) {
                     bridgeSPauseTicks = randomRange(1, 3);
                 }
-                if (bridgePlacedCount >= 2 && RNG.nextDouble() < 0.18) {
-                    bridgeUnsneakTicks = randomRange(2, 3);
-                }
-                bridgeMouseRestTicks = randomRange(6, 15);
+                bridgeMouseRestTicks = randomRange(6, 14);
                 lastProgressTick = localTick;
             }
         } else {
@@ -3358,6 +3513,8 @@ public final class AutoDigController {
         mc.options.keyLeft.setDown(false);
         mc.options.keyRight.setDown(false);
         mc.options.keyUp.setDown(false);
+        // NEVER unsneak immediately on bridge exit — keep Shift held through the turn/replan so we can never slip off!
+        mc.options.keyShift.setDown(true);
         HumanLookController.clear();
         int restoreSlot = bridgePrevSlot;
         clearBridgeState();
@@ -3370,20 +3527,26 @@ public final class AutoDigController {
             if (!success && mc.level != null) {
                 int[] b = getDigBounds();
                 if (b != null) {
-                    mc.options.keyShift.setDown(false);
+                    sneakHoldTicks = randomRange(8, 12);
+                    minSneakHoldTicks = Math.max(minSneakHoldTicks, sneakHoldTicks);
                     finishCurrentLeg(mc, player, mc.level, b);
+                    if (state == State.CORNER_TURN) {
+                        turnHoldShift = true;
+                    }
                     return;
                 }
             }
             // Brief natural beat while holding Shift before smoothly turning ~180° back around
             pauseTicks = randomRange(2, 4);
-            sneakHoldTicks = pauseTicks + 2;
+            sneakHoldTicks = pauseTicks + 8;
+            minSneakHoldTicks = Math.max(minSneakHoldTicks, sneakHoldTicks);
             float forwardYaw = activeLeg.cardinalYaw() + yawDriftDeg
                     + (float) sampleGaussianClamped(0.0, 3.0, -6.5, 6.5);
             startCornerTurn(player, forwardYaw, legBasePitch, State.STRAIGHT_LANE, false, false, false);
             turnHoldShift = true;
         } else {
-            mc.options.keyShift.setDown(false);
+            sneakHoldTicks = randomRange(6, 10);
+            minSneakHoldTicks = Math.max(minSneakHoldTicks, sneakHoldTicks);
             state = State.PLAN_LAYER;
         }
     }
@@ -3399,8 +3562,8 @@ public final class AutoDigController {
         bridgeClickCooldown = 0;
         bridgeSPauseTicks = 0;
         bridgeLatStrafeDir = 0;
-        bridgeStrafeOnErr = 0.30;
-        bridgeStrafeOffErr = 0.11;
+        bridgeStrafeOnErr = 0.15;
+        bridgeStrafeOffErr = 0.05;
         bridgePlacedCount = 0;
         bridgeLastPos = null;
         bridgeYawOffset = 0.0f;
@@ -3410,8 +3573,11 @@ public final class AutoDigController {
         bridgeEdgeReactTicks = -1;
         bridgeMouseRestTicks = 0;
         bridgeWrongHitTicks = 0;
-        bridgeUnsneakTicks = 0;
         bridgeSlotSettleTicks = 0;
+        bridgeRetreatingToSafety = false;
+        bridgeRetreatSuccess = false;
+        bridgeRetreatTicks = 0;
+        bridgeRetreatTarget = null;
     }
 
     private static Vec3 sampleOffsetFacePoint(BlockPos anchor, Direction clickFace, double spread) {
